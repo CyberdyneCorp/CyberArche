@@ -1,0 +1,81 @@
+[workspace]
+resolver = "3"
+members = ["crates/domain", "crates/application", "crates/crdt", "crates/extraction", "crates/http", "crates/mcp", "crates/platform", "crates/postgres", "crates/providers", "crates/server"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "LicenseRef-Proprietary"
+publish = false
+
+[workspace.dependencies]
+cyberarche-application = { path = "crates/application" }
+cyberarche-crdt = { path = "crates/crdt" }
+cyberarche-extraction = { path = "crates/extraction" }
+cyberarche-http = { path = "crates/http" }
+cyberarche-mcp = { path = "crates/mcp" }
+cyberarche-platform = { path = "crates/platform" }
+cyberarche-postgres = { path = "crates/postgres" }
+cyberarche-providers = { path = "crates/providers" }
+cyberarche-domain = { path = "crates/domain" }
+aes-gcm = "0.11"
+anyhow = "1"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["multipart", "ws"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+getrandom = "0.4"
+base64 = "0.22"
+calamine = { version = "0.36", features = ["chrono"] }
+csv = "1"
+fernet = { version = "0.2", default-features = false, features = ["rustcrypto"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+hex = "0.4"
+hkdf = "0.13"
+include_dir = "0.7"
+indexmap = "2"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+p256 = { version = "0.14", features = ["ecdh", "ecdsa", "pem", "pkcs8"] }
+parking_lot = "0.12"
+pdf-extract = "0.12"
+redis = { version = "1", default-features = false, features = ["connection-manager", "tokio-rustls-comp"] }
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "multipart", "query", "rustls", "system-proxy"] }
+rmcp = { version = "3", default-features = false }
+roxmltree = "0.21"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+serde = { version = "1", features = ["derive"] }
+# Key order is kept, as Python dicts do. Without `float_roundtrip`, parsing can
+# change the last digit of a stored float.
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+serde_path_to_error = "0.1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "json"] }
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio-tungstenite = "0.29"
+tower-http = { version = "0.6", features = ["catch-panic", "cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "env-filter", "fmt"] }
+yrs = "0.28"
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+uuid = { version = "1", features = ["v4"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+cognitive_complexity = "warn"
+unwrap_used = "warn"
+dbg_macro = "warn"
+
+# Expanding test archives is slow without optimization.
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.zlib-rs]
+opt-level = 3

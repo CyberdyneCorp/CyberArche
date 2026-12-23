@@ -6,8 +6,8 @@ CyberArche runs as a Docker Compose application on Coolify.
 |----------|---------------------------|------|------------|
 | web      | `apps/cyberarche/web`     | 80   | https://cyberarche.coolify.cyberdynecorp.ai |
 | api      | `docker/backend.Dockerfile` | 8000 | https://cyberarche.backend.coolify.cyberdynecorp.ai |
-| mcp      | same image, `cyberarche-mcp` | 8100 | https://cyberarche.mcp.coolify.cyberdynecorp.ai |
-| workers  | same image, `cyberarche-workers` | — | internal |
+| mcp      | same image, `cyberarche mcp` | 8100 | https://cyberarche.mcp.coolify.cyberdynecorp.ai |
+| workers  | same image, `cyberarche workers` | — | internal |
 | postgres | `postgres:16-alpine`      | 5432 | internal |
 | redis    | `redis:7-alpine`          | 6379 | internal |
 
@@ -16,7 +16,7 @@ environment *production*. Build pack `dockercompose`, source
 `CyberdyneCorp/CyberArche@main` via the `leocoolify` GitHub App. Domains are
 mapped per compose service (`docker_compose_domains`).
 
-Migrations run in the api container's entrypoint before uvicorn starts; the
+Migrations run in the api container's entrypoint before the API starts; the
 mcp and workers services wait for `api: service_healthy`.
 
 ## Environment variables (set in Coolify, never committed)
@@ -54,8 +54,8 @@ the workspace Members tab list the organization's users through CyberdyneAuth's
 — or while CyberdyneAuth is unreachable — `GET /api/v1/org/users` returns 503
 and the UI falls back to inviting by raw user id; nothing else degrades.
 
-The backend settings surface (`services/cyberarche/api/src/cyberarche/api/config.py`,
-prefix `CYBERARCHE_`) is larger than the list above. Settings not mapped in
+The backend settings surface (`crates/server/src/settings.rs`, prefix
+`CYBERARCHE_`, the same for all roles) is larger than the list above. Settings not mapped in
 `docker-compose.yml`'s `environment:` block fall back to their in-code
 defaults and **cannot be overridden from Coolify** until a mapping is added:
 
@@ -145,16 +145,19 @@ See the vault note *Infrastructure/Coolify/Coolify Deploy MCP Servers
   with the compose `expose`; the mcp container would advertise two ports and
   Traefik cannot pick one → 502.
 - **`CYBERARCHE_MCP_ALLOWED_HOSTS` must not break the health check.** The
-  code appends `127.0.0.1[:port]` automatically; without it FastMCP's
-  DNS-rebinding protection answers 421 to the container health check → the
-  container is unhealthy → Traefik skips it → 502.
-- **uvicorn needs `--proxy-headers`.** Otherwise FastMCP's `/mcp/` → `/mcp`
-  redirect points at `http://`, and MCP clients (httpx) strip the
+  code appends `127.0.0.1[:port]` automatically; without it the DNS-rebinding
+  protection refuses the container health check → the container is unhealthy →
+  Traefik skips it → 502.
+- **The `/mcp/` → `/mcp` redirect is relative on purpose.** An absolute one
+  behind Traefik would point at `http://`, and MCP clients strip the
   `Authorization` header on the scheme change: `/health` is green,
   `tools/list` works, but every tool call reports "missing bearer token".
-- **Blocking Redis reads must return `None` on timeout.** `redis-py`'s
-  `brpop` raises `TimeoutError` on an idle 5 s poll, which used to kill the
-  workers loop.
+- **The image has uid 1000.** Files in the existing blob volume belong to it.
+
+## Going back to the Python backend
+
+Both backends use the same schema, files, queue and encryption, so a rollback is
+redeploying the previous image. `scripts/parity/handover.py` checks this in CI.
 
 ## Known follow-ups
 

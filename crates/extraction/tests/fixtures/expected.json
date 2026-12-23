@@ -1,0 +1,671 @@
+{
+ "plain.csv": {
+  "blocks": [
+   [
+    "table",
+    {
+     "header": [
+      "Name",
+      "Age"
+     ],
+     "rows": [
+      [
+       "Alice",
+       "30"
+      ],
+      [
+       "Bob",
+       "25"
+      ]
+     ],
+     "source": "plain.csv"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "Name",
+    "Age"
+   ],
+   [
+    [
+     "Alice",
+     "30"
+    ],
+    [
+     "Bob",
+     "25"
+    ]
+   ]
+  ]
+ },
+ "bom.csv": {
+  "blocks": [
+   [
+    "table",
+    {
+     "header": [
+      "Name",
+      "Age"
+     ],
+     "rows": [
+      [
+       "Alice",
+       "30"
+      ]
+     ],
+     "source": "bom.csv"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "Name",
+    "Age"
+   ],
+   [
+    [
+     "Alice",
+     "30"
+    ]
+   ]
+  ]
+ },
+ "empty.csv": {
+  "blocks": [],
+  "table": [
+   [],
+   []
+  ]
+ },
+ "quotes.csv": {
+  "blocks": [
+   [
+    "table",
+    {
+     "header": [
+      "a",
+      "b, \"c\"",
+      "d"
+     ],
+     "rows": [
+      [
+       "line\none",
+       "x\"y\"z",
+       "qw"
+      ],
+      [
+       "",
+       "",
+       ""
+      ],
+      [
+       "  "
+      ],
+      [
+       "open,1\n2"
+      ]
+     ],
+     "source": "quotes.csv"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "a",
+    "b, \"c\"",
+    "d"
+   ],
+   [
+    [
+     "line\none",
+     "x\"y\"z",
+     "qw"
+    ],
+    [
+     "",
+     "",
+     ""
+    ],
+    [
+     "  "
+    ],
+    [
+     "open,1\n2"
+    ]
+   ]
+  ]
+ },
+ "ragged.csv": {
+  "blocks": [
+   [
+    "table",
+    {
+     "header": [
+      "a",
+      "b",
+      "c"
+     ],
+     "rows": [
+      [
+       "1"
+      ],
+      [
+       "1",
+       "2",
+       "3",
+       "4"
+      ],
+      [
+       " café ",
+       "日本"
+      ]
+     ],
+     "source": "ragged.csv"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "a",
+    "b",
+    "c"
+   ],
+   [
+    [
+     "1"
+    ],
+    [
+     "1",
+     "2",
+     "3",
+     "4"
+    ],
+    [
+     " café ",
+     "日本"
+    ]
+   ]
+  ]
+ },
+ "latin.csv": {
+  "blocks": [
+   [
+    "table",
+    {
+     "header": [
+      "caf�",
+      "��"
+     ],
+     "rows": [],
+     "source": "latin.csv"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "caf�",
+    "��"
+   ],
+   []
+  ]
+ },
+ "word.docx": {
+  "blocks": [
+   [
+    "paragraph",
+    {
+     "text": "Title"
+    }
+   ],
+   [
+    "heading",
+    {
+     "text": "Heading 1",
+     "level": 1
+    }
+   ],
+   [
+    "heading",
+    {
+     "text": "Heading 2",
+     "level": 2
+    }
+   ],
+   [
+    "heading",
+    {
+     "text": "Heading 3",
+     "level": 3
+    }
+   ],
+   [
+    "paragraph",
+    {
+     "text": "Heading 4"
+    }
+   ],
+   [
+    "paragraph",
+    {
+     "text": "Body text."
+    }
+   ],
+   [
+    "bulleted_list",
+    {
+     "text": "in List Bullet"
+    }
+   ],
+   [
+    "bulleted_list",
+    {
+     "text": "in List Bullet 2"
+    }
+   ],
+   [
+    "numbered_list",
+    {
+     "text": "in List Number"
+    }
+   ],
+   [
+    "quote",
+    {
+     "text": "in Quote"
+    }
+   ],
+   [
+    "paragraph",
+    {
+     "text": "in Intense Quote"
+    }
+   ],
+   [
+    "paragraph",
+    {
+     "text": "bold run\twith tab\nafter breakafter page"
+    }
+   ],
+   [
+    "table",
+    {
+     "header": [
+      "00\n01",
+      "00\n01",
+      "02"
+     ],
+     "rows": [
+      [
+       "10\n20\n30",
+       "11",
+       "12\nsecond line"
+      ],
+      [
+       "10\n20\n30",
+       "21\n22\n31\n32",
+       "21\n22\n31\n32"
+      ],
+      [
+       "10\n20\n30",
+       "21\n22\n31\n32",
+       "21\n22\n31\n32"
+      ]
+     ],
+     "source": "docx"
+    }
+   ],
+   [
+    "paragraph",
+    {
+     "text": "the end"
+    }
+   ],
+   [
+    "table",
+    {
+     "header": [
+      "",
+      ""
+     ],
+     "rows": [],
+     "source": "docx"
+    }
+   ]
+  ]
+ },
+ "book.xlsx": {
+  "blocks": [
+   [
+    "heading",
+    {
+     "text": "Values",
+     "level": 2
+    }
+   ],
+   [
+    "table",
+    {
+     "header": [
+      "Name",
+      "Value",
+      "Note"
+     ],
+     "rows": [
+      [
+       "int",
+       "3",
+       ""
+      ],
+      [
+       "float",
+       "3.25",
+       "x"
+      ],
+      [
+       "small",
+       "1e-07",
+       ""
+      ],
+      [
+       "tenth",
+       "0.1",
+       ""
+      ],
+      [
+       "negative",
+       "-12",
+       ""
+      ],
+      [
+       "million",
+       "1234567890123",
+       ""
+      ],
+      [
+       "true",
+       "True",
+       "False"
+      ],
+      [
+       "date",
+       "2024-02-29 00:00:00",
+       ""
+      ],
+      [
+       "datetime",
+       "2024-01-02 03:04:05",
+       ""
+      ],
+      [
+       "fraction",
+       "2024-01-02 03:04:05.250000",
+       ""
+      ],
+      [
+       "time",
+       "10:30:00",
+       ""
+      ],
+      [
+       "duration",
+       "1 day, 2:03:00",
+       ""
+      ],
+      [
+       "short",
+       "1:30:00",
+       ""
+      ],
+      [
+       "old",
+       "1900-01-15 00:00:00",
+       ""
+      ],
+      [
+       "error",
+       "#N/A",
+       ""
+      ],
+      [
+       "accents",
+       "café 日本",
+       " spaced "
+      ],
+      [
+       "numeric text",
+       "007",
+       ""
+      ],
+      [
+       "lines",
+       "a\nb",
+       ""
+      ]
+     ],
+     "source": "book.xlsx#Values"
+    }
+   ],
+   [
+    "heading",
+    {
+     "text": "Offset",
+     "level": 2
+    }
+   ],
+   [
+    "table",
+    {
+     "header": [
+      "",
+      "",
+      "c3",
+      "",
+      ""
+     ],
+     "rows": [
+      [
+       "",
+       "",
+       "",
+       "",
+       "5"
+      ]
+     ],
+     "source": "book.xlsx#Offset"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "Name",
+    "Value",
+    "Note"
+   ],
+   [
+    [
+     "int",
+     "3",
+     ""
+    ],
+    [
+     "float",
+     "3.25",
+     "x"
+    ],
+    [
+     "small",
+     "1e-07",
+     ""
+    ],
+    [
+     "tenth",
+     "0.1",
+     ""
+    ],
+    [
+     "negative",
+     "-12",
+     ""
+    ],
+    [
+     "million",
+     "1234567890123",
+     ""
+    ],
+    [
+     "true",
+     "True",
+     "False"
+    ],
+    [
+     "date",
+     "2024-02-29 00:00:00",
+     ""
+    ],
+    [
+     "datetime",
+     "2024-01-02 03:04:05",
+     ""
+    ],
+    [
+     "fraction",
+     "2024-01-02 03:04:05.250000",
+     ""
+    ],
+    [
+     "time",
+     "10:30:00",
+     ""
+    ],
+    [
+     "duration",
+     "1 day, 2:03:00",
+     ""
+    ],
+    [
+     "short",
+     "1:30:00",
+     ""
+    ],
+    [
+     "old",
+     "1900-01-15 00:00:00",
+     ""
+    ],
+    [
+     "error",
+     "#N/A",
+     ""
+    ],
+    [
+     "accents",
+     "café 日本",
+     " spaced "
+    ],
+    [
+     "numeric text",
+     "007",
+     ""
+    ],
+    [
+     "lines",
+     "a\nb",
+     ""
+    ]
+   ]
+  ]
+ },
+ "stock.xlsx": {
+  "blocks": [
+   [
+    "heading",
+    {
+     "text": "Sheet",
+     "level": 2
+    }
+   ],
+   [
+    "table",
+    {
+     "header": [
+      "Item",
+      "Qty"
+     ],
+     "rows": [
+      [
+       "Widget",
+       "3"
+      ]
+     ],
+     "source": "stock.xlsx#Sheet"
+    }
+   ]
+  ],
+  "table": [
+   [
+    "Item",
+    "Qty"
+   ],
+   [
+    [
+     "Widget",
+     "3"
+    ]
+   ]
+  ]
+ },
+ "hello.pdf": {
+  "blocks": [
+   [
+    "paragraph",
+    {
+     "text": "Hello CyberArche"
+    }
+   ]
+  ]
+ },
+ "plain.txt": {
+  "blocks": [
+   [
+    "paragraph",
+    {
+     "text": "# one\ntwo"
+    }
+   ],
+   [
+    "paragraph",
+    {
+     "text": "three"
+    }
+   ]
+  ]
+ },
+ "plain": {
+  "blocks": [
+   [
+    "paragraph",
+    {
+     "text": "no extension �"
+    }
+   ]
+  ]
+ },
+ "NOTES.MD": {
+  "blocks": [
+   [
+    "heading",
+    {
+     "text": "Title",
+     "level": 1
+    }
+   ],
+   [
+    "bulleted_list",
+    {
+     "text": "item"
+    }
+   ]
+  ]
+ }
+}

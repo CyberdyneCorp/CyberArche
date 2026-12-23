@@ -31,3 +31,6 @@ data/
 apps/cyberarche/web/e2e/.auth/
 docker-compose.override.yml
 shannon/
+
+# Rust
+/target/

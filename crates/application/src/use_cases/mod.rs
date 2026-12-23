@@ -1,0 +1,31 @@
+//! Use cases, one module per capability.
+
+pub mod agent;
+pub mod agent_persona;
+pub mod api_keys;
+mod block_text;
+pub mod collection_reminders;
+pub mod collections;
+pub mod connectors;
+pub mod document_import;
+pub mod documents;
+pub mod excalidraw_scene;
+pub mod files;
+pub mod folders;
+pub mod google_workspace;
+pub mod knowledge;
+pub mod links;
+pub mod meeting_notes;
+pub mod members;
+pub mod notifications;
+pub mod org_directory;
+pub mod realtime;
+pub mod scheduled_agents;
+pub mod search;
+pub mod sharing;
+pub mod skills;
+pub mod snapshots;
+pub mod teamspaces;
+pub mod templates;
+pub mod workspace_chat;
+pub mod workspaces;

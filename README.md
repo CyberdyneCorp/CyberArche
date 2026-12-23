@@ -20,7 +20,7 @@ Three differentiators:
    transcript into a structured notes document. Agents have per-workspace
    personas, persistent memory, saved skills, and can run autonomously on a
    schedule.
-3. **MCP-native** — CyberArche ships its own FastMCP server exposing tools
+3. **MCP-native** — CyberArche ships its own MCP server exposing tools
    over the user's documents, and users can attach external MCP servers so
    their agent gains extra capabilities. Google Workspace
    (Gmail/Calendar/Docs) is the only first-party SaaS connector; everything
@@ -55,14 +55,15 @@ Current behavior is spec-driven; each item below maps to a capability under
 - **Notifications** — an in-app inbox with per-user preferences, delivery
   channels (webhook, **web-push** via VAPID), and a scheduled **email digest**
   of unread notifications.
-- **Platform** — the FastMCP server + external MCP connectors, the Google
+- **Platform** — the MCP server + external MCP connectors, the Google
   Workspace connector, file uploads and document **export** (PDF/Markdown/CSV),
   and an installable **PWA** with an offline app shell.
 
 ## Stack
 
-- **Backend** — Python 3.12+, FastAPI (HTTP) + FastMCP (MCP), Hexagonal
-  Architecture, PostgreSQL, Redis, Yjs/CRDT realtime relay (pycrdt).
+- **Backend** — Rust, axum (HTTP) + rmcp (MCP), Hexagonal Architecture,
+  PostgreSQL (sqlx), Redis, Yjs/CRDT realtime relay (yrs). One binary runs the
+  API, the MCP server, the workers and the migrations.
 - **Frontend** — Svelte 5 (runes) + SvelteKit + TypeScript, strict MVVM.
 - **LLM** — provider-agnostic behind an `LLMPort` (Anthropic/OpenAI-compatible
   via config).
@@ -70,29 +71,33 @@ Current behavior is spec-driven; each item below maps to a capability under
 ## Repository layout
 
 ```
-libs/cyberarche/          # domain / application / adapters (hexagonal core)
-services/cyberarche/      # deployables: api (FastAPI), mcp (FastMCP), workers
+crates/                   # backend: domain, application, adapters, server
 apps/cyberarche/web/      # SvelteKit frontend
-db/migrations/            # SQL migrations (applied by scripts/migrate.py)
-tests/                    # backend unit suite (in-memory fakes) + opt-in integration
-docs/                     # deployment, integration testing, design brief
+db/migrations/            # SQL migrations (built into the binary)
+scripts/parity/           # comparison of the Rust and the Python backend
+docs/                     # deployment, performance, integration testing, design brief
+libs/, services/, tests/  # previous Python backend, kept as reference until removal
 openspec/                 # living specs (specs/) and change history (changes/archive/)
 ```
 
 The dependency rule is `domain <- application <- adapters`; inbound adapters
-never import outbound. Enforced with import-linter (`pyproject.toml`).
+never import outbound. Each layer is a crate, and `scripts/check_layers.py`
+checks which crates may depend on which.
 
 ## Development
 
-Backend (uses [uv](https://docs.astral.sh/uv/)):
+Backend (`rustup` installs the version in `rust-toolchain.toml`):
 
 ```bash
-uv sync
-uv run pytest                      # unit suite, in-memory fakes
-uv run lint-imports                # architecture contracts
-uv run python scripts/migrate.py   # apply migrations (needs CYBERARCHE_DATABASE_URL)
-uv run uvicorn --factory cyberarche.api.bootstrap:create_app --reload
+cargo test --workspace             # PostgreSQL and Redis tests are skipped, see docs
+cargo clippy --workspace --all-targets -- -D warnings   # includes complexity <= 15
+python3 scripts/check_layers.py    # architecture contracts
+cargo run -- migrate               # apply migrations (needs CYBERARCHE_DATABASE_URL)
+cargo run -- api                   # also: mcp, workers
 ```
+
+`crates/http/openapi.json` describes the HTTP API and is served at
+`/openapi.json`. Update it when you change a route.
 
 Frontend:
 

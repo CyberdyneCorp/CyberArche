@@ -80,7 +80,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      test: ["CMD", "cyberarche", "health", "http://127.0.0.1:8000/api/v1/health"]
       interval: 30s
       timeout: 10s
       start_period: 20s
@@ -92,11 +92,11 @@ services:
       dockerfile: docker/backend.Dockerfile
       target: production
     restart: unless-stopped
-    command: ["cyberarche-mcp"]
+    command: ["cyberarche", "mcp"]
     environment:
       <<: *backend-env
       CYBERARCHE_MCP_PORT: "8100"
-      # Allow-list the public FQDN: FastMCP rejects unknown Host headers
+      # Allow-list the public FQDN: the server rejects unknown Host headers
       # (DNS-rebinding protection) with 421 behind Traefik.
       CYBERARCHE_MCP_ALLOWED_HOSTS: ${CYBERARCHE_MCP_ALLOWED_HOSTS:-}
     volumes:
@@ -107,7 +107,7 @@ services:
       api:
         condition: service_healthy # migrations applied by the api entrypoint
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health')"]
+      test: ["CMD", "cyberarche", "health", "http://127.0.0.1:8100/health"]
       interval: 30s
       timeout: 10s
       start_period: 15s
@@ -119,7 +119,7 @@ services:
       dockerfile: docker/backend.Dockerfile
       target: production
     restart: unless-stopped
-    command: ["cyberarche-workers"]
+    command: ["cyberarche", "workers"]
     environment: *backend-env
     volumes:
       - blob_data:/data/blobs

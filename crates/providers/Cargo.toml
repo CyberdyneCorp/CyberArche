@@ -1,0 +1,38 @@
+[package]
+name = "cyberarche-providers"
+description = "Clients of other services: identity, RAG, LLMs, Google, MCP servers and more."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+cyberarche-application.workspace = true
+cyberarche-domain.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+indexmap.workspace = true
+jsonwebtoken.workspace = true
+p256.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
