@@ -14,7 +14,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install -g @fission-ai/openspec@latest
+      # Pinned: later versions reject specs that this one accepts.
+      - run: npm install -g @fission-ai/openspec@1.6.0
       - run: openspec validate --all --strict
 
   backend:
@@ -102,6 +103,9 @@ jobs:
   web:
     name: Web (typecheck + tests)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # @cyberdynecorp packages
     steps:
       - uses: actions/checkout@v4
       - name: Check web app exists
@@ -124,6 +128,8 @@ jobs:
       - name: Install, check, test
         if: steps.web.outputs.present == 'true'
         working-directory: apps/cyberarche/web
+        env:
+          NPM_GITHUB_TOKEN: ${{ secrets.NPM_GITHUB_TOKEN || github.token }}
         run: |
           pnpm install --frozen-lockfile
           pnpm run check
