@@ -45,8 +45,7 @@ export default defineConfig({
 		},
 		{
 			// External MCP fixture the connectors e2e attaches to.
-			command:
-				'uv run --directory ../../.. python apps/cyberarche/web/e2e/fixtures/ticketing_mcp.py',
+			command: 'uv run --script e2e/fixtures/ticketing_mcp.py',
 			url: 'http://127.0.0.1:8200/health',
 			reuseExistingServer: !process.env.CI
 		},

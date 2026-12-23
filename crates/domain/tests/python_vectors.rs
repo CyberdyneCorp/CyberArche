@@ -1,5 +1,4 @@
-//! Replays reference vectors generated from the Python domain
-//! (`scripts/parity/domain_vectors.py`).
+//! Replays reference vectors recorded from the Python domain before it was removed.
 #![allow(clippy::unwrap_used)]
 
 use chrono::{DateTime, TimeZone, Utc};

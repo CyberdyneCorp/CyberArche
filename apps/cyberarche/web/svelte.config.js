@@ -5,7 +5,7 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const config = {
 	preprocess: vitePreprocess(),
 	kit: {
-		// Pure SPA: the FastAPI backend is the only server.
+		// Pure SPA: the backend is the only server.
 		adapter: adapter({ fallback: 'index.html' }),
 		// Poll for new deployments so a long-open tab doesn't keep running stale
 		// client JS after a deploy (which stranded tabs on old reconnect logic).

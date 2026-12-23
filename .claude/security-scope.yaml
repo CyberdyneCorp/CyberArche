@@ -32,7 +32,7 @@ assets:
     environment: local
     asset_type: rest_api
     engagement_type: white_box
-    tech_stack: [python, fastapi, postgresql, redis]
+    tech_stack: [rust, axum, postgresql, redis]
     testing_level: active
     destructive_testing: approved
     service_affecting: approved
@@ -43,18 +43,18 @@ assets:
     environment: local
     asset_type: rest_api
     engagement_type: white_box
-    tech_stack: [python, fastmcp]
+    tech_stack: [rust, rmcp]
     testing_level: active
     destructive_testing: approved
     service_affecting: approved
-    notes: "Local CyberArche FastMCP server (host :18100)."
+    notes: "Local CyberArche MCP server (host :18100)."
 
   # ---- Production — active, rate-limited, NON-destructive ----
   - name: "https://cyberarche.backend.coolify.cyberdynecorp.ai"
     environment: production
     asset_type: rest_api
     engagement_type: white_box
-    tech_stack: [python, fastapi, postgresql, redis]
+    tech_stack: [rust, axum, postgresql, redis]
     testing_level: active
     destructive_testing: denied      # no data destruction on prod
     service_affecting: denied        # no DoS / heavy fuzzing
@@ -78,11 +78,11 @@ assets:
     environment: production
     asset_type: rest_api
     engagement_type: white_box
-    tech_stack: [python, fastmcp]
+    tech_stack: [rust, rmcp]
     testing_level: active
     destructive_testing: denied
     service_affecting: denied
-    notes: "Production FastMCP. Tool-access-control + auth testing."
+    notes: "Production MCP server. Tool-access-control + auth testing."
 
   # ---- CyberdyneAuth — in scope for INTEGRATION analysis only ----
   # White-box source read to understand token issuance/validation/JWKS.

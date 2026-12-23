@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["fastmcp==3.4.3"]
+# ///
 """External MCP fixture server for e2e: a fictional ticketing system.
 
 Booted by playwright.config.ts so the connectors settings e2e can attach

@@ -1,5 +1,4 @@
-//! Use-case tests, one module per Python test file and with the same test names,
-//! so `scripts/parity/test_manifest.py` can match them.
+//! Use-case tests, one module per feature.
 #![allow(clippy::unwrap_used)]
 
 mod agent;

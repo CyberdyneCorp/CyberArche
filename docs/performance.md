@@ -43,13 +43,8 @@ Reading the numbers:
   factor of about 3.5.
 - Latency is under full load, so it includes waiting for the other connections.
 
-To repeat it, with `TEST_DATABASE_URL` and `TEST_REDIS_URL` set as described in
-`integration-testing.md`:
-
-```bash
-cargo build --release -p cyberarche-server --bin cyberarche --example load
-uv run python scripts/parity/benchmark.py
-```
+The measuring scripts were removed together with the Python backend. Commit
+`1a49af1` has both (`scripts/parity/benchmark.py`).
 
 After changing the tables, redraw the charts in the README:
 `python3 scripts/performance_chart.py`.

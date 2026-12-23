@@ -10,7 +10,6 @@ data/
 .env
 .env.*
 !.env.example
-tests/
 apps/cyberarche/web/e2e
 openspec/
 docs/

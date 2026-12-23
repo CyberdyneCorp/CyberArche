@@ -70,18 +70,6 @@ What it verifies:
 - The full `KnowledgeUseCases` flow (provision → ingest → track → query →
   delete) over the live service, exactly as the API runs it
 
-## 4. Parity with the Python backend
-
-Until the Python backend is removed, these compare the two. They need
-`TEST_DATABASE_URL`, `TEST_REDIS_URL`, `uv sync` and
-`cargo build --release -p cyberarche-server`:
-
-```bash
-uv run python scripts/parity/test_manifest.py --strict   # every test is ported
-uv run python scripts/parity/black_box.py                # same answers to the same requests
-uv run python scripts/parity/handover.py                 # each reads what the other wrote
-```
-
 ## Known limitations
 
 - RLS policies exist in the schema but the app connects as the table

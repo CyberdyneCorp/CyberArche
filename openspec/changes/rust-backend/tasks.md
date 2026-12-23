@@ -41,4 +41,4 @@
 - [ ] 6.2b Web end-to-end suite against the Rust backend
 - [x] 6.3 Memory and latency benchmark recorded in the documentation
 - [x] 6.4 Image, compose, CI and documentation switched to Rust
-- [ ] 6.5 Remove the Python backend
+- [x] 6.5 Remove the Python backend

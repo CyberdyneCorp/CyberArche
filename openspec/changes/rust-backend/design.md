@@ -115,4 +115,5 @@ web client depends on.
 2. Pass the test manifest, the parity run and the benchmark.
 3. Switch the image and compose commands. Schema is unchanged, so rollback is
    redeploying the previous image.
-4. Remove the Python backend in a separate commit.
+4. Remove the Python backend and the comparison tools in a separate commit. The
+   recorded reference vectors stay as fixtures of the Rust tests.

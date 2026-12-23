@@ -156,8 +156,12 @@ See the vault note *Infrastructure/Coolify/Coolify Deploy MCP Servers
 
 ## Going back to the Python backend
 
-Both backends use the same schema, files, queue and encryption, so a rollback is
-redeploying the previous image. `scripts/parity/handover.py` checks this in CI.
+The Python backend is no longer in the repository. Commit `ba683a9` is the last
+one that deploys it: set it as the commit of the Coolify app and redeploy.
+
+It reads what the Rust backend wrote: schema, files, queue and encryption are the
+same. This was tested at commit `1a49af1` (`scripts/parity/handover.py`) and holds
+until a migration after `0021` or a change of a stored format.
 
 ## Known follow-ups
 
