@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 500" role="img" font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+<title>Rust and Python backend compared</title>
+<desc>The idle API needs 12 times less memory in Rust. Throughput is 15 to 30 times higher.</desc>
+<style>.Python{fill:#257de0}.Rust{fill:#f47230}
+.title{fill:#191919;font-size:16px;font-weight:600}
+.label,.value{fill:#191919;font-size:12.5px}
+.muted{fill:#666666;font-size:12.5px}
+.axis{stroke:#c2c2c2;fill:none}
+</style>
+<rect width="880" height="500" rx="8" fill="#ffffff"/>
+<rect class="Python" x="24" y="24" width="12" height="12" rx="3"/><text x="42.0" y="34.0" class="label" text-anchor="start">Python</text>
+<rect class="Rust" x="104" y="24" width="12" height="12" rx="3"/><text x="122.0" y="34.0" class="label" text-anchor="start">Rust</text>
+<text x="24.0" y="78.0" class="title" text-anchor="start">Memory</text>
+<text x="24.0" y="98.0" class="muted" text-anchor="start">MB per process, less is better</text>
+<text x="186.0" y="134.5" class="label" text-anchor="end">Idle api</text>
+<path class="Python" d="M196,116h133.4a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-133.4z"/>
+<text x="339.4" y="127.0" class="value" text-anchor="start">98</text>
+<path class="Rust" d="M196,131h7.9a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-7.9z"/>
+<text x="213.9" y="142.0" class="value" text-anchor="start">8.5</text>
+<text x="186.0" y="178.5" class="label" text-anchor="end">Idle mcp</text>
+<path class="Python" d="M196,160h124.7a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-124.7z"/>
+<text x="330.7" y="171.0" class="value" text-anchor="start">91.8</text>
+<path class="Rust" d="M196,175h6.1a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-6.1z"/>
+<text x="212.1" y="186.0" class="value" text-anchor="start">7.2</text>
+<text x="186.0" y="222.5" class="label" text-anchor="end">Idle workers</text>
+<path class="Python" d="M196,204h113.5a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-113.5z"/>
+<text x="319.5" y="215.0" class="value" text-anchor="start">83.8</text>
+<path class="Rust" d="M196,219h4.6a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-4.6z"/>
+<text x="210.6" y="230.0" class="value" text-anchor="start">6.1</text>
+<text x="186.0" y="266.5" class="label" text-anchor="end">api after the load</text>
+<path class="Python" d="M196,248h154.0a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-154.0z"/>
+<text x="360.0" y="259.0" class="value" text-anchor="start">112.7</text>
+<path class="Rust" d="M196,263h62.3a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-62.3z"/>
+<text x="268.3" y="274.0" class="value" text-anchor="start">47.3</text>
+<path class="axis" d="M196,112V282"/>
+<text x="452.0" y="78.0" class="title" text-anchor="start">CPU per request</text>
+<text x="452.0" y="98.0" class="muted" text-anchor="start">Milliseconds, less is better</text>
+<text x="614.0" y="134.5" class="label" text-anchor="end">List workspaces</text>
+<path class="Python" d="M624.0,116h14.6a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-14.6z"/>
+<text x="648.6" y="127.0" class="value" text-anchor="start">0.76</text>
+<path class="Rust" d="M624.0,131h2.7a2.690402476780186,2.690402476780186 0 0 1 2.690402476780186,2.690402476780186v7.619195046439628a2.690402476780186,2.690402476780186 0 0 1 -2.690402476780186,2.690402476780186h-2.7z"/>
+<text x="635.4" y="142.0" class="value" text-anchor="start">0.22</text>
+<text x="614.0" y="178.5" class="label" text-anchor="end">Read 300 blocks</text>
+<path class="Python" d="M624.0,160h132.7a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-132.7z"/>
+<text x="766.7" y="171.0" class="value" text-anchor="start">5.59</text>
+<path class="Rust" d="M624.0,175h33.9a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-33.9z"/>
+<text x="667.9" y="186.0" class="value" text-anchor="start">1.55</text>
+<text x="614.0" y="222.5" class="label" text-anchor="end">200 rows with a formula</text>
+<path class="Python" d="M624.0,204h154.0a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-154.0z"/>
+<text x="788.0" y="215.0" class="value" text-anchor="start">6.46</text>
+<path class="Rust" d="M624.0,219h37.8a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-37.8z"/>
+<text x="671.8" y="230.0" class="value" text-anchor="start">1.71</text>
+<text x="614.0" y="266.5" class="label" text-anchor="end">Rename a document</text>
+<path class="Python" d="M624.0,248h26.8a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-26.8z"/>
+<text x="660.8" y="259.0" class="value" text-anchor="start">1.26</text>
+<path class="Rust" d="M624.0,263h4.6a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-4.6z"/>
+<text x="638.6" y="274.0" class="value" text-anchor="start">0.35</text>
+<path class="axis" d="M624.0,112V282"/>
+<text x="24.0" y="336.0" class="title" text-anchor="start">Throughput</text>
+<text x="24.0" y="356.0" class="muted" text-anchor="start">Rust requests per second, as a multiple of Python</text>
+<text x="186.0" y="385.0" class="label" text-anchor="end">List workspaces</text>
+<path class="Rust" d="M196,374h582.0a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-582.0z"/>
+<text x="788.0" y="385.0" class="value" text-anchor="start">30×</text>
+<text x="186.0" y="414.0" class="label" text-anchor="end">Read 300 blocks</text>
+<path class="Rust" d="M196,403h503.9a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-503.9z"/>
+<text x="709.9" y="414.0" class="value" text-anchor="start">26×</text>
+<text x="186.0" y="443.0" class="label" text-anchor="end">200 rows with a formula</text>
+<path class="Rust" d="M196,432h367.1a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-367.1z"/>
+<text x="573.1" y="443.0" class="value" text-anchor="start">19×</text>
+<text x="186.0" y="472.0" class="label" text-anchor="end">Rename a document</text>
+<path class="Rust" d="M196,461h289.0a4,4 0 0 1 4,4v5a4,4 0 0 1 -4,4h-289.0z"/>
+<text x="495.0" y="472.0" class="value" text-anchor="start">15×</text>
+<path class="axis" d="M196,370V480"/>
+</svg>

@@ -1,0 +1,157 @@
+//! Live document content (realtime-collaboration spec). Permissions are checked
+//! here, so the WebSocket relay enforces the same rules as HTTP and MCP.
+
+use crate::authz::AccessControl;
+use crate::error::{AppError, AppResult};
+use crate::kernel::CallerContext;
+use crate::ports::bus::PeerBus;
+use crate::ports::crdt::{CrdtEngine, LoggedUpdate, UpdateLog};
+use crate::ports::repositories::{DocumentRepository, SnapshotRepository};
+use crate::ports::telemetry::{Clock, IdGenerator};
+use cyberarche_domain::documents::Document;
+use cyberarche_domain::ids::DocumentId;
+use cyberarche_domain::memberships::Role;
+use cyberarche_domain::snapshots::Snapshot;
+use serde_json::{Map, Value};
+use std::sync::Arc;
+
+/// A log this long is merged into one update. Each merge also records a snapshot,
+/// so documents get snapshots in proportion to how much they are edited.
+pub const COMPACTION_THRESHOLD: usize = 200;
+
+/// The bus channel with every accepted update of a document, whatever its source.
+/// Applying an update twice is harmless.
+pub fn updates_channel(document: &DocumentId) -> String {
+    format!("cyberarche:doc-updates:{document}")
+}
+
+pub struct RealtimeUseCases {
+    pub documents: Arc<dyn DocumentRepository>,
+    pub update_log: Arc<dyn UpdateLog>,
+    pub engine: Arc<dyn CrdtEngine>,
+    pub access: AccessControl,
+    pub snapshots: Arc<dyn SnapshotRepository>,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdGenerator>,
+    pub bus: Arc<dyn PeerBus>,
+}
+
+fn as_slices(updates: &[LoggedUpdate]) -> Vec<&[u8]> {
+    updates
+        .iter()
+        .map(|update| update.update.as_slice())
+        .collect()
+}
+
+impl RealtimeUseCases {
+    /// The document and its current state as one update.
+    pub async fn join(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+    ) -> AppResult<(Document, Vec<u8>)> {
+        let (document, _) = self.require(caller, id, Role::Viewer).await?;
+        Ok((document, self.stored_state(id).await?))
+    }
+
+    pub async fn can_edit(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<bool> {
+        let (_, role) = self.require(caller, id, Role::Viewer).await?;
+        Ok(role >= Role::Editor)
+    }
+
+    /// Stores and broadcasts an update. `origin` attributes it, for example to
+    /// "agent:<user>"; the caller must always be an editor.
+    pub async fn apply(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+        update: &[u8],
+        origin: Option<&str>,
+    ) -> AppResult<()> {
+        self.require(caller, id, Role::Editor).await?;
+        // A stored update that cannot be read would make the document unusable.
+        let readable = self.engine.merge(&[update]);
+        readable.map_err(|_| AppError::validation("invalid document update"))?;
+        let origin = origin.unwrap_or(caller.user_id.as_str());
+        self.update_log.append(id, update, Some(origin)).await?;
+        self.bus.publish(&updates_channel(id), update).await?;
+        self.compact_if_long(id).await
+    }
+
+    pub async fn current_state(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+    ) -> AppResult<Vec<u8>> {
+        self.require(caller, id, Role::Viewer).await?;
+        self.stored_state(id).await
+    }
+
+    pub async fn read_blocks(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+    ) -> AppResult<Vec<Value>> {
+        self.require(caller, id, Role::Viewer).await?;
+        self.stored_blocks(id).await
+    }
+
+    /// The blocks without an access check, for use cases that have made it.
+    pub(crate) async fn stored_blocks(&self, id: &DocumentId) -> AppResult<Vec<Value>> {
+        let updates = self.update_log.list_for_document(id).await?;
+        self.engine.read_blocks(&as_slices(&updates))
+    }
+
+    async fn stored_state(&self, id: &DocumentId) -> AppResult<Vec<u8>> {
+        let updates = self.update_log.list_for_document(id).await?;
+        self.engine.merge(&as_slices(&updates))
+    }
+
+    async fn compact_if_long(&self, id: &DocumentId) -> AppResult<()> {
+        if self.update_log.count(id).await? < COMPACTION_THRESHOLD {
+            return Ok(());
+        }
+        let updates = self.update_log.list_for_document(id).await?;
+        let Some(last) = updates.last() else {
+            return Ok(());
+        };
+        let merged = self.engine.merge(&as_slices(&updates))?;
+        self.update_log.replace_with(id, &merged, last.seq).await?;
+        self.record_snapshot(id, &merged).await
+    }
+
+    async fn record_snapshot(&self, id: &DocumentId, state: &[u8]) -> AppResult<()> {
+        let latest = self.snapshots.latest(id).await?;
+        let blocks = Value::Array(self.engine.read_blocks(&[state])?);
+        self.snapshots
+            .add(&Snapshot {
+                id: self.ids.new_id().into(),
+                document_id: id.clone(),
+                seq: latest.map_or(1, |latest| latest.seq + 1),
+                content: Map::from_iter([("blocks".to_owned(), blocks)]),
+                state_vector: self.engine.state_vector(state)?,
+                created_at: self.clock.now(),
+                restored_from: None,
+                created_by: None,
+                label: None,
+            })
+            .await
+    }
+
+    async fn require(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+        role: Role,
+    ) -> AppResult<(Document, Role)> {
+        let document = self.documents.get(&caller.tenant_id, id).await?;
+        let document = document
+            .filter(|document| !document.trashed)
+            .ok_or_else(|| AppError::not_found("document not found"))?;
+        let role = self
+            .access
+            .require_document(caller, &document, role)
+            .await?;
+        Ok((document, role))
+    }
+}

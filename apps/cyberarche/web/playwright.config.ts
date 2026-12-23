@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-/** E2E against the real backend: Playwright boots our FastAPI service
+/** E2E against the real backend: Playwright boots our API
  * (in-memory store, LIVE CyberdyneAuth for tokens) plus the vite dev
  * server, and signs in with the CYBERARCHE_IT_* test user.
  *
@@ -27,11 +27,14 @@ export default defineConfig({
 	webServer: [
 		{
 			command:
-				'uv run --directory ../../.. uvicorn --factory cyberarche.api.bootstrap:create_app --host 127.0.0.1 --port 8123',
+				'cargo run --release --manifest-path ../../../Cargo.toml --bin cyberarche -- api',
 			url: 'http://127.0.0.1:8123/api/v1/health',
+			timeout: 600_000, // the first build takes minutes
 			reuseExistingServer: false, // fresh in-memory state every run
 			env: {
 				CYBERARCHE_BACKEND: 'memory',
+				CYBERARCHE_API_HOST: '127.0.0.1',
+				CYBERARCHE_API_PORT: '8123',
 				CYBERARCHE_AUTH_BASE_URL: AUTH_URL,
 				CYBERARCHE_RAG_BASE_URL: '',
 				// Real LLM for the agent e2e when a key is provided.

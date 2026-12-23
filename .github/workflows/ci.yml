@@ -14,11 +14,74 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install -g @fission-ai/openspec@latest
+      # Pinned: later versions reject specs that this one accepts.
+      - run: npm install -g @fission-ai/openspec@1.6.0
       - run: openspec validate --all --strict
 
   backend:
-    name: Backend (lint, boundaries, tests, complexity)
+    name: Backend (format, lint with complexity <= 15, boundaries, tests)
+    runs-on: ubuntu-latest
+    services: &services
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: cyberarche
+          POSTGRES_PASSWORD: cyberarche
+          POSTGRES_DB: cyberarche
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U cyberarche"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env: &test-env
+      TEST_DATABASE_URL: postgresql://cyberarche:cyberarche@127.0.0.1:5432/cyberarche
+      TEST_REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Hexagonal boundaries
+        run: python3 scripts/check_layers.py
+      - name: Tests
+        run: cargo test --workspace --locked
+
+  # Until the Python backend is removed: nothing it does may be lost.
+  parity:
+    name: Parity with the Python backend
+    runs-on: ubuntu-latest
+    services: *services
+    env: *test-env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install workspace
+        run: uv sync
+      - name: Every Python test has a Rust counterpart
+        run: uv run python scripts/parity/test_manifest.py --strict
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked --package cyberarche-server
+      - name: Same answers to the same requests
+        run: uv run python scripts/parity/black_box.py
+      - name: Each backend continues on the data of the other
+        run: uv run python scripts/parity/handover.py
+
+  python-reference:
+    name: Python reference (lint, boundaries, tests, complexity)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,6 +103,9 @@ jobs:
   web:
     name: Web (typecheck + tests)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read # @cyberdynecorp packages
     steps:
       - uses: actions/checkout@v4
       - name: Check web app exists
@@ -62,7 +128,11 @@ jobs:
       - name: Install, check, test
         if: steps.web.outputs.present == 'true'
         working-directory: apps/cyberarche/web
+        env:
+          NPM_GITHUB_TOKEN: ${{ secrets.NPM_GITHUB_TOKEN || github.token }}
         run: |
+          # pnpm ignores credentials in the .npmrc of a project.
+          npm config set --location=user //npm.pkg.github.com/:_authToken "$NPM_GITHUB_TOKEN"
           pnpm install --frozen-lockfile
           pnpm run check
           pnpm test

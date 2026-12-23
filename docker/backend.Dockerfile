@@ -1,60 +1,41 @@
 # syntax=docker/dockerfile:1.4
 # Shared image for the three backend deployables (api / mcp / workers);
 # docker-compose overrides the command per service.
-# Pattern: Infrastructure/Coolify — "Coolify Deploy Backend (FastAPI + uv)".
 
-# Stage 1: base with uv
-FROM python:3.12-slim AS base
-
-# Pinned (not :latest) for reproducible builds / supply-chain hygiene (audit F-017).
-COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /uvx /bin/
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy
+# Stage 1: build the one binary (version pinned in rust-toolchain.toml)
+FROM rust:1.100.0-slim-bookworm AS build
 
 WORKDIR /app
-
-# Stage 2: dependencies (cached — only member pyprojects + lock)
-FROM base AS deps
-
-COPY pyproject.toml uv.lock ./
-COPY libs/cyberarche/domain/pyproject.toml libs/cyberarche/domain/
-COPY libs/cyberarche/application/pyproject.toml libs/cyberarche/application/
-COPY libs/cyberarche/adapters/pyproject.toml libs/cyberarche/adapters/
-COPY services/cyberarche/api/pyproject.toml services/cyberarche/api/
-COPY services/cyberarche/mcp/pyproject.toml services/cyberarche/mcp/
-COPY services/cyberarche/workers/pyproject.toml services/cyberarche/workers/
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project
-
-# Stage 3: production
-FROM base AS production
-
-COPY --from=deps /app/.venv /app/.venv
-ENV PATH="/app/.venv/bin:$PATH"
-
-COPY pyproject.toml uv.lock ./
-COPY libs/ libs/
-COPY services/ services/
-COPY scripts/ scripts/
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
 COPY db/ db/
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev
+# The cache is not part of the image, so the binary is copied out of it.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release --locked --package cyberarche-server && \
+    cp target/release/cyberarche /usr/local/bin/cyberarche
 
-# Non-root user AFTER copying files; blob volume mount point owned by it.
-RUN adduser --disabled-password --gecos '' appuser && \
+# Stage 2: production
+FROM debian:bookworm-slim AS production
+
+RUN apt-get update && \
+    apt-get install --yes --no-install-recommends ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=build /usr/local/bin/cyberarche /usr/local/bin/cyberarche
+
+# Non-root user that owns the mount point of the blob volume. The uid is fixed:
+# files in existing volumes belong to it.
+RUN useradd --uid 1000 --create-home appuser && \
     mkdir -p /data/blobs && \
-    chown -R appuser:appuser /app /data
+    chown -R appuser:appuser /data
 USER appuser
+WORKDIR /home/appuser
 
 # NO `EXPOSE` here. This image serves api (8000), mcp (8100), and workers
 # (none); each service declares its own `expose` in docker-compose. An image
 # EXPOSE would merge with it, leaving the mcp container with two exposed
 # ports — Traefik then cannot pick one and answers 502 on the public domain.
 
-# Default command = API (migrations first; exec so SIGTERM reaches uvicorn).
-# --proxy-headers/--forwarded-allow-ips: trust Traefik's X-Forwarded-Proto so
-# the app knows requests are https (correct redirect/WebSocket scheme).
-CMD ["sh", "-c", "python scripts/migrate.py && exec uvicorn --factory cyberarche.api.bootstrap:create_app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips='*'"]
+# Default command = API (migrations first; exec so SIGTERM reaches the server).
+CMD ["sh", "-c", "cyberarche migrate && exec cyberarche api"]

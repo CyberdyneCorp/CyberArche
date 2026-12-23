@@ -1,0 +1,122 @@
+use anyhow::{Context, Result, bail};
+use cyberarche_server::{
+    Container, Environment, Overrides, Settings, api, mcp, serve, start_schedulers, work,
+};
+use std::io::{IsTerminal, stderr};
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing_subscriber::EnvFilter;
+
+const USAGE: &str = "usage: cyberarche <command>
+
+commands:
+  api           serve the REST API and realtime collaboration
+  mcp           serve the MCP tools
+  workers       run queued jobs
+  migrate       bring the database up to date
+  health <url>  fail unless the URL answers with success";
+
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
+
+const WORKER_BLOB_DIR: &str = "./data/blobs";
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(stderr().is_terminal())
+        .with_writer(stderr)
+        .init();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    match arguments[..] {
+        ["api"] => run_api().await,
+        ["mcp"] => run_mcp().await,
+        ["workers"] => run_workers().await,
+        ["migrate"] => migrate().await,
+        ["health", url] => health(url).await,
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(())
+        }
+        _ => bail!("{USAGE}"),
+    }
+}
+
+/// Completes when the process is asked to stop.
+fn stop_signal() -> Result<impl Future<Output = ()> + Send + 'static> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+async fn listen(host: &str, port: u16) -> Result<TcpListener> {
+    let listener = TcpListener::bind((host, port)).await;
+    let listener = listener.with_context(|| format!("cannot listen on {host}:{port}"))?;
+    tracing::info!("listening on {}", listener.local_addr()?);
+    Ok(listener)
+}
+
+async fn run_api() -> Result<()> {
+    let settings = Settings::load()?;
+    let container = Container::build(&settings, Overrides::default()).await?;
+    let app = api(&settings, &container)?;
+    let listener = listen(&settings.api_host, settings.api_port).await?;
+    let schedulers = start_schedulers(&settings, &container.cases);
+    let served = serve(listener, app, stop_signal()?).await;
+    drop(schedulers);
+    container.close().await;
+    served
+}
+
+async fn run_mcp() -> Result<()> {
+    let settings = Settings::load()?;
+    let container = Container::build(&settings, Overrides::default()).await?;
+    let app = mcp(&settings, &container);
+    let listener = listen(&settings.mcp_host, settings.mcp_port).await?;
+    let served = serve(listener, app, stop_signal()?).await;
+    container.close().await;
+    served
+}
+
+async fn run_workers() -> Result<()> {
+    let mut settings = Settings::load()?;
+    if settings.blob_dir.is_empty() {
+        // Jobs name files that another process stored.
+        settings.blob_dir = WORKER_BLOB_DIR.to_owned();
+    }
+    let container = Container::build(&settings, Overrides::default()).await?;
+    tracing::info!("worker started");
+    work(&container, stop_signal()?).await;
+    container.close().await;
+    Ok(())
+}
+
+async fn migrate() -> Result<()> {
+    let variables = Environment::load()?;
+    let url = ["DATABASE_URL", "CYBERARCHE_DATABASE_URL"]
+        .into_iter()
+        .find_map(|name| variables.optional(name))
+        .context("DATABASE_URL (or CYBERARCHE_DATABASE_URL) is required")?;
+    let applied = cyberarche_postgres::migrate(&url).await;
+    for name in applied.map_err(|error| anyhow::anyhow!("{error:#}"))? {
+        println!("applied {name}");
+    }
+    println!("migrations up to date");
+    Ok(())
+}
+
+/// For container health checks, so that the image needs no other program.
+async fn health(url: &str) -> Result<()> {
+    let http = cyberarche_providers::client(HEALTH_TIMEOUT);
+    let http = http.map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    http.get(url).send().await?.error_for_status()?;
+    Ok(())
+}

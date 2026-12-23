@@ -1,0 +1,122 @@
+//! Repositories for the document model.
+
+use crate::error::AppResult;
+use async_trait::async_trait;
+use cyberarche_domain::documents::Document;
+use cyberarche_domain::ids::{
+    CollectionId, DocumentId, FolderId, SnapshotId, TeamspaceId, TenantId, UserId, WorkspaceId,
+};
+use cyberarche_domain::memberships::{DocumentGrant, WorkspaceMembership};
+use cyberarche_domain::snapshots::Snapshot;
+use cyberarche_domain::workspaces::Workspace;
+
+#[async_trait]
+pub trait WorkspaceRepository: Send + Sync {
+    async fn add(&self, workspace: &Workspace) -> AppResult<()>;
+    async fn get(&self, tenant: &TenantId, id: &WorkspaceId) -> AppResult<Option<Workspace>>;
+    async fn list_for_tenant(&self, tenant: &TenantId) -> AppResult<Vec<Workspace>>;
+    async fn update(&self, workspace: &Workspace) -> AppResult<()>;
+}
+
+/// Lists leave out trashed documents unless stated otherwise.
+#[async_trait]
+pub trait DocumentRepository: Send + Sync {
+    async fn add(&self, document: &Document) -> AppResult<()>;
+    async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>>;
+    /// The documents that exist among `ids`, trashed ones included, in any order.
+    async fn get_many(&self, tenant: &TenantId, ids: &[DocumentId]) -> AppResult<Vec<Document>>;
+    /// Ignores the tenant. Only for share links and grants, where an explicit
+    /// grant decides access.
+    async fn get_any_tenant(&self, id: &DocumentId) -> AppResult<Option<Document>>;
+    /// Siblings by position. No parent means the workspace's root documents.
+    async fn children(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+        parent: Option<&DocumentId>,
+    ) -> AppResult<Vec<Document>>;
+    async fn list_trashed(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Document>>;
+    /// Every document of the workspace, private ones included, by title.
+    async fn list_in_workspace(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Document>>;
+    async fn list_for_teamspace(
+        &self,
+        tenant: &TenantId,
+        teamspace: &TeamspaceId,
+    ) -> AppResult<Vec<Document>>;
+    async fn list_for_folder(
+        &self,
+        tenant: &TenantId,
+        folder: &FolderId,
+    ) -> AppResult<Vec<Document>>;
+    async fn list_by_collection(
+        &self,
+        tenant: &TenantId,
+        collection: &CollectionId,
+    ) -> AppResult<Vec<Document>>;
+    async fn update(&self, document: &Document) -> AppResult<()>;
+    async fn update_many(&self, documents: &[Document]) -> AppResult<()>;
+    /// Case-insensitive title match.
+    async fn search_by_title(
+        &self,
+        tenant: &TenantId,
+        query: &str,
+        limit: usize,
+    ) -> AppResult<Vec<Document>>;
+    /// Removes a document, its descendants and everything they own, and returns
+    /// the removed ids. Agent runs lose their reference but are kept for audit.
+    /// Callers check that the document is trashed and the caller authorized.
+    async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>>;
+}
+
+#[async_trait]
+pub trait SnapshotRepository: Send + Sync {
+    async fn add(&self, snapshot: &Snapshot) -> AppResult<()>;
+    async fn get(&self, document: &DocumentId, id: &SnapshotId) -> AppResult<Option<Snapshot>>;
+    /// Oldest first.
+    async fn list_for_document(&self, document: &DocumentId) -> AppResult<Vec<Snapshot>>;
+    async fn latest(&self, document: &DocumentId) -> AppResult<Option<Snapshot>>;
+    /// Fails with `NotFound` when the snapshot does not exist.
+    async fn set_label(
+        &self,
+        document: &DocumentId,
+        id: &SnapshotId,
+        label: Option<&str>,
+    ) -> AppResult<Snapshot>;
+}
+
+#[async_trait]
+pub trait MembershipRepository: Send + Sync {
+    /// Adds a member or replaces their role.
+    async fn add_workspace_member(&self, membership: &WorkspaceMembership) -> AppResult<()>;
+    async fn workspace_role(
+        &self,
+        workspace: &WorkspaceId,
+        user: &UserId,
+    ) -> AppResult<Option<WorkspaceMembership>>;
+    /// Oldest grant first.
+    async fn list_workspace_members(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<WorkspaceMembership>>;
+    async fn remove_workspace_member(
+        &self,
+        workspace: &WorkspaceId,
+        user: &UserId,
+    ) -> AppResult<()>;
+    async fn add_document_grant(&self, grant: &DocumentGrant) -> AppResult<()>;
+    async fn document_grant(
+        &self,
+        document: &DocumentId,
+        user: &UserId,
+    ) -> AppResult<Option<DocumentGrant>>;
+    /// Newest first.
+    async fn document_grants_for_user(&self, user: &UserId) -> AppResult<Vec<DocumentGrant>>;
+}

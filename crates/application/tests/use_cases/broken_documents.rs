@@ -1,0 +1,107 @@
+//! A document repository that cannot list the rows of one collection.
+
+use async_trait::async_trait;
+use cyberarche_application::AppResult;
+use cyberarche_application::memory::MemoryDocuments;
+use cyberarche_application::ports::repositories::DocumentRepository;
+use cyberarche_domain::documents::Document;
+use cyberarche_domain::ids::{
+    CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId,
+};
+
+pub struct BrokenDocuments {
+    pub stored: MemoryDocuments,
+    pub broken: CollectionId,
+}
+
+#[async_trait]
+impl DocumentRepository for BrokenDocuments {
+    async fn add(&self, document: &Document) -> AppResult<()> {
+        self.stored.add(document).await
+    }
+
+    async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>> {
+        self.stored.get(tenant, id).await
+    }
+
+    async fn get_many(&self, tenant: &TenantId, ids: &[DocumentId]) -> AppResult<Vec<Document>> {
+        self.stored.get_many(tenant, ids).await
+    }
+
+    async fn get_any_tenant(&self, id: &DocumentId) -> AppResult<Option<Document>> {
+        self.stored.get_any_tenant(id).await
+    }
+
+    async fn children(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+        parent: Option<&DocumentId>,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.children(tenant, workspace, parent).await
+    }
+
+    async fn list_trashed(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.list_trashed(tenant, workspace).await
+    }
+
+    async fn list_in_workspace(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.list_in_workspace(tenant, workspace).await
+    }
+
+    async fn list_for_teamspace(
+        &self,
+        tenant: &TenantId,
+        teamspace: &TeamspaceId,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.list_for_teamspace(tenant, teamspace).await
+    }
+
+    async fn list_for_folder(
+        &self,
+        tenant: &TenantId,
+        folder: &FolderId,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.list_for_folder(tenant, folder).await
+    }
+
+    async fn list_by_collection(
+        &self,
+        tenant: &TenantId,
+        collection: &CollectionId,
+    ) -> AppResult<Vec<Document>> {
+        if *collection == self.broken {
+            return Err(anyhow::anyhow!("db down").into());
+        }
+        self.stored.list_by_collection(tenant, collection).await
+    }
+
+    async fn update(&self, document: &Document) -> AppResult<()> {
+        self.stored.update(document).await
+    }
+
+    async fn update_many(&self, documents: &[Document]) -> AppResult<()> {
+        self.stored.update_many(documents).await
+    }
+
+    async fn search_by_title(
+        &self,
+        tenant: &TenantId,
+        query: &str,
+        limit: usize,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.search_by_title(tenant, query, limit).await
+    }
+
+    async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>> {
+        self.stored.purge(tenant, id).await
+    }
+}

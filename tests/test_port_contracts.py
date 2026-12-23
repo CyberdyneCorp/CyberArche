@@ -348,8 +348,18 @@ async def test_collection_repository_contract(adapters):
 async def test_document_collection_listing_contract(adapters):
     from dataclasses import replace
 
+    from cyberarche.domain.collections import Collection
+
     ws_repo, doc_repo = adapters["workspaces"], adapters["documents"]
     await ws_repo.add(workspace())
+    # Postgres enforces the row -> collection foreign key.
+    await adapters["collections"].add(
+        Collection.default(
+            id=CollectionId("col-1"), tenant_id=TenantId("acme"),
+            workspace_id=WorkspaceId("ws-1"), name="Tasks", view_id="v-1",
+            created_at=NOW,
+        )
+    )
     row = replace(
         document("d-1"),
         collection_id=CollectionId("col-1"),

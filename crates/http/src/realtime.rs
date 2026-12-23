@@ -1,0 +1,409 @@
+//! The relay for document edits and presence (realtime-collaboration spec).
+//!
+//! Binary frames start with their type: `0x00` is a document update, which is
+//! stored and broadcast, and `0x01` is presence, which is only broadcast. Text
+//! frames are JSON messages from the server. The first frame a client gets is the
+//! current document.
+//!
+//! The token travels as a WebSocket subprotocol (`bearer, <token>`) and never in
+//! the URL, which ends up in logs (security audit F-012).
+//!
+//! Frames go through the bus, so clients of different replicas see each other. A
+//! client that may have missed a frame is disconnected: it connects again and
+//! gets the current document.
+
+use crate::ApiState;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::HeaderMap;
+use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
+use axum::response::Response;
+use axum::routing::any;
+use cyberarche_application::authn::authenticate;
+use cyberarche_application::kernel::CallerContext;
+use cyberarche_application::ports::bus::{PeerBus, SUBSCRIPTION_CAPACITY, Subscription};
+use cyberarche_application::use_cases::realtime::updates_channel;
+use cyberarche_application::{AppError, AppResult};
+use cyberarche_domain::DomainError;
+use cyberarche_domain::ids::DocumentId;
+use parking_lot::Mutex;
+use serde_json::json;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast;
+use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use uuid::Uuid;
+
+pub const FRAME_UPDATE: u8 = 0x00;
+pub const FRAME_AWARENESS: u8 = 0x01;
+/// JSON that clients get as a text frame. Only used between replicas.
+pub const FRAME_CONTROL: u8 = 0x02;
+
+const ORIGIN_BYTES: usize = 16;
+const SUBPROTOCOL: &str = "bearer";
+const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// Without any sign of life for this long, a client is gone.
+const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+
+const CLOSE_INTERNAL: u16 = 1011;
+const CLOSE_TRY_AGAIN: u16 = 1013;
+const CLOSE_UNAUTHENTICATED: u16 = 4401;
+const CLOSE_FORBIDDEN: u16 = 4403;
+const CLOSE_NOT_FOUND: u16 = 4404;
+
+pub fn routes() -> Router<ApiState> {
+    Router::new().route("/api/v1/documents/{document_id}/sync", any(sync))
+}
+
+fn peer_channel(document: &DocumentId) -> String {
+    format!("cyberarche:doc:{document}")
+}
+
+fn tagged(kind: u8, payload: &[u8]) -> Vec<u8> {
+    [&[kind], payload].concat()
+}
+
+#[derive(Clone)]
+struct Relayed {
+    /// The connection that sent it and must not get it back.
+    origin: Option<Uuid>,
+    message: Message,
+}
+
+impl Relayed {
+    /// From the peer channel: the id of the sender, then the frame.
+    fn from_peer(message: &[u8]) -> Option<Self> {
+        let (origin, frame) = message.split_at_checked(ORIGIN_BYTES)?;
+        let message = match frame.split_first()? {
+            (&FRAME_CONTROL, text) => {
+                Message::Text(String::from_utf8_lossy(text).into_owned().into())
+            }
+            _ => Message::Binary(Bytes::copy_from_slice(frame)),
+        };
+        Some(Self {
+            origin: Uuid::from_slice(origin).ok(),
+            message,
+        })
+    }
+
+    /// From the update channel, on which every surface that edits documents
+    /// publishes bare updates.
+    fn from_update(update: &[u8]) -> Option<Self> {
+        let frame = || Message::Binary(tagged(FRAME_UPDATE, update).into());
+        (!update.is_empty()).then(|| Self {
+            origin: None,
+            message: frame(),
+        })
+    }
+}
+
+type Rooms = Mutex<HashMap<DocumentId, broadcast::Sender<Relayed>>>;
+
+/// The connections of this replica. Those to one document share its
+/// subscriptions to the bus.
+pub struct DocumentPeers {
+    bus: Arc<dyn PeerBus>,
+    rooms: Arc<Rooms>,
+}
+
+/// One connection to a document.
+pub struct Peer {
+    id: Uuid,
+    frames: broadcast::Receiver<Relayed>,
+}
+
+impl Peer {
+    fn new(room: &broadcast::Sender<Relayed>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            frames: room.subscribe(),
+        }
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    /// The next frame from others. `None` means that frames may be missing.
+    pub async fn next(&mut self) -> Option<Message> {
+        loop {
+            let relayed = self.frames.recv().await.ok()?;
+            if relayed.origin != Some(self.id) {
+                return Some(relayed.message);
+            }
+        }
+    }
+}
+
+impl DocumentPeers {
+    pub fn new(bus: Arc<dyn PeerBus>) -> Self {
+        Self {
+            bus,
+            rooms: Arc::default(),
+        }
+    }
+
+    /// From here on the peer gets every frame, until it is dropped.
+    pub async fn join(&self, document: &DocumentId) -> AppResult<Peer> {
+        if let Some(room) = self.rooms.lock().get(document) {
+            return Ok(Peer::new(room));
+        }
+        let peers = self.bus.subscribe(&peer_channel(document)).await?;
+        let updates = self.bus.subscribe(&updates_channel(document)).await?;
+        let mut rooms = self.rooms.lock();
+        // Someone else may have opened the room in the meantime.
+        if let Some(room) = rooms.get(document) {
+            return Ok(Peer::new(room));
+        }
+        let (room, _) = broadcast::channel(SUBSCRIPTION_CAPACITY);
+        let peer = Peer::new(&room);
+        rooms.insert(document.clone(), room.clone());
+        let rooms = self.rooms.clone();
+        tokio::spawn(relay(rooms, document.clone(), room, peers, updates));
+        Ok(peer)
+    }
+
+    pub async fn publish(
+        &self,
+        document: &DocumentId,
+        origin: Uuid,
+        frame: &[u8],
+    ) -> AppResult<()> {
+        let message = [origin.as_bytes(), frame].concat();
+        self.bus.publish(&peer_channel(document), &message).await
+    }
+}
+
+/// Passes frames from the bus to a room until the room is empty or the bus is
+/// lost, which disconnects everyone in it.
+async fn relay(
+    rooms: Arc<Rooms>,
+    document: DocumentId,
+    room: broadcast::Sender<Relayed>,
+    mut peers: Subscription,
+    mut updates: Subscription,
+) {
+    loop {
+        let received = tokio::select! {
+            message = peers.recv() => message.map(|message| Relayed::from_peer(&message)),
+            update = updates.recv() => update.map(|update| Relayed::from_update(&update)),
+            () = room.closed() => {
+                // Joining takes the same lock, so nobody can enter a closed room.
+                let mut rooms = rooms.lock();
+                if room.receiver_count() > 0 {
+                    continue;
+                }
+                rooms.remove(&document);
+                return;
+            }
+        };
+        let Some(frame) = received else {
+            rooms.lock().remove(&document);
+            return;
+        };
+        if let Some(frame) = frame {
+            // It fails only when the room is empty.
+            let _ = room.send(frame);
+        }
+    }
+}
+
+fn token_from(headers: &HeaderMap) -> Option<String> {
+    let offered = headers.get_all(SEC_WEBSOCKET_PROTOCOL).iter();
+    let offered = offered.filter_map(|value| value.to_str().ok());
+    let mut offered = offered.flat_map(|value| value.split(',')).map(str::trim);
+    let is_bearer = offered.next() == Some(SUBPROTOCOL);
+    let token = offered.next().filter(|token| !token.is_empty());
+    token.filter(|_| is_bearer).map(str::to_owned)
+}
+
+async fn sync(
+    State(state): State<ApiState>,
+    Path(document): Path<String>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let token = token_from(&headers);
+    upgrade
+        .protocols([SUBPROTOCOL])
+        .max_message_size(MAX_MESSAGE_BYTES)
+        .max_frame_size(MAX_MESSAGE_BYTES)
+        .on_upgrade(move |socket| serve(state, document.into(), token, socket))
+}
+
+/// Refusals are sent as close codes after the handshake. Browsers do not show why
+/// a handshake failed, and the client must tell an expired token, with which it
+/// tries again, from a forbidden document.
+async fn serve(
+    state: ApiState,
+    document: DocumentId,
+    token: Option<String>,
+    mut socket: WebSocket,
+) {
+    let code = match connect(&state, &document, token).await {
+        Ok((mut connection, current)) => {
+            let code = connection.run(&mut socket, current).await;
+            connection.say_goodbye().await;
+            code
+        }
+        Err(error) => Some(close_code(&error)),
+    };
+    if let Some(code) = code {
+        let reason = "".into();
+        let close = Message::Close(Some(CloseFrame { code, reason }));
+        // The client may already be gone.
+        let _ = timeout(SEND_TIMEOUT, socket.send(close)).await;
+    }
+}
+
+fn close_code(error: &AppError) -> u16 {
+    match error.domain() {
+        Some(DomainError::NotAuthenticated(_)) => CLOSE_UNAUTHENTICATED,
+        Some(DomainError::NotAuthorized(_)) => CLOSE_FORBIDDEN,
+        Some(DomainError::NotFound(_)) => CLOSE_NOT_FOUND,
+        _ => {
+            tracing::error!(error = format!("{error:#}"), "realtime connection failed");
+            CLOSE_INTERNAL
+        }
+    }
+}
+
+/// Returns the connection and the current document.
+async fn connect(
+    state: &ApiState,
+    document: &DocumentId,
+    token: Option<String>,
+) -> AppResult<(Connection, Vec<u8>)> {
+    let token = token.ok_or_else(|| AppError::not_authenticated("missing token"))?;
+    let caller = authenticate(&*state.tokens, &token).await?;
+    // Joined before the document is read, so that no edit falls in between.
+    let peer = state.peers.join(document).await?;
+    let (_, current) = state.cases.realtime.join(&caller, document).await?;
+    let connection = Connection {
+        state: state.clone(),
+        document: document.clone(),
+        caller,
+        peer,
+    };
+    Ok((connection, current))
+}
+
+struct Connection {
+    state: ApiState,
+    document: DocumentId,
+    caller: CallerContext,
+    peer: Peer,
+}
+
+impl Connection {
+    /// Runs until the connection ends, and returns the code to close it with if
+    /// the client has not closed it.
+    async fn run(&mut self, socket: &mut WebSocket, current: Vec<u8>) -> Option<u16> {
+        let current = Message::Binary(tagged(FRAME_UPDATE, &current).into());
+        send(socket, current).await.ok()?;
+        let mut pings = interval(PING_INTERVAL);
+        pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut last_seen = Instant::now();
+        loop {
+            let outgoing = tokio::select! {
+                incoming = socket.recv() => {
+                    last_seen = Instant::now();
+                    match self.handle(incoming?.ok()?).await {
+                        Ok(answer) => answer,
+                        Err(error) => return Some(close_code(&error)),
+                    }
+                }
+                frame = self.peer.next() => match frame {
+                    Some(frame) => Some(frame),
+                    None => return Some(CLOSE_TRY_AGAIN),
+                },
+                _ = pings.tick() => {
+                    if last_seen.elapsed() > SILENCE_LIMIT {
+                        return None;
+                    }
+                    Some(Message::Ping(Bytes::new()))
+                }
+            };
+            if let Some(message) = outgoing {
+                send(socket, message).await.ok()?;
+            }
+        }
+    }
+
+    /// Returns what to answer. Unknown frames are ignored, so that newer clients
+    /// can send them.
+    async fn handle(&self, message: Message) -> AppResult<Option<Message>> {
+        let Message::Binary(frame) = message else {
+            return Ok(None);
+        };
+        match frame.split_first() {
+            Some((&FRAME_AWARENESS, _)) => {
+                let peers = &self.state.peers;
+                peers.publish(&self.document, self.peer.id, &frame).await?;
+                Ok(None)
+            }
+            Some((&FRAME_UPDATE, update)) => self.apply(update).await,
+            _ => Ok(None),
+        }
+    }
+
+    /// The client gets its own update back over the bus, which does no harm.
+    async fn apply(&self, update: &[u8]) -> AppResult<Option<Message>> {
+        let realtime = &self.state.cases.realtime;
+        let applied = realtime.apply(&self.caller, &self.document, update, None);
+        let name = match applied.await {
+            Ok(()) => return Ok(None),
+            Err(AppError::Domain(DomainError::NotAuthorized(_))) => "NotAuthorized",
+            Err(AppError::Domain(DomainError::ValidationFailed(_))) => "ValidationFailed",
+            Err(error) => return Err(error),
+        };
+        let error = json!({"type": "error", "error": name});
+        Ok(Some(Message::Text(error.to_string().into())))
+    }
+
+    async fn say_goodbye(&self) {
+        let goodbye = json!({"type": "presence_left", "user_id": self.caller.user_id});
+        let frame = tagged(FRAME_CONTROL, goodbye.to_string().as_bytes());
+        let sent = self
+            .state
+            .peers
+            .publish(&self.document, self.peer.id, &frame);
+        if let Err(error) = sent.await {
+            tracing::warn!(%error, "could not announce that a user left");
+        }
+    }
+}
+
+struct Gone;
+
+async fn send(socket: &mut WebSocket, message: Message) -> Result<(), Gone> {
+    match timeout(SEND_TIMEOUT, socket.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(Gone),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn the_token_is_the_second_subprotocol() {
+        let token = |value: &'static str| {
+            let value = HeaderValue::from_static(value);
+            token_from(&HeaderMap::from_iter([(SEC_WEBSOCKET_PROTOCOL, value)]))
+        };
+        assert_eq!(token("bearer, abc").as_deref(), Some("abc"));
+        assert_eq!(token("bearer,abc,x").as_deref(), Some("abc"));
+        for value in ["bearer", "abc", "bearer, ", "abc, bearer", ""] {
+            assert_eq!(token(value), None, "{value}");
+        }
+    }
+}

@@ -1,0 +1,205 @@
+//! Teamspaces and favorites (teamspaces and favorites specs).
+
+use crate::authz::AccessControl;
+use crate::error::{AppError, AppResult};
+use crate::kernel::CallerContext;
+use crate::ports::folders::FolderRepository;
+use crate::ports::repositories::DocumentRepository;
+use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
+use crate::ports::telemetry::{Clock, IdGenerator};
+use cyberarche_domain::documents::Document;
+use cyberarche_domain::ids::{DocumentId, TeamspaceId, UserId, WorkspaceId};
+use cyberarche_domain::memberships::Role;
+use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
+use std::sync::Arc;
+
+pub struct TeamspaceUseCases {
+    pub teamspaces: Arc<dyn TeamspaceRepository>,
+    pub documents: Arc<dyn DocumentRepository>,
+    pub folders: Arc<dyn FolderRepository>,
+    pub access: AccessControl,
+    pub clock: Arc<dyn Clock>,
+    pub ids: Arc<dyn IdGenerator>,
+}
+
+impl TeamspaceUseCases {
+    /// Creates a teamspace owned by the caller. An empty icon gets the default.
+    pub async fn create(
+        &self,
+        caller: &CallerContext,
+        workspace: &WorkspaceId,
+        name: &str,
+        icon: &str,
+    ) -> AppResult<Teamspace> {
+        self.access
+            .require_workspace(caller, workspace, Role::Editor)
+            .await?;
+        let now = self.clock.now();
+        let teamspace = Teamspace {
+            id: self.ids.new_id().into(),
+            workspace_id: workspace.clone(),
+            tenant_id: caller.tenant_id.clone(),
+            name: name.to_owned(),
+            icon: icon.to_owned(),
+            created_by: caller.user_id.clone(),
+            created_at: now,
+        }
+        .create()?;
+        self.teamspaces.add(&teamspace).await?;
+        self.teamspaces
+            .add_member(&TeamspaceMembership {
+                teamspace_id: teamspace.id.clone(),
+                user_id: caller.user_id.clone(),
+                role: Role::Owner,
+                granted_at: now,
+            })
+            .await?;
+        Ok(teamspace)
+    }
+
+    /// Workspace members see every teamspace; others only those they belong to.
+    pub async fn list(
+        &self,
+        caller: &CallerContext,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Teamspace>> {
+        if self
+            .access
+            .workspace_role(caller, workspace)
+            .await?
+            .is_some()
+        {
+            return self
+                .teamspaces
+                .list_for_workspace(&caller.tenant_id, workspace)
+                .await;
+        }
+        self.teamspaces
+            .teamspaces_for_user(&caller.tenant_id, workspace, &caller.user_id)
+            .await
+    }
+
+    pub async fn get(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<Teamspace> {
+        self.with_role(caller, id, Role::Viewer).await
+    }
+
+    pub async fn add_member(
+        &self,
+        caller: &CallerContext,
+        id: &TeamspaceId,
+        user_id: UserId,
+        role: Role,
+    ) -> AppResult<TeamspaceMembership> {
+        let teamspace_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let granted_at = self.clock.now();
+        let membership = TeamspaceMembership {
+            teamspace_id,
+            user_id,
+            role,
+            granted_at,
+        };
+        self.teamspaces.add_member(&membership).await?;
+        Ok(membership)
+    }
+
+    pub async fn remove_member(
+        &self,
+        caller: &CallerContext,
+        id: &TeamspaceId,
+        user: &UserId,
+    ) -> AppResult<()> {
+        self.with_role(caller, id, Role::Owner).await?;
+        self.teamspaces.remove_member(id, user).await
+    }
+
+    pub async fn members(
+        &self,
+        caller: &CallerContext,
+        id: &TeamspaceId,
+    ) -> AppResult<Vec<TeamspaceMembership>> {
+        self.with_role(caller, id, Role::Viewer).await?;
+        self.teamspaces.members(id).await
+    }
+
+    /// Deletes a teamspace and its folders. Its documents go to the trash,
+    /// detached, so they survive without pointing at something that is gone.
+    pub async fn delete(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<()> {
+        self.with_role(caller, id, Role::Owner).await?;
+        let tenant = &caller.tenant_id;
+        let updated_at = self.clock.now();
+        let detach = |document| Document {
+            trashed: true,
+            teamspace_id: None,
+            folder_id: None,
+            updated_at,
+            ..document
+        };
+        let documents = self.documents.list_for_teamspace(tenant, id).await?;
+        let trashed: Vec<Document> = documents.into_iter().map(detach).collect();
+        if !trashed.is_empty() {
+            self.documents.update_many(&trashed).await?;
+        }
+        for folder in self.folders.list_for_teamspace(tenant, id).await? {
+            self.folders.delete(tenant, &folder.id).await?;
+        }
+        self.teamspaces.delete(tenant, id).await
+    }
+
+    pub async fn documents(
+        &self,
+        caller: &CallerContext,
+        id: &TeamspaceId,
+    ) -> AppResult<Vec<Document>> {
+        self.with_role(caller, id, Role::Viewer).await?;
+        self.documents
+            .list_for_teamspace(&caller.tenant_id, id)
+            .await
+    }
+
+    async fn with_role(
+        &self,
+        caller: &CallerContext,
+        id: &TeamspaceId,
+        role: Role,
+    ) -> AppResult<Teamspace> {
+        let teamspace = self.teamspaces.get(&caller.tenant_id, id).await?;
+        let teamspace = teamspace.ok_or_else(|| AppError::not_found("teamspace not found"))?;
+        self.access
+            .require_teamspace(caller, &teamspace, role)
+            .await?;
+        Ok(teamspace)
+    }
+}
+
+pub struct FavoriteUseCases {
+    pub favorites: Arc<dyn FavoriteRepository>,
+    pub documents: Arc<dyn DocumentRepository>,
+    pub access: AccessControl,
+}
+
+impl FavoriteUseCases {
+    pub async fn add(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
+        let document = self.documents.get(&caller.tenant_id, id).await?;
+        let document = document
+            .filter(|document| !document.trashed)
+            .ok_or_else(|| AppError::not_found("document not found"))?;
+        self.access
+            .require_document(caller, &document, Role::Viewer)
+            .await?;
+        self.favorites.add(&caller.user_id, id).await
+    }
+
+    pub async fn remove(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
+        self.favorites.remove(&caller.user_id, id).await
+    }
+
+    /// The caller's favorites that they can still see.
+    pub async fn list(&self, caller: &CallerContext) -> AppResult<Vec<Document>> {
+        let mut documents = Vec::new();
+        for id in self.favorites.list_for_user(&caller.user_id).await? {
+            let document = self.documents.get(&caller.tenant_id, &id).await?;
+            documents.extend(document.filter(|document| !document.trashed));
+        }
+        self.access.visible(caller, documents, usize::MAX).await
+    }
+}

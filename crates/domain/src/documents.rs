@@ -1,0 +1,126 @@
+//! Document aggregate (document-model spec).
+//!
+//! A document's parent is its workspace (root document) or another document in
+//! the same workspace. Sibling order is an explicit position; deletion is soft.
+
+use crate::error::{DomainError, DomainResult};
+use crate::ids::{CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+
+pub const MAX_TITLE_LENGTH: usize = 500;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Document {
+    pub id: DocumentId,
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub title: String,
+    /// `None` is a root document, parented by the workspace itself.
+    pub parent_id: Option<DocumentId>,
+    pub position: i32,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub trashed: bool,
+    /// Parent at the moment of trashing, so restore can put it back.
+    pub trashed_from_parent_id: Option<DocumentId>,
+    pub teamspace_id: Option<TeamspaceId>,
+    pub folder_id: Option<FolderId>,
+    /// The collection this document is a row of.
+    pub collection_id: Option<CollectionId>,
+    /// Property values keyed by property id, when this is a row.
+    pub properties: Map<String, Value>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewDocument {
+    pub id: DocumentId,
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub title: String,
+    pub parent_id: Option<DocumentId>,
+    pub position: i32,
+    pub created_by: UserId,
+    pub created_at: DateTime<Utc>,
+    pub teamspace_id: Option<TeamspaceId>,
+    pub collection_id: Option<CollectionId>,
+}
+
+impl Document {
+    pub fn create(new: NewDocument) -> DomainResult<Self> {
+        Ok(Self {
+            title: valid_title(&new.title)?,
+            id: new.id,
+            workspace_id: new.workspace_id,
+            tenant_id: new.tenant_id,
+            parent_id: new.parent_id,
+            position: new.position,
+            created_by: new.created_by,
+            created_at: new.created_at,
+            updated_at: new.created_at,
+            trashed: false,
+            trashed_from_parent_id: None,
+            teamspace_id: new.teamspace_id,
+            folder_id: None,
+            collection_id: new.collection_id,
+            properties: Map::new(),
+        })
+    }
+
+    pub fn retitle(mut self, title: &str, now: DateTime<Utc>) -> DomainResult<Self> {
+        self.title = valid_title(title)?;
+        self.updated_at = now;
+        Ok(self)
+    }
+
+    pub fn with_properties(mut self, properties: Map<String, Value>, now: DateTime<Utc>) -> Self {
+        self.properties = properties;
+        self.updated_at = now;
+        self
+    }
+
+    pub fn moved(
+        mut self,
+        parent_id: Option<DocumentId>,
+        position: i32,
+        now: DateTime<Utc>,
+    ) -> DomainResult<Self> {
+        if parent_id.as_ref() == Some(&self.id) {
+            return Err(DomainError::validation(
+                "a document cannot be its own parent",
+            ));
+        }
+        self.parent_id = parent_id;
+        self.position = position;
+        self.updated_at = now;
+        Ok(self)
+    }
+
+    pub fn trash(mut self, now: DateTime<Utc>) -> Self {
+        self.trashed = true;
+        self.trashed_from_parent_id = self.parent_id.clone();
+        self.updated_at = now;
+        self
+    }
+
+    pub fn restore(mut self, now: DateTime<Utc>) -> Self {
+        self.trashed = false;
+        self.parent_id = self.trashed_from_parent_id.take();
+        self.updated_at = now;
+        self
+    }
+}
+
+fn valid_title(title: &str) -> DomainResult<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Ok("Untitled".to_owned());
+    }
+    if title.chars().count() > MAX_TITLE_LENGTH {
+        return Err(DomainError::validation(format!(
+            "document title exceeds {MAX_TITLE_LENGTH} characters"
+        )));
+    }
+    Ok(title.to_owned())
+}

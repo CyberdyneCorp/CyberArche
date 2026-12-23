@@ -1,0 +1,30 @@
+//! Interfaces the use cases need from the outside world.
+
+pub mod agent;
+pub mod agent_memory;
+pub mod api_keys;
+pub mod bus;
+pub mod code_exec;
+pub mod collections;
+pub mod crdt;
+pub mod extraction;
+pub mod folders;
+pub mod google_workspace;
+pub mod identity;
+pub mod images;
+pub mod inferred_links;
+pub mod llm;
+pub mod mcp;
+pub mod meetings;
+pub mod notifications;
+pub mod queue;
+pub mod rag;
+pub mod repositories;
+pub mod scheduled_agents;
+pub mod sharing;
+pub mod skills;
+pub mod storage;
+pub mod teamspaces;
+pub mod telemetry;
+pub mod templates;
+pub mod web_media;

@@ -1,0 +1,240 @@
+use super::table::Table;
+use crate::error::AppResult;
+use crate::ports::repositories::{DocumentRepository, MembershipRepository, WorkspaceRepository};
+use async_trait::async_trait;
+use cyberarche_domain::documents::Document;
+use cyberarche_domain::ids::{
+    CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId,
+};
+use cyberarche_domain::memberships::{DocumentGrant, WorkspaceMembership};
+use cyberarche_domain::workspaces::Workspace;
+use std::cmp::Reverse;
+
+#[derive(Debug, Default)]
+pub struct MemoryWorkspaces(Table<WorkspaceId, Workspace>);
+
+#[async_trait]
+impl WorkspaceRepository for MemoryWorkspaces {
+    async fn add(&self, workspace: &Workspace) -> AppResult<()> {
+        self.update(workspace).await
+    }
+
+    async fn get(&self, tenant: &TenantId, id: &WorkspaceId) -> AppResult<Option<Workspace>> {
+        Ok(self
+            .0
+            .get(id)
+            .filter(|workspace| workspace.tenant_id == *tenant))
+    }
+
+    async fn list_for_tenant(&self, tenant: &TenantId) -> AppResult<Vec<Workspace>> {
+        Ok(self.0.select(|workspace| workspace.tenant_id == *tenant))
+    }
+
+    async fn update(&self, workspace: &Workspace) -> AppResult<()> {
+        self.0.put(workspace.id.clone(), workspace.clone());
+        Ok(())
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct MemoryDocuments(Table<DocumentId, Document>);
+
+impl MemoryDocuments {
+    fn live(&self, tenant: &TenantId, matches: impl Fn(&Document) -> bool) -> Vec<Document> {
+        self.0.select(|document| {
+            document.tenant_id == *tenant && !document.trashed && matches(document)
+        })
+    }
+
+    fn by_position(&self, tenant: &TenantId, matches: impl Fn(&Document) -> bool) -> Vec<Document> {
+        let mut documents = self.live(tenant, matches);
+        documents.sort_by_key(|document| document.position);
+        documents
+    }
+}
+
+#[async_trait]
+impl DocumentRepository for MemoryDocuments {
+    async fn add(&self, document: &Document) -> AppResult<()> {
+        self.update(document).await
+    }
+
+    async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>> {
+        Ok(self
+            .0
+            .get(id)
+            .filter(|document| document.tenant_id == *tenant))
+    }
+
+    async fn get_many(&self, tenant: &TenantId, ids: &[DocumentId]) -> AppResult<Vec<Document>> {
+        Ok(self
+            .0
+            .select(|document| document.tenant_id == *tenant && ids.contains(&document.id)))
+    }
+
+    async fn get_any_tenant(&self, id: &DocumentId) -> AppResult<Option<Document>> {
+        Ok(self.0.get(id))
+    }
+
+    async fn children(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+        parent: Option<&DocumentId>,
+    ) -> AppResult<Vec<Document>> {
+        Ok(self.by_position(tenant, |document| {
+            document.workspace_id == *workspace && document.parent_id.as_ref() == parent
+        }))
+    }
+
+    async fn list_trashed(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Document>> {
+        Ok(self.0.select(|document| {
+            document.tenant_id == *tenant && document.workspace_id == *workspace && document.trashed
+        }))
+    }
+
+    async fn list_in_workspace(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<Document>> {
+        let mut documents = self.live(tenant, |document| document.workspace_id == *workspace);
+        documents.sort_by_key(|document| document.title.to_lowercase());
+        Ok(documents)
+    }
+
+    async fn list_for_teamspace(
+        &self,
+        tenant: &TenantId,
+        teamspace: &TeamspaceId,
+    ) -> AppResult<Vec<Document>> {
+        Ok(self.by_position(tenant, |document| {
+            document.teamspace_id.as_ref() == Some(teamspace)
+        }))
+    }
+
+    async fn list_for_folder(
+        &self,
+        tenant: &TenantId,
+        folder: &FolderId,
+    ) -> AppResult<Vec<Document>> {
+        Ok(self.live(tenant, |document| {
+            document.folder_id.as_ref() == Some(folder)
+        }))
+    }
+
+    async fn list_by_collection(
+        &self,
+        tenant: &TenantId,
+        collection: &CollectionId,
+    ) -> AppResult<Vec<Document>> {
+        Ok(self.by_position(tenant, |document| {
+            document.collection_id.as_ref() == Some(collection)
+        }))
+    }
+
+    async fn update(&self, document: &Document) -> AppResult<()> {
+        self.0.put(document.id.clone(), document.clone());
+        Ok(())
+    }
+
+    async fn update_many(&self, documents: &[Document]) -> AppResult<()> {
+        for document in documents {
+            self.update(document).await?;
+        }
+        Ok(())
+    }
+
+    async fn search_by_title(
+        &self,
+        tenant: &TenantId,
+        query: &str,
+        limit: usize,
+    ) -> AppResult<Vec<Document>> {
+        let needle = query.to_lowercase();
+        let mut found = self.live(tenant, |document| {
+            document.title.to_lowercase().contains(&needle)
+        });
+        found.sort_by(|a, b| a.title.cmp(&b.title));
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>> {
+        if self.get(tenant, id).await?.is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .0
+            .remove_tree(id, |document| document.parent_id.as_ref()))
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct MemoryMemberships {
+    workspaces: Table<(WorkspaceId, UserId), WorkspaceMembership>,
+    documents: Table<(DocumentId, UserId), DocumentGrant>,
+}
+
+#[async_trait]
+impl MembershipRepository for MemoryMemberships {
+    async fn add_workspace_member(&self, membership: &WorkspaceMembership) -> AppResult<()> {
+        let key = (membership.workspace_id.clone(), membership.user_id.clone());
+        self.workspaces.put(key, membership.clone());
+        Ok(())
+    }
+
+    async fn workspace_role(
+        &self,
+        workspace: &WorkspaceId,
+        user: &UserId,
+    ) -> AppResult<Option<WorkspaceMembership>> {
+        Ok(self.workspaces.get(&(workspace.clone(), user.clone())))
+    }
+
+    async fn list_workspace_members(
+        &self,
+        workspace: &WorkspaceId,
+    ) -> AppResult<Vec<WorkspaceMembership>> {
+        let mut members = self
+            .workspaces
+            .select(|member| member.workspace_id == *workspace);
+        members.sort_by_key(|member| (member.granted_at, member.user_id.clone()));
+        Ok(members)
+    }
+
+    async fn remove_workspace_member(
+        &self,
+        workspace: &WorkspaceId,
+        user: &UserId,
+    ) -> AppResult<()> {
+        self.workspaces.remove(&(workspace.clone(), user.clone()));
+        Ok(())
+    }
+
+    async fn add_document_grant(&self, grant: &DocumentGrant) -> AppResult<()> {
+        self.documents.put(
+            (grant.document_id.clone(), grant.user_id.clone()),
+            grant.clone(),
+        );
+        Ok(())
+    }
+
+    async fn document_grant(
+        &self,
+        document: &DocumentId,
+        user: &UserId,
+    ) -> AppResult<Option<DocumentGrant>> {
+        Ok(self.documents.get(&(document.clone(), user.clone())))
+    }
+
+    async fn document_grants_for_user(&self, user: &UserId) -> AppResult<Vec<DocumentGrant>> {
+        let mut grants = self.documents.select(|grant| grant.user_id == *user);
+        grants.sort_by_key(|grant| Reverse(grant.granted_at));
+        Ok(grants)
+    }
+}
