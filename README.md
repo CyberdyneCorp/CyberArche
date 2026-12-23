@@ -68,6 +68,21 @@ Current behavior is spec-driven; each item below maps to a capability under
 - **LLM** — provider-agnostic behind an `LLMPort` (Anthropic/OpenAI-compatible
   via config).
 
+## Performance
+
+The backend moved from Python to Rust. An idle process now needs about 12 times
+less memory, and a request about 3.5 times less CPU time.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/performance-dark.svg">
+  <img src="docs/images/performance-light.svg" alt="Bar charts of the Python and the Rust backend. Idle API memory: 98 and 8.5 MB. CPU per request: 0.76 to 6.46 and 0.22 to 1.71 ms. Throughput in Rust: 15 to 30 times higher.">
+</picture>
+
+Measured with one API process each on the same 24-core machine, which was also
+running other work. Rust uses all cores and a Python process only one, so part of
+the throughput gain depends on the number of cores. See
+[`docs/performance.md`](docs/performance.md) for the method and all numbers.
+
 ## Repository layout
 
 ```

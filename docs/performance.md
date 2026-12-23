@@ -50,3 +50,6 @@ To repeat it, with `TEST_DATABASE_URL` and `TEST_REDIS_URL` set as described in
 cargo build --release -p cyberarche-server --bin cyberarche --example load
 uv run python scripts/parity/benchmark.py
 ```
+
+After changing the tables, redraw the charts in the README:
+`python3 scripts/performance_chart.py`.

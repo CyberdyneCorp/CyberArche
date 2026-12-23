@@ -131,6 +131,8 @@ jobs:
         env:
           NPM_GITHUB_TOKEN: ${{ secrets.NPM_GITHUB_TOKEN || github.token }}
         run: |
+          # pnpm ignores credentials in the .npmrc of a project.
+          npm config set --location=user //npm.pkg.github.com/:_authToken "$NPM_GITHUB_TOKEN"
           pnpm install --frozen-lockfile
           pnpm run check
           pnpm test
