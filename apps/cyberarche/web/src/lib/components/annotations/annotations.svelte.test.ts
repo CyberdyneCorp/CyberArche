@@ -327,6 +327,34 @@ describe('highlights and notes', () => {
 		expect(find('note-form')).toBeNull();
 	});
 
+	// Regression: what was typed was lost when someone else changed the text.
+	it('keeps a note open while it is being written and its text goes', async () => {
+		stored = [annotation('a1')];
+		await open('annotator');
+		await clickText(3);
+		await click(find('annotation-edit'));
+		await type(find('note-input'), 'a long note');
+		await retype('nothing of it is left');
+		expect((find('note-input') as HTMLTextAreaElement).value).toBe('a long note');
+		expect(find('annotation-status').textContent).toBe('Text not found');
+
+		await click(find('note-save'));
+		expect(api.changeAnnotation).toHaveBeenCalledWith('doc-1', 'a1', {
+			colour: 'yellow',
+			note: 'a long note'
+		});
+		await press(document.body, 'Escape');
+		expect(find('annotation-popover')).toBeNull();
+	});
+
+	it('closes a note that is only read when its text goes', async () => {
+		stored = [annotation('a1')];
+		await open('annotator');
+		await clickText(3);
+		await retype('nothing of it is left');
+		expect(find('annotation-popover')).toBeNull();
+	});
+
 	it('writing a note does not undo changes to the document', async () => {
 		await open('editor');
 		const undo = vi.spyOn(editor, 'undo');
@@ -415,6 +443,35 @@ describe('highlights and notes', () => {
 				anchor: makeAnchor('b2', SECOND, 0, 6)
 			});
 			expect(find('attaching')).toBeNull();
+		});
+
+		// Regression: the card was drawn anew in the other list, without what was typed.
+		it('keeps what is being written when the text goes and comes back', async () => {
+			stored = [
+				annotation('a0', { anchor: makeAnchor('b1', FIRST, 0, 4) }),
+				annotation('a1')
+			];
+			await open('annotator', { panel: true });
+			await click(all('annotation-edit')[1]);
+			const input = find('note-input');
+			await type(input, 'a long note');
+			await retype('nothing of it is left');
+			expect(find('note-input')).toBe(input);
+			expect((input as HTMLTextAreaElement).value).toBe('a long note');
+			expect(document.activeElement).toBe(input);
+			await retype(FIRST);
+			expect(find('note-input')).toBe(input);
+
+			await retype('nothing of it is left');
+			await click(find('note-save'));
+			expect(find('note-form')).toBeNull();
+			const detached = find('annotations-detached').querySelectorAll('[data-testid="annotation"]');
+			expect(detached).toHaveLength(2);
+
+			await click(find('annotation-edit'));
+			await type(find('note-input'), 'another');
+			await retype(FIRST);
+			expect((find('note-input') as HTMLTextAreaElement).value).toBe('another');
 		});
 
 		it('calls nothing detached before the text is known', async () => {

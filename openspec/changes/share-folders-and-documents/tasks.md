@@ -105,3 +105,4 @@ Left:
 - [x] 9.4 Offer Annotate in the Share dialog and member settings
 - [x] 9.5 Keyboard access and contrast of the four colours in light and dark
 - [x] 9.6 Browser test: an annotator highlights without being able to type; an editor changes the paragraph; the highlight stays
+- [x] 9.7 After review: repeated words and blocks highlighted as a whole do not move to other text; a note being written survives the loss of its text

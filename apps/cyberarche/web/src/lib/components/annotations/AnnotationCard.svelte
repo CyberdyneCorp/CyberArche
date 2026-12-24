@@ -8,12 +8,15 @@
 	let {
 		annotation,
 		annotations,
-		onreveal
+		onreveal,
+		onwriting
 	}: {
 		annotation: PlacedAnnotation;
 		annotations: AnnotationsVM;
 		/** Bring the text into view; left out where it is in view already. */
 		onreveal?: () => void;
+		/** Told when the form for the note opens and closes. */
+		onwriting?: (writing: boolean) => void;
 	} = $props();
 
 	let editing = $state(false);
@@ -25,8 +28,13 @@
 		return annotation.place.changed ? 'Text changed' : null;
 	});
 
+	function write(writing: boolean) {
+		editing = writing;
+		onwriting?.(writing);
+	}
+
 	async function save(colour: AnnotationColour, note: string | null) {
-		if (await annotations.update(annotation.id, { colour, note })) editing = false;
+		if (await annotations.update(annotation.id, { colour, note })) write(false);
 	}
 
 	async function remove() {
@@ -69,7 +77,7 @@
 			note={annotation.note ?? ''}
 			busy={annotations.busy}
 			onsave={save}
-			oncancel={() => (editing = false)}
+			oncancel={() => write(false)}
 		/>
 	{:else}
 		{#if annotation.note}
@@ -77,7 +85,7 @@
 		{/if}
 		<div class="actions">
 			{#if canChange}
-				<button data-testid="annotation-edit" onclick={() => (editing = true)}
+				<button data-testid="annotation-edit" onclick={() => write(true)}
 					>{annotation.note ? 'Edit' : 'Add note'}</button
 				>
 				{#if status}

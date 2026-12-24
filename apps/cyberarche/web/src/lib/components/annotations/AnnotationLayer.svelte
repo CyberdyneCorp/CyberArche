@@ -93,10 +93,18 @@
 
 	let openId = $state<string | null>(null);
 	let popover = $state<HTMLElement | null>(null);
-	const open = $derived(shown.find(({ annotation }) => annotation.id === openId) ?? null);
-	const position = $derived(open && placeBelow(open.range.getBoundingClientRect(), container));
+	const open = $derived(
+		[...annotations.attached, ...annotations.detached].find(({ id }) => id === openId) ?? null
+	);
+	let position = $state.raw<{ top: number; left: number } | null>(null);
 
-	/** A note that is being written stays open. */
+	/** A note that is being written stays open, also when its text is gone. */
+	$effect(() => {
+		const found = shown.find(({ annotation }) => annotation.id === openId);
+		if (found) position = placeBelow(found.range.getBoundingClientRect(), container);
+		else if (!untrack(keepsOpen)) position = null;
+	});
+
 	const keepsOpen = () => Boolean(popover?.querySelector('form'));
 
 	function openNote(id: string | null) {
@@ -154,7 +162,7 @@
 <AnnotationSelection {annotations} {container} />
 
 {#if open && position}
-	{#key open.annotation.id}
+	{#key open.id}
 		<div
 			bind:this={popover}
 			class="annotation-popover"
@@ -167,7 +175,7 @@
 			{#if annotations.error}
 				<p role="alert">{annotations.error}</p>
 			{/if}
-			<AnnotationCard annotation={open.annotation} {annotations} />
+			<AnnotationCard annotation={open} {annotations} />
 		</div>
 	{/key}
 {/if}

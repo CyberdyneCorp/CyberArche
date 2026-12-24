@@ -374,10 +374,14 @@ checks.
 
 **Finding the text again.** The client resolves anchors whenever blocks change:
 
-1. The quote at the stored offsets, with its surroundings as they were recorded.
-2. Otherwise the quote in the block, choosing the occurrence whose surroundings
-   match prefix and suffix best, then the nearest. The stored offsets do not win by
-   themselves: inserted text can bring another occurrence exactly there.
+1. The quote in the block, choosing the occurrence whose surroundings match prefix
+   and suffix best, then the nearest. The stored offsets do not win by themselves:
+   inserted text can bring another occurrence exactly there.
+2. That occurrence counts only when something shows that it is the selected one, as the
+   same words can remain elsewhere when the selected ones are gone. Enough is one side
+   that matches whole or for 8 characters, but at least 3. With less, it counts when
+   the record shows that the words were not repeated nearby, and it holds the whole
+   block or the surroundings match as far as the block reaches.
 3. Otherwise the text between prefix and suffix in that block, when both are there
    in order and the gap is at most twice the quote's length. Shown as "text
    changed". This keeps a highlight when a word inside it is corrected. An empty
@@ -386,7 +390,10 @@ checks.
    half of the quote.
 4. Otherwise the quote in another block, only when the surroundings match as far as
    that block reaches and it is the single match. This covers splitting and joining
-   paragraphs.
+   paragraphs. When fewer than 3 characters match on both sides, as for a heading that
+   was highlighted whole, the words prove little: then the old block must be empty or
+   gone, or end where the text was cut off, and nothing new may follow the quote. A
+   heading that is deleted while another block ends with the same words still goes there.
 5. Otherwise the annotation is detached: listed in the side panel with its quote,
    and never deleted by the system. Its author can attach it to a new selection.
 
@@ -405,6 +412,7 @@ read-only rendered block into source offsets, which today's selection menu canno
 The CSS Custom Highlight API paints it, so that no element is added to the editable
 text. A browser without that API (before Chrome 105, Safari 17.2 and Firefox 140)
 still lists the annotations in the side panel. A formula is highlighted as a whole.
+A note that is being written stays open where it is when its text goes or comes back.
 Only blocks with `data.text` can be annotated, so not code, tables or drawings.
 
 **Live refresh.** After a change the use case publishes a control frame with

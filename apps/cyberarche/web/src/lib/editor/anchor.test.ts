@@ -87,6 +87,54 @@ describe('resolveAnchor', () => {
 		expect(find(anchor, { b1: '123456ab cd ab ef' })).toBe('b1: 123456ab cd [ab] ef');
 	});
 
+	describe('repeated words of which the selected ones are gone', () => {
+		// Regression: the highlight jumped to the others and was shown as unchanged.
+		const late = 'The plan is late. We need the plan today.';
+		const second = anchorOn(late, 'plan', 1);
+		const FAR = 'The plan is late, as everyone in the whole team knows by now. We need the plan today.';
+
+		it.each([
+			['split before them', second, { b1: 'The plan is late. ', b2: 'We need the plan today.' }, 'b2: We need the [plan] today.'],
+			['deleted', second, { b1: 'The plan is late. We need the  today.' }, null],
+			['deleted with their sentence', second, { b1: 'The plan is late.' }, null],
+			['corrected', second, { b1: 'The plan is late. We need the draft today.' }, 'b1: The plan is late. We need the [draft] today. (changed)'],
+			['deleted, the others far away', anchorOn(FAR, 'plan', 1), { b1: FAR.replace('We need the plan today.', '') }, null],
+			['deleted, with only a full stop after both', anchorOn('We plan. The plan.', 'plan', 1), { b1: 'We plan. The .' }, null],
+			['still there, the text before them changed', second, { b1: 'The plan is late. I want a plan today.' }, 'b1: The plan is late. I want a [plan] today.'],
+			['still there, the text after them changed', anchorOn('go A, go B', 'go', 1), { b1: 'go A, go C' }, 'b1: go A, [go] C']
+		])('%s', (_, anchor, blocks, expected) => {
+			expect(find(anchor, blocks as unknown as Record<string, string>)).toBe(expected);
+		});
+	});
+
+	it('keeps the only such words in a short block when all around them changes', () => {
+		expect(find(anchorOn('Buy milk.', 'milk'), { b1: 'Get milk today' })).toBe('b1: Get [milk] today');
+	});
+
+	describe('a block that is highlighted as a whole', () => {
+		const whole = anchorOn('Budget', 'Budget');
+		const other = 'The Budget for 2025 was cut';
+		it.each([
+			// Regression: the highlight went to the same word in another block.
+			['deleted', { b2: other }, null],
+			['retyped', { b1: 'Costs', b2: other }, null],
+			['deleted, another block starts with it', { b2: 'Budget for 2025' }, null],
+			['retyped, another block is the same', { b1: 'Costs', b2: 'Budget' }, null],
+			['joined to the block above', { b0: 'Our Budget' }, 'b0: Our [Budget]'],
+			['pushed down by a new line before it', { b1: '', b2: 'Budget' }, 'b2: [Budget]'],
+			['continued', { b1: other }, 'b1: The [Budget] for 2025 was cut']
+		])('%s', (_, blocks, expected) => {
+			expect(find(whole, blocks as unknown as Record<string, string>)).toBe(expected);
+		});
+
+		it('follows a split when hardly any text is beside it', () => {
+			const milk = anchorOn('Buy milk.', 'milk');
+			expect(find(milk, { b1: 'Buy ', b2: 'milk.' })).toBe('b2: [milk].');
+			expect(find(milk, { b1: 'Buy ', b2: 'milk. And more' })).toBeNull();
+			expect(find(milk, { b1: 'Nothing', b2: 'milk.' })).toBeNull();
+		});
+	});
+
 	it('takes the nearest when the surroundings say nothing', () => {
 		const same = `${CONTEXT_BEFORE}a${CONTEXT_BEFORE}`;
 		const anchor = makeAnchor('b1', `${same}${same}`, 121, 122);

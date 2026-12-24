@@ -1,10 +1,32 @@
 <script lang="ts">
 	/** Every annotation of the document, those that lost their text included. This is
 	 * also how they are reached without a pointer. */
-	import type { AnnotationsVM } from '$lib/viewmodels/annotations.svelte';
+	import { SvelteMap } from 'svelte/reactivity';
+
+	import type { AnnotationsVM, PlacedAnnotation } from '$lib/viewmodels/annotations.svelte';
 	import AnnotationCard from './AnnotationCard.svelte';
 
 	let { annotations, onclose }: { annotations: AnnotationsVM; onclose: () => void } = $props();
+
+	type Section = 'attached' | 'detached';
+	/** Cards whose note is being written stay where they are when their text goes or
+	 * comes back: in the other list they would be drawn anew, without what was typed. */
+	const writing = new SvelteMap<string, { section: Section; index: number }>();
+
+	function arrange(section: Section, other: Section): PlacedAnnotation[] {
+		const isHere = ({ id }: PlacedAnnotation) => (writing.get(id)?.section ?? section) === section;
+		const cards = annotations[section].filter(isHere);
+		for (const [id, { section: kept, index }] of writing) {
+			const card = kept === section && annotations[other].find((item) => item.id === id);
+			if (card) cards.splice(index, 0, card);
+		}
+		return cards;
+	}
+	const attached = $derived(arrange('attached', 'detached'));
+	const detached = $derived(arrange('detached', 'attached'));
+
+	const onwriting = (id: string, section: Section, index: number) => (active: boolean) =>
+		active ? writing.set(id, { section, index }) : writing.delete(id);
 </script>
 
 <aside aria-label="Highlights and notes" data-testid="annotations-panel">
@@ -31,24 +53,31 @@
 		<p class="hint">Loading…</p>
 	{:else}
 		<ul data-testid="annotations-attached">
-			{#each annotations.attached as annotation (annotation.id)}
+			{#each attached as annotation, index (annotation.id)}
 				<li class:active={annotations.activeId === annotation.id}>
 					<AnnotationCard
 						{annotation}
 						{annotations}
 						onreveal={() => annotations.reveal(annotation.id)}
+						onwriting={onwriting(annotation.id, 'attached', index)}
 					/>
 				</li>
 			{/each}
 		</ul>
-		{#if annotations.detached.length > 0}
+		{#if detached.length > 0}
 			<h3>Without their text</h3>
 			<p class="hint">
 				The highlighted text is no longer in the document. The highlight returns if the text does.
 			</p>
 			<ul data-testid="annotations-detached">
-				{#each annotations.detached as annotation (annotation.id)}
-					<li><AnnotationCard {annotation} {annotations} /></li>
+				{#each detached as annotation, index (annotation.id)}
+					<li>
+						<AnnotationCard
+							{annotation}
+							{annotations}
+							onwriting={onwriting(annotation.id, 'detached', index)}
+						/>
+					</li>
 				{/each}
 			</ul>
 		{/if}

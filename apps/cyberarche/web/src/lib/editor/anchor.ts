@@ -8,6 +8,10 @@ import type { Anchor } from '$lib/api/annotations';
 
 export const MAX_QUOTE = 1000;
 const CONTEXT = 32;
+/** Agreeing with this many recorded units next to a place shows that it is the one,
+ * and so does a whole side that is shorter, unless it is hardly any text. */
+const ENOUGH = 8;
+const HARDLY_ANY = 3;
 
 /** Where an annotation is shown, in UTF-16 units of the block's text. */
 export interface Place {
@@ -70,27 +74,46 @@ function occurrences(text: string, part: string): number[] {
 	return found;
 }
 
-/** The occurrence with the most matching surroundings, then the nearest one. */
+/** The occurrence with the most matching surroundings, then the nearest one, if
+ * there is reason to think that it is the one that was selected. */
 function findQuote(anchor: Anchor, text: string): number | null {
 	const recorded = utf16Index(text, anchor.start);
-	const all = anchor.prefix.length + anchor.suffix.length;
-	if (text.startsWith(anchor.quote, recorded) && matchingContext(anchor, text, recorded) === all) {
-		return recorded;
-	}
-	const ranked = occurrences(text, anchor.quote).map((start) => ({
-		start,
-		score: matchingContext(anchor, text, start),
-		distance: Math.abs(start - recorded)
-	}));
+	const ranked = occurrences(text, anchor.quote).map((start) => {
+		const { before, after } = matchingContext(anchor, text, start);
+		return { start, score: before + after, distance: Math.abs(start - recorded) };
+	});
 	ranked.sort((a, b) => b.score - a.score || a.distance - b.distance);
-	return ranked[0]?.start ?? null;
+	return ranked.find(({ start }) => isSelected(anchor, text, start))?.start ?? null;
+}
+
+/** Whether an occurrence in the block can be the selected one. The same words can
+ * also be elsewhere in the block, and stay when the selected ones are deleted. */
+function isSelected(anchor: Anchor, text: string, start: number): boolean {
+	const { quote, prefix, suffix } = anchor;
+	const { before, after } = matchingContext(anchor, text, start);
+	if (before === prefix.length && after === suffix.length) return true;
+	if (hasEvidence(anchor, text, start)) return true;
+	if (prefix.includes(quote) || suffix.includes(quote)) return false;
+	return recordsWholeBlock(anchor) || surroundingsMatch(anchor, text, start);
+}
+
+const recordsWholeBlock = ({ prefix, suffix }: Anchor) =>
+	[prefix, suffix].every((side) => codePoints(side).length < CONTEXT);
+
+/** Whether the recorded text on one side is there, or enough of it. */
+function hasEvidence(anchor: Anchor, text: string, start: number): boolean {
+	const { before, after } = matchingContext(anchor, text, start);
+	const enough = (count: number, side: string) =>
+		count >= Math.min(ENOUGH, Math.max(HARDLY_ANY, side.length));
+	return enough(before, anchor.prefix) || enough(after, anchor.suffix);
 }
 
 /** How many units next to a place agree with the recorded surroundings. */
-function matchingContext({ quote, prefix, suffix }: Anchor, text: string, start: number): number {
-	return (
-		sharedEnd(prefix, text.slice(0, start)) + sharedStart(suffix, text.slice(start + quote.length))
-	);
+function matchingContext({ quote, prefix, suffix }: Anchor, text: string, start: number) {
+	return {
+		before: sharedEnd(prefix, text.slice(0, start)),
+		after: sharedStart(suffix, text.slice(start + quote.length))
+	};
 }
 
 function sharedStart(a: string, b: string): number {
@@ -133,16 +156,29 @@ function resembles(quote: string, text: string): boolean {
 
 /** Splitting and joining paragraphs moves text to another block. */
 function findInOtherBlock(anchor: Anchor, texts: ReadonlyMap<string, string>): Place | null {
+	const own = texts.get(anchor.block_id) ?? '';
 	let found: Place | null = null;
 	for (const [blockId, text] of texts) {
 		if (blockId === anchor.block_id) continue;
 		for (const start of occurrences(text, anchor.quote)) {
-			if (!surroundingsMatch(anchor, text, start)) continue;
+			if (!cameFrom(anchor, own, text, start)) continue;
 			if (found) return null;
 			found = placeOfQuote(anchor, blockId, start);
 		}
 	}
 	return found;
+}
+
+/** Whether an occurrence in another block can have come from `own`, what is left of
+ * the anchor's block. Words with hardly any text beside them are found in many places,
+ * so then `own` has to end where they were cut off, and nothing new may follow them. */
+function cameFrom(anchor: Anchor, own: string, text: string, start: number): boolean {
+	if (!surroundingsMatch(anchor, text, start)) return false;
+	if (hasEvidence(anchor, text, start)) return true;
+	const { quote, prefix, suffix } = anchor;
+	const left = prefix.slice(0, Math.max(0, prefix.length - start));
+	const isCutOff = left ? own.endsWith(left) : own === '';
+	return isCutOff && text.length - (start + quote.length) <= suffix.length;
 }
 
 /** Whether both sides agree as far as the block and the record reach. */
