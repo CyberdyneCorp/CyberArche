@@ -1,0 +1,200 @@
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { Document } from '$lib/api/documents';
+import type { Folder } from '$lib/api/folders';
+import { dialogs } from '$lib/viewmodels/dialogs.svelte';
+import { documentTree } from '$lib/viewmodels/document-tree.svelte';
+import { createTeamspaces, type TeamspacesVM } from '$lib/viewmodels/teamspaces.svelte';
+import { toasts } from '$lib/viewmodels/toasts.svelte';
+import Sidebar from './Sidebar.svelte';
+
+const goto = vi.hoisted(() => vi.fn());
+vi.mock('$app/navigation', () => ({ goto }));
+vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/w/ws-1') } }));
+vi.mock('$lib/viewmodels/session.svelte', () => ({ session: { userId: 'me' } }));
+
+const folder = (id: string, parent: string | null = null, more: Partial<Folder> = {}): Folder => ({
+	id,
+	workspace_id: 'ws-1',
+	name: id,
+	teamspace_id: null,
+	parent_folder_id: parent,
+	created_by: 'me',
+	created_at: '',
+	owner_id: 'me',
+	...more
+});
+const doc = (id: string, more: Partial<Document> = {}): Document => ({
+	id,
+	workspace_id: 'ws-1',
+	title: id,
+	parent_id: null,
+	position: 0,
+	created_by: 'me',
+	created_at: '',
+	updated_at: '',
+	trashed: false,
+	teamspace_id: null,
+	folder_id: null,
+	owner_id: 'me',
+	...more
+});
+
+/** Answers GETs from `data` by the end of the path, and records everything else. */
+function backend(data: Record<string, unknown>) {
+	const sent: [string, unknown][] = [];
+	const reply = (body: unknown, status = 200) => ({
+		ok: status < 400,
+		status,
+		json: async () => body
+	});
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string, init?: RequestInit) => {
+			const path = url.replace('/api/v1/', '');
+			if (init?.method === 'POST') {
+				sent.push([path, JSON.parse(String(init.body))]);
+				return path in data ? reply({ detail: data[path] }, 403) : reply(doc('created'));
+			}
+			return reply(data[path] ?? []);
+		})
+	);
+	return sent;
+}
+
+describe('Sidebar', () => {
+	let target: HTMLElement;
+	let instance: Record<string, unknown> | null = null;
+	let teamspaces: TeamspacesVM;
+
+	beforeEach(() => {
+		target = document.createElement('div');
+		document.body.appendChild(target);
+	});
+	afterEach(() => {
+		if (instance) unmount(instance);
+		instance = null;
+		target.remove();
+		dialogs.cancel();
+		for (const toast of toasts.items) toasts.dismiss(toast.id);
+		vi.unstubAllGlobals();
+		vi.clearAllMocks();
+	});
+
+	async function render() {
+		await documentTree.open('ws-1');
+		teamspaces = createTeamspaces('ws-1');
+		await teamspaces.load();
+		instance = mount(Sidebar, { target, props: { workspaceId: 'ws-1', teamspaces } });
+		await settle();
+	}
+	async function settle() {
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		flushSync();
+	}
+	const all = (testid: string) => [
+		...target.querySelectorAll<HTMLElement>(`[data-testid="${testid}"]`)
+	];
+	const names = (testid: string) => all(testid).map((el) => el.textContent!.trim());
+	const row = (name: string) =>
+		all('folder-row').find((el) => el.querySelector('.title')!.textContent === name)!;
+	async function click(element: Element) {
+		(element as HTMLElement).click();
+		await settle();
+	}
+	const expand = (name: string) => click(row(name).querySelector('.disclosure')!);
+
+	/** jsdom has no DataTransfer, so the event carries a stand-in. */
+	async function drag(source: Element, onto: Element) {
+		const data = new Map<string, string>();
+		const dataTransfer = {
+			setData: (type: string, value: string) => data.set(type, value),
+			getData: (type: string) => data.get(type) ?? ''
+		};
+		const fire = (element: Element, type: string) =>
+			element.dispatchEvent(
+				Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer })
+			);
+		fire(source, 'dragstart');
+		fire(onto, 'dragover');
+		fire(onto, 'drop');
+		await settle();
+	}
+
+	it('shows folders in folders at any depth', async () => {
+		backend({
+			'workspaces/ws-1/folders': [folder('one'), folder('two', 'one'), folder('three', 'two')],
+			'folders/three/documents': [doc('deep', { folder_id: 'three' })]
+		});
+		await render();
+		expect(names('folder-name')).toEqual(['one']);
+
+		await expand('one');
+		await expand('two');
+		await expand('three');
+
+		expect(names('folder-name')).toEqual(['one', 'two', 'three']);
+		expect(names('folder-doc')).toEqual(['▤ deep']);
+	});
+
+	it('creates a document in a folder with one request', async () => {
+		const sent = backend({ 'workspaces/ws-1/folders': [folder('one')] });
+		await render();
+
+		await click(row('one').querySelector('[data-testid="folder-add-page"]')!);
+
+		expect(sent).toEqual([['documents', expect.objectContaining({ folder_id: 'one' })]]);
+		expect(goto).toHaveBeenCalledWith('/w/ws-1/d/created');
+	});
+
+	it('creates a document below another with one request, leaving the place to the server', async () => {
+		const sent = backend({
+			'workspaces/ws-1/folders': [folder('one')],
+			'folders/one/documents': [doc('parent', { folder_id: 'one' })]
+		});
+		await render();
+		await expand('one');
+
+		await click(all('doc-add-child')[0]);
+
+		const expected = { workspace_id: 'ws-1', title: '', parent_id: 'parent', teamspace_id: null };
+		expect(sent).toEqual([['documents', expected]]);
+	});
+
+	it('says why a document could not be created', async () => {
+		backend({ 'workspaces/ws-1/folders': [folder('one')], documents: 'requires edit' });
+		await render();
+		await click(row('one').querySelector('[data-testid="folder-add-page"]')!);
+		expect(toasts.items.at(-1)!.message).toContain('requires edit');
+	});
+
+	it('drags a folder into another', async () => {
+		const sent = backend({
+			'workspaces/ws-1/folders': [folder('one'), folder('two')],
+			'folders/two': folder('two')
+		});
+		await render();
+
+		await drag(row('two'), row('one'));
+
+		expect(sent).toEqual([['folders/two/location', { parent_folder_id: 'one' }]]);
+	});
+
+	// Regression: the drop also reached the Private section around the folder, which
+	// moved the document out of it again.
+	it('files a document dropped on a private folder there only', async () => {
+		const inFolder = doc('filed', { folder_id: 'two' });
+		const sent = backend({
+			'workspaces/ws-1/folders': [folder('one'), folder('two')],
+			'folders/two/documents': [inFolder],
+			'documents/filed': inFolder
+		});
+		await render();
+		await expand('two');
+
+		await drag(all('folder-doc')[0].closest('[draggable]')!, row('one'));
+
+		expect(sent).toEqual([['documents/filed/location', { folder_id: 'one' }]]);
+	});
+});

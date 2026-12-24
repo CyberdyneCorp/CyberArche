@@ -21,6 +21,22 @@ export interface DocumentGrant {
 	granted_at: string;
 }
 
+/** One thing that gives a person access. The name is null when the caller may not
+ * read that place, and for links. */
+export interface AccessSource {
+	kind: 'workspace' | 'teamspace' | 'folder' | 'document' | 'private_owner' | 'link';
+	id: string;
+	name: string | null;
+	role: ShareRole;
+}
+
+/** A person with access; the role is the strongest of the sources. */
+export interface PersonAccess {
+	user_id: string;
+	role: ShareRole;
+	sources: AccessSource[];
+}
+
 export interface Comment {
 	id: string;
 	block_id: string;

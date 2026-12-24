@@ -20,7 +20,7 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 - [x] 2.1 Add a read-only SQL report of document grants lower than the inherited role, with workspace, document and user ids; the operator runs it and the product owner sees the result before release
 - [x] 2.2 Change the combination function; replace the tests of the override
 - [x] 2.3 Regression test: a creator who holds a viewer grant on their own private document is its owner
-- [ ] 2.4 Share dialog: explain that a lower role here does not reduce access from elsewhere
+- [x] 2.4 Share dialog: explain that a lower role here does not reduce access from elsewhere
 
 ## 3. Pull request: owners, placement and moves (decision 2: only an owner)
 
@@ -29,11 +29,11 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 - [x] 3.3 Judge private items by owner in documents and folders
 - [x] 3.4 `relocate` for documents and folders in one transaction with the workspace lock, sub-documents, cycle and depth checks; port-contract tests including two concurrent moves
 - [x] 3.5 Placement rules in one service used by create, `location` and `move`; regression tests for filing into a folder the caller cannot see, into another workspace, and below a parent the caller cannot see
-- [ ] 3.6 `folder_id` on document creation (API done); the web app creates in one request
-- [ ] 3.7 `POST /folders/{id}/location` (API done) and drag of folders in the sidebar
-- [ ] 3.8 Show nested folders in the sidebar at any depth
+- [x] 3.6 `folder_id` on document creation; the web app creates in one request
+- [x] 3.7 `POST /folders/{id}/location` and drag of folders in the sidebar
+- [x] 3.8 Show nested folders in the sidebar at any depth
 - [x] 3.9 Purge and folder deletion rules
-- [ ] 3.10 Confirmation in the web app when a move changes who has access
+- [x] 3.10 Confirmation in the web app when a move changes who has access
 - [x] 3.11 `owner_id` in document and folder responses; update `openapi.json` and docs
 
 ## 4. Pull request: only organization members can be invited (needs decision 3)
@@ -54,7 +54,7 @@ Left:
 - [x] 4.5 `Directory::find_member` in port, memory and provider, with the 60 s memory of members and the 5,000 limit; use it in `require_colleague`
 - [x] 4.6 An organization that the directory answers with 404 counts as unavailable, not as empty
 - [x] 4.7 Tests: personal account, refused token, organization not found, not configured, raising a role during an outage
-- [ ] 4.8 Remove typing a user id from the picker; show "The directory cannot be reached. Try again later."
+- [x] 4.8 Remove typing a user id from the picker; show "The directory cannot be reached. Try again later."
 
 ## 5. Pull request: the editor knows its level
 

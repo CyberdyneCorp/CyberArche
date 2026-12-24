@@ -145,6 +145,10 @@
 					People given access to this document directly. Access through a teamspace or a link is not
 					listed here.
 				</p>
+				<p class="hint" data-testid="strongest-wins">
+					The strongest access counts: a lower role here does not reduce what someone has from
+					elsewhere.
+				</p>
 				<ul class="grants">
 					{#each sharing.grants as grant (grant.user_id)}
 						<li class="grant-row" data-testid="document-grant">

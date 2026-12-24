@@ -1,7 +1,7 @@
 /** Teamspaces + favourites ViewModel (teamspaces / favorites specs).
  * Backs the sidebar's Favorites and Teamspaces sections. */
 
-import type { Document } from '$lib/api/documents';
+import { createDocument, type Document } from '$lib/api/documents';
 import {
 	createFolder,
 	folderDocuments,
@@ -44,6 +44,18 @@ export function createTeamspaces(workspaceId: string) {
 
 	const favoriteIds = $derived(new Set(favorites.map((d) => d.id)));
 
+	async function addFolder(create: () => Promise<Folder>): Promise<Folder | null> {
+		error = null;
+		try {
+			const folder = await create();
+			folderNodes = [...folderNodes, { folder, documents: [], expanded: false, loaded: false }];
+			return folder;
+		} catch (err) {
+			error = (err as Error).message;
+			return null;
+		}
+	}
+
 	const vm = {
 		get nodes() {
 			return nodes;
@@ -64,6 +76,15 @@ export function createTeamspaces(workspaceId: string) {
 			return folderNodes.filter(
 				(n) => n.folder.teamspace_id === teamspaceId && n.folder.parent_folder_id === null
 			);
+		},
+		childFolders(folderId: string): FolderNode[] {
+			return folderNodes.filter((n) => n.folder.parent_folder_id === folderId);
+		},
+		folderName(folderId: string): string | undefined {
+			return folderNodes.find((n) => n.folder.id === folderId)?.folder.name;
+		},
+		teamspaceName(teamspaceId: string): string | undefined {
+			return nodes.find((n) => n.teamspace.id === teamspaceId)?.teamspace.name;
 		},
 		get error() {
 			return error;
@@ -127,19 +148,27 @@ export function createTeamspaces(workspaceId: string) {
 			}
 		},
 
+		/** Create a folder in a teamspace, or in the private space. */
 		async createFolder(name: string, teamspaceId: string | null): Promise<Folder | null> {
-			error = null;
-			try {
-				const folder = await createFolder(workspaceId, name, teamspaceId);
-				folderNodes = [
-					...folderNodes,
-					{ folder, documents: [], expanded: false, loaded: false }
-				];
-				return folder;
-			} catch (err) {
-				error = (err as Error).message;
-				return null;
-			}
+			return addFolder(() => createFolder(workspaceId, name, teamspaceId));
+		},
+
+		/** Create a folder inside another, which is opened to show it. */
+		async createSubfolder(name: string, parent: Folder): Promise<Folder | null> {
+			const folder = await addFolder(() =>
+				createFolder(parent.workspace_id, name, null, parent.id)
+			);
+			const node = folderNodes.find((n) => n.folder.id === parent.id);
+			if (folder && node && !node.expanded) await vm.toggleFolder(parent.id);
+			return folder;
+		},
+
+		/** Create an empty document in a folder. */
+		async createDocumentIn(folder: Folder): Promise<Document> {
+			const { workspace_id, id } = folder;
+			const document = await createDocument(workspace_id, '', undefined, undefined, id);
+			await vm.reloadFolder(id);
+			return document;
 		},
 
 		async reloadFolder(folderId: string) {

@@ -319,6 +319,8 @@ test('drag a private doc into a teamspace, then star and trash it there', async 
 		.filter({ hasText: 'Draggable' })
 		.first();
 	await source.dragTo(teamspace);
+	// The teamspace's people get access, so the move is confirmed first.
+	await page.getByTestId('dialog-confirm').click();
 
 	// It now lives under the teamspace, not Private. The teamspace is already
 	// expanded (a freshly created teamspace opens) and stays open across the move.
@@ -370,6 +372,8 @@ test('dragging a doc into a folder places it once and keeps the teamspace open',
 		.filter({ hasText: 'ToFolder' })
 		.first();
 	await source.dragTo(folder);
+	// The teamspace's people get access, so the move is confirmed first.
+	await page.getByTestId('dialog-confirm').click();
 
 	// Regression: it lands under the folder exactly once — not also as a loose
 	// teamspace doc — and the teamspace does not collapse (the folder is still shown).

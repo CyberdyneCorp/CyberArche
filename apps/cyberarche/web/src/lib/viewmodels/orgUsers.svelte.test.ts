@@ -84,7 +84,7 @@ describe('orgUsers ViewModel', () => {
 		expect(vm.loading).toBe(false);
 	});
 
-	it('a 503 flips unavailable so views fall back to raw-id entry', async () => {
+	it('a 503 flips unavailable so views can say so', async () => {
 		vi.stubGlobal(
 			'fetch',
 			routedFetch({ [url('')]: { status: 503, body: { error: 'UpstreamUnavailable', detail: 'down' } } })

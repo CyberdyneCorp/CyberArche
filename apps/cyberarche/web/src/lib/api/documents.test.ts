@@ -79,6 +79,21 @@ describe('documents API client', () => {
 		]);
 	});
 
+	it('createDocument in a folder names only the folder', async () => {
+		const { fn, calls } = capturingFetch(DOCUMENT);
+		vi.stubGlobal('fetch', fn);
+
+		await createDocument('ws-1', '', undefined, undefined, 'f-1');
+
+		expect(calls[0].body).toEqual({
+			workspace_id: 'ws-1',
+			title: '',
+			parent_id: null,
+			teamspace_id: null,
+			folder_id: 'f-1'
+		});
+	});
+
 	it('getDocument GETs by id', async () => {
 		const { fn, calls } = capturingFetch(DOCUMENT);
 		vi.stubGlobal('fetch', fn);

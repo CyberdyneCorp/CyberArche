@@ -394,4 +394,52 @@ describe('teamspaces ViewModel', () => {
 		expect(vm.foldersFor(null)).toHaveLength(0);
 		expect(vm.error).toMatch(/403/);
 	});
+
+	it('creates in nested folders with one request, and opens the parent', async () => {
+		const folder = (id: string, parent_folder_id: string | null) => ({
+			id,
+			workspace_id: 'ws-1',
+			name: `Folder ${id}`,
+			teamspace_id: null,
+			parent_folder_id,
+			created_by: 'alice',
+			created_at: '2026-01-01T00:00:00Z'
+		});
+		const fetchMock = routedFetch({
+			'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
+			'GET /api/v1/favorites': [],
+			'GET /api/v1/shared': [],
+			'GET /api/v1/workspaces/ws-1/private': [],
+			'GET /api/v1/workspaces/ws-1/folders': [folder('f-1', null), folder('f-2', 'f-1')],
+			'POST /api/v1/workspaces/ws-1/folders': folder('f-3', 'f-2'),
+			'GET /api/v1/folders/f-2/documents': [DOC('d-1')],
+			'GET /api/v1/folders/f-3/documents': [DOC('d-new')],
+			'POST /api/v1/documents': DOC('d-new')
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		const vm = createTeamspaces('ws-1');
+		await vm.load();
+		expect(vm.childFolders('f-1').map((n) => n.folder.id)).toEqual(['f-2']);
+		expect([vm.folderName('f-2'), vm.folderName('?')]).toEqual(['Folder f-2', undefined]);
+		expect([vm.teamspaceName('ts-1'), vm.teamspaceName('?')]).toEqual(['Tessera', undefined]);
+
+		const parent = vm.childFolders('f-1')[0];
+		const created = await vm.createSubfolder('Deep', parent.folder);
+		expect(created?.id).toBe('f-3');
+		expect(vm.childFolders('f-1')[0].expanded).toBe(true);
+		expect(vm.childFolders('f-2').map((n) => n.folder.id)).toEqual(['f-3']);
+
+		await vm.createDocumentIn(created!);
+		expect(vm.childFolders('f-2')[0].documents.map((d) => d.id)).toEqual(['d-new']);
+		const posts = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls
+			.filter(([, init]) => init?.method === 'POST')
+			.map(([url, init]) => [url, JSON.parse(init.body)]);
+		expect(posts).toEqual([
+			[
+				'/api/v1/workspaces/ws-1/folders',
+				{ name: 'Deep', teamspace_id: null, parent_folder_id: 'f-2' }
+			],
+			['/api/v1/documents', expect.objectContaining({ folder_id: 'f-3', parent_id: null })]
+		]);
+	});
 });

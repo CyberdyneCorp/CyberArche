@@ -1,6 +1,6 @@
 /** Org directory ViewModel (org-directory spec): debounced email search over
- * the organization's users, with an `unavailable` flag on 503 so views can
- * fall back to raw-id entry. With `loadAll`, pages through the whole
+ * the organization's users, with an `unavailable` flag on 503 so views can say
+ * that nobody can be invited now. With `loadAll`, pages through the whole
  * directory (capped) so views can render a full roster. */
 
 import { ApiError } from '$lib/api/http';

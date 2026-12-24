@@ -1,8 +1,8 @@
 <script lang="ts">
 	/** Org-user combobox (org-directory spec): search the directory by email and
-	 * pick a user as the invite target. Falls back to raw-id entry when the
-	 * directory is unavailable — or on demand for org users who know the id. */
-	import type { OrgUser } from '$lib/api/orgUsers';
+	 * pick a user as the invite target. Without the directory nobody can be picked,
+	 * since only its members can be invited. */
+	import { DIRECTORY_UNREACHABLE, type OrgUser } from '$lib/api/orgUsers';
 	import type { OrgUsersVM } from '$lib/viewmodels/orgUsers.svelte';
 
 	let {
@@ -16,12 +16,10 @@
 	} = $props();
 
 	let query = $state('');
-	let rawId = $state('');
 	let open = $state(false);
 	let highlighted = $state(0);
-	let wantsManual = $state(false);
 
-	const manual = $derived(wantsManual || orgUsers.unavailable);
+	const problem = $derived(orgUsers.unavailable ? DIRECTORY_UNREACHABLE : orgUsers.error);
 
 	function labelOf(user: OrgUser): string {
 		return user.email ?? user.id;
@@ -63,96 +61,72 @@
 		}
 	}
 
-	function setManual(value: boolean) {
-		wantsManual = value;
-		open = false;
-		onselect(value ? rawId.trim() || null : null);
-	}
-
 	// Blur fires before the option's click — delay so the pick still lands.
 	function onBlur() {
 		setTimeout(() => (open = false), 150);
 	}
 
-	/** Reset both inputs (e.g. after a successful invite). */
+	/** Empty the field (e.g. after a successful invite). */
 	export function clear() {
 		query = '';
-		rawId = '';
 		open = false;
 		onselect(null);
 	}
 </script>
 
-{#if manual}
-	<div class="picker">
-		<input
-			class="input grow"
-			placeholder="User id (Cyberdyne identity)"
-			bind:value={rawId}
-			oninput={() => onselect(rawId.trim() || null)}
-			data-testid={testid}
-		/>
-		{#if !orgUsers.unavailable}
-			<button type="button" class="mode" data-testid="{testid}-search-directory" onclick={() => setManual(false)}>
-				Search the directory instead
-			</button>
-		{/if}
-	</div>
-{:else}
-	<div class="picker">
-		<input
-			class="input grow"
-			role="combobox"
-			aria-expanded={open}
-			aria-controls="{testid}-results"
-			aria-autocomplete="list"
-			autocomplete="off"
-			placeholder="Search people by email…"
-			bind:value={query}
-			oninput={onInput}
-			onfocus={() => (open = true)}
-			onblur={onBlur}
-			onkeydown={onKeydown}
-			data-testid={testid}
-		/>
-		{#if open}
-			<div class="menu" role="listbox" id="{testid}-results" data-testid="{testid}-results">
-				{#if orgUsers.loading}
-					<p class="note">Searching…</p>
+<div class="picker">
+	<input
+		class="input grow"
+		role="combobox"
+		aria-expanded={open}
+		aria-controls="{testid}-results"
+		aria-autocomplete="list"
+		autocomplete="off"
+		placeholder="Search people by email…"
+		bind:value={query}
+		oninput={onInput}
+		onfocus={() => (open = true)}
+		onblur={onBlur}
+		onkeydown={onKeydown}
+		data-testid={testid}
+	/>
+	{#if open && !problem}
+		<div class="menu" role="listbox" id="{testid}-results" data-testid="{testid}-results">
+			{#if orgUsers.loading}
+				<p class="note">Searching…</p>
+			{:else}
+				{#each orgUsers.users as user, index (user.id)}
+					<button
+						type="button"
+						class="option"
+						class:highlighted={index === highlighted}
+						class:inactive={!user.is_active}
+						role="option"
+						aria-selected={index === highlighted}
+						data-testid="{testid}-option"
+						onpointerenter={() => (highlighted = index)}
+						onclick={() => pick(user)}
+					>
+						{#if user.avatar_url}
+							<img class="avatar" src={user.avatar_url} alt="" />
+						{:else}
+							<span class="avatar fallback" aria-hidden="true">{initialOf(user)}</span>
+						{/if}
+						<span class="label">{labelOf(user)}</span>
+						{#if !user.is_active}
+							<span class="chip">inactive</span>
+						{/if}
+					</button>
 				{:else}
-					{#each orgUsers.users as user, index (user.id)}
-						<button
-							type="button"
-							class="option"
-							class:highlighted={index === highlighted}
-							class:inactive={!user.is_active}
-							role="option"
-							aria-selected={index === highlighted}
-							data-testid="{testid}-option"
-							onpointerenter={() => (highlighted = index)}
-							onclick={() => pick(user)}
-						>
-							{#if user.avatar_url}
-								<img class="avatar" src={user.avatar_url} alt="" />
-							{:else}
-								<span class="avatar fallback" aria-hidden="true">{initialOf(user)}</span>
-							{/if}
-							<span class="label">{labelOf(user)}</span>
-							{#if !user.is_active}
-								<span class="chip">inactive</span>
-							{/if}
-						</button>
-					{:else}
-						<p class="note">No matching people.</p>
-					{/each}
-				{/if}
-			</div>
-		{/if}
-		<button type="button" class="mode" data-testid="{testid}-manual" onclick={() => setManual(true)}>
-			Enter user id manually
-		</button>
-	</div>
-{/if}
+					<p class="note">No matching people.</p>
+				{/each}
+			{/if}
+		</div>
+	{/if}
+	{#if problem}
+		<p class="problem" role="alert" data-testid="{testid}-problem">{problem}</p>
+	{/if}
+</div>
 
 <style>
 	.picker {
@@ -227,9 +201,9 @@
 		font-size: 12px;
 		color: var(--tx3);
 	}
-	.mode {
-		align-self: flex-start;
-		font-size: 11px;
-		color: var(--acc-strong);
+	.problem {
+		margin: 0;
+		font-size: 12px;
+		color: var(--rose);
 	}
 </style>

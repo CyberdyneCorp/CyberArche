@@ -109,6 +109,13 @@ describe('ShareDialog', () => {
 		flushSync();
 	}
 
+	/** Search for someone and take the first person found. */
+	function pick(query: string) {
+		type(query);
+		find('invite-user-option')!.click();
+		flushSync();
+	}
+
 	function submitInvite() {
 		input().closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 		flushSync();
@@ -172,40 +179,18 @@ describe('ShareDialog', () => {
 		expect(sharing.grant).toHaveBeenCalledWith('u-bob', 'editor');
 	});
 
-	it('falls back to raw-id entry when the directory is unavailable', () => {
+	it('says that the directory cannot be reached, and offers no other way to invite', () => {
 		orgUsersStub.current.unavailable = true;
 		const sharing = sharingStub();
 		render(sharing);
 
-		expect(input().placeholder).toContain('User id');
+		expect(find('invite-user-problem')!.textContent).toBe(
+			'The directory cannot be reached. Try again later.'
+		);
 		type('raw-user-1');
 		submitInvite();
-
-		expect(sharing.grant).toHaveBeenCalledWith('raw-user-1', 'editor');
-		// No way back to the picker while the directory is down.
-		expect(target.querySelector('[data-testid="invite-user-search-directory"]')).toBeNull();
-	});
-
-	it('lets an org user switch to manual id entry and back', () => {
-		orgUsersStub.current.users = [USER('u-ada')];
-		const sharing = sharingStub();
-		render(sharing);
-
-		target
-			.querySelector<HTMLButtonElement>('[data-testid="invite-user-manual"]')!
-			.click();
-		flushSync();
-		expect(input().placeholder).toContain('User id');
-
-		type('raw-user-2');
-		submitInvite();
-		expect(sharing.grant).toHaveBeenCalledWith('raw-user-2', 'editor');
-
-		target
-			.querySelector<HTMLButtonElement>('[data-testid="invite-user-search-directory"]')!
-			.click();
-		flushSync();
-		expect(input().getAttribute('role')).toBe('combobox');
+		expect(sharing.grant).not.toHaveBeenCalled();
+		expect(target.textContent).not.toMatch(/user id/i);
 	});
 
 	it('does not invite without a selected target', () => {
@@ -228,11 +213,11 @@ describe('ShareDialog', () => {
 				return { ok: true, status: 200, json: async () => [] };
 			})
 		);
-		orgUsersStub.current.unavailable = true;
+		orgUsersStub.current.users = [USER('carol', null)];
 		render(createSharing('doc-1'));
 		await settle();
 
-		type('carol');
+		pick('carol');
 		submitInvite();
 		await settle();
 
@@ -242,11 +227,11 @@ describe('ShareDialog', () => {
 		expect(input().value).toBe('');
 	});
 
-	it('keeps the typed target when the invitation fails', async () => {
-		orgUsersStub.current.unavailable = true;
+	it('keeps the picked person when the invitation fails', async () => {
+		orgUsersStub.current.users = [USER('carol', null)];
 		render(sharingStub({ grant: vi.fn().mockResolvedValue(false) }));
 
-		type('carol');
+		pick('carol');
 		submitInvite();
 		await settle();
 
@@ -258,6 +243,7 @@ describe('ShareDialog', () => {
 
 		expect(find('invite-scope')!.textContent).toContain('this document only');
 		expect(find('link-scope')!.textContent).toContain('removes the access it gave');
+		expect(find('strongest-wins')!.textContent).toMatch(/a lower role here does not reduce/);
 	});
 
 	it('lists people by directory email, or by id when it is unknown', () => {
@@ -410,11 +396,11 @@ describe('ShareDialog', () => {
 		);
 		const session = createSession();
 		await session.tryRefresh();
-		orgUsersStub.current.unavailable = true;
+		orgUsersStub.current.users = [USER('carol', null)];
 		render(createSharing('doc-1'));
 		await settle();
 
-		type('carol');
+		pick('carol');
 		expired = true;
 		submitInvite();
 		await settle();

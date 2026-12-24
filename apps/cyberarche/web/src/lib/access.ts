@@ -5,6 +5,9 @@ import type { ShareRole } from '$lib/api/sharing';
 
 const WEAKEST_FIRST: ShareRole[] = ['viewer', 'commenter', 'annotator', 'editor', 'owner'];
 
+export const strongest = (roles: ShareRole[]): ShareRole =>
+	roles.reduce((best, role) => (reaches(role, best) ? role : best));
+
 function reaches(role: ShareRole | null, needed: ShareRole): boolean {
 	// A role this version does not know has index -1 and allows nothing.
 	return role !== null && WEAKEST_FIRST.indexOf(role) >= WEAKEST_FIRST.indexOf(needed);

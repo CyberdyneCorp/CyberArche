@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import type { Document } from '$lib/api/documents';
+	import type { Folder } from '$lib/api/folders';
 	import { documentTree } from '$lib/viewmodels/document-tree.svelte';
 	import {
 		createCollectionList,
@@ -16,6 +18,7 @@
 	import { workspaceChatOpen } from '$lib/viewmodels/workspaceChat.svelte';
 	import { meetingNotesModal } from '$lib/viewmodels/meetingNotesModal.svelte';
 	import { importDocuments, IMPORT_ACCEPT } from '$lib/viewmodels/import-documents';
+	import { moveItem, type Destination, type MovedItem } from '$lib/viewmodels/moves';
 	import { toasts } from '$lib/viewmodels/toasts.svelte';
 	import ContextMenu from './ContextMenu.svelte';
 	import NotificationsBell from './NotificationsBell.svelte';
@@ -77,35 +80,37 @@
 		}
 	}
 
-	async function newFolder(teamspaceId: string | null) {
+	async function newFolder(teamspaceId: string | null, parent?: Folder) {
 		if (!teamspaces) return;
 		const name = (
 			await dialogs.prompt({
-				title: 'New folder',
+				title: parent ? `New folder in “${parent.name}”` : 'New folder',
 				placeholder: 'Folder name',
 				confirmLabel: 'Create'
 			})
 		)?.trim();
 		if (!name) return;
-		const folder = await teamspaces.createFolder(name, teamspaceId);
+		const folder = parent
+			? await teamspaces.createSubfolder(name, parent)
+			: await teamspaces.createFolder(name, teamspaceId);
 		if (folder) toasts.success(`Created folder “${name}”`);
 		else toasts.error(teamspaces.error ?? "Couldn't create folder");
 	}
 
-	async function newDocumentInFolder(folder: {
-		id: string;
-		teamspace_id: string | null;
-	}) {
-		// Create the doc in the folder's scope, then group it under the folder.
-		const document = await documentTree.create(
-			'',
-			undefined,
-			folder.teamspace_id ?? undefined
-		);
-		const { placeInFolder } = await import('$lib/api/folders');
-		await placeInFolder(document.id, folder.id);
-		await teamspaces?.reloadFolder(folder.id);
-		await goto(`/w/${workspaceId}/d/${document.id}`);
+	/** Creates a document where the caller may not be allowed to, and opens it. */
+	async function createAndOpen(create: () => Promise<Document>) {
+		try {
+			const document = await create();
+			await goto(docHref(document.id));
+		} catch (error) {
+			toasts.error(`Couldn't create the document: ${(error as Error).message}`);
+		}
+	}
+
+	async function newDocumentInFolder(folder: Folder) {
+		if (!teamspaces) return;
+		const { createDocumentIn } = teamspaces;
+		await createAndOpen(() => createDocumentIn(folder));
 	}
 
 	async function createTeamspace(event: SubmitEvent) {
@@ -218,6 +223,11 @@
 
 	const folderMenu = (fn: FolderNode): MenuItem[] => [
 		{
+			label: 'New folder',
+			testid: 'folder-add-folder',
+			onSelect: () => newFolder(null, fn.folder)
+		},
+		{
 			label: 'Open graph',
 			testid: 'folder-graph',
 			onSelect: () =>
@@ -308,7 +318,11 @@
 		}
 		const ok = await dialogs.confirm({
 			title: 'Delete folder',
-			message: `Delete folder “${folder.name}” and move ${docsPhrase(count)} to Trash?`,
+			message: `Delete folder “${folder.name}” and move ${docsPhrase(count)} to Trash?${
+				teamspaces?.childFolders(folder.id).length
+					? ' The folders inside it are deleted too, and their documents go to Trash.'
+					: ''
+			}`,
 			confirmLabel: 'Delete',
 			danger: true
 		});
@@ -322,31 +336,32 @@
 		}
 	}
 
-	function onDragStart(event: DragEvent, docId: string) {
-		event.dataTransfer?.setData('text/doc-id', docId);
+	function onDragStart(event: DragEvent, { kind, id }: MovedItem) {
+		event.dataTransfer?.setData(kind === 'folder' ? 'text/folder-id' : 'text/doc-id', id);
 		if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
 	}
 
+	function draggedItem(event: DragEvent): MovedItem | null {
+		const folder = event.dataTransfer?.getData('text/folder-id');
+		if (folder) return { kind: 'folder', id: folder };
+		const id = event.dataTransfer?.getData('text/doc-id');
+		return id ? { kind: 'document', id } : null;
+	}
+
+	// The rows of private folders lie in the Private section, which takes drops too.
 	function allowDrop(event: DragEvent, target: string) {
 		event.preventDefault();
+		event.stopPropagation();
 		dropTarget = target;
 	}
 
-	async function onDrop(
-		event: DragEvent,
-		dest: { teamspaceId?: string; folderId?: string }
-	) {
+	async function onDrop(event: DragEvent, destination: Destination) {
 		event.preventDefault();
+		event.stopPropagation();
 		dropTarget = null;
-		const docId = event.dataTransfer?.getData('text/doc-id');
-		if (!docId) return;
-		const { placeInFolder, moveToTeamspace, moveToPrivate } = await import(
-			'$lib/api/folders'
-		);
-		if (dest.folderId) await placeInFolder(docId, dest.folderId);
-		else if (dest.teamspaceId) await moveToTeamspace(docId, dest.teamspaceId);
-		else await moveToPrivate(docId);
-		await refresh();
+		const item = draggedItem(event);
+		if (!item || !teamspaces) return;
+		if (await moveItem(item, destination, teamspaces, session.userId)) await refresh();
 	}
 
 	async function starDoc(doc: { id: string; title: string }) {
@@ -359,22 +374,13 @@
 		await refresh();
 	}
 
-	async function addChild(doc: {
-		id: string;
-		teamspace_id?: string | null;
-		folder_id?: string | null;
-	}) {
-		const child = await documentTree.create(
-			'',
-			doc.id,
-			doc.teamspace_id ?? undefined
-		);
-		if (doc.folder_id) {
-			const { placeInFolder } = await import('$lib/api/folders');
-			await placeInFolder(child.id, doc.folder_id);
-		}
-		await refresh();
-		await goto(docHref(child.id));
+	async function addChild(doc: Document) {
+		const { createDocument } = await import('$lib/api/documents');
+		await createAndOpen(async () => {
+			const child = await createDocument(doc.workspace_id, '', doc.id);
+			await refresh();
+			return child;
+		});
 	}
 
 	const privateRoots = $derived(
@@ -497,7 +503,7 @@
 						role="group"
 						ondragover={(e) => allowDrop(e, `ts:${node.teamspace.id}`)}
 						ondragleave={() => (dropTarget = null)}
-						ondrop={(e) => onDrop(e, { teamspaceId: node.teamspace.id })}
+						ondrop={(e) => onDrop(e, { teamspace: node.teamspace })}
 						oncontextmenu={(e) => onContext(e, teamspaceMenu(node))}
 					>
 						<button
@@ -532,7 +538,7 @@
 					</div>
 					{#if node.expanded}
 						<div class="children">
-							{@render folderList(node.teamspace.id)}
+							{@render folderList(teamspaces.foldersFor(node.teamspace.id))}
 							{#each node.documents.filter((d) => !d.folder_id) as doc (doc.id)}
 								{@render docRow(doc, 'teamspace-doc')}
 							{:else}
@@ -598,7 +604,7 @@
 		</div>
 		<div class="tree" data-testid="document-tree">
 			{#if teamspaces}
-				{@render folderList(null)}
+				{@render folderList(teamspaces.foldersFor(null))}
 			{/if}
 			{#each documentTree.roots as node (node.document.id)}
 				{#if !node.document.teamspace_id && !node.document.folder_id}
@@ -611,8 +617,9 @@
 		</div>
 	</nav>
 
-{#snippet folderList(scope: string | null)}
-	{#each teamspaces?.foldersFor(scope) ?? [] as fn (fn.folder.id)}
+{#snippet folderList(folders: FolderNode[])}
+	{#each folders as fn (fn.folder.id)}
+		{@const inside = teamspaces?.childFolders(fn.folder.id) ?? []}
 		<div class="branch">
 			<div
 				class="row group"
@@ -621,7 +628,9 @@
 				role="group"
 				ondragover={(e) => allowDrop(e, `folder:${fn.folder.id}`)}
 				ondragleave={() => (dropTarget = null)}
-				ondrop={(e) => onDrop(e, { folderId: fn.folder.id })}
+				ondrop={(e) => onDrop(e, { folder: fn.folder })}
+				draggable="true"
+				ondragstart={(e) => onDragStart(e, { kind: 'folder', id: fn.folder.id })}
 				oncontextmenu={(e) => onContext(e, folderMenu(fn))}
 			>
 				<button
@@ -649,24 +658,26 @@
 			</div>
 			{#if fn.expanded}
 				<div class="children">
+					{@render folderList(inside)}
 					{#each fn.documents as doc (doc.id)}
 						{@render docRow(doc, 'folder-doc')}
-					{:else}
-						<p class="empty branch-empty">No pages yet</p>
 					{/each}
+					{#if inside.length === 0 && fn.documents.length === 0}
+						<p class="empty branch-empty">No pages yet</p>
+					{/if}
 				</div>
 			{/if}
 		</div>
 	{/each}
 {/snippet}
 
-{#snippet docRow(doc: import('$lib/api/documents').Document, testid: string)}
+{#snippet docRow(doc: Document, testid: string)}
 	<div
 		class="row doc"
 		class:active={page.url.pathname === docHref(doc.id)}
 		role="listitem"
 		draggable="true"
-		ondragstart={(e) => onDragStart(e, doc.id)}
+		ondragstart={(e) => onDragStart(e, { kind: 'document', id: doc.id })}
 	>
 		<span class="caret-spacer" aria-hidden="true"></span>
 		<a class="doc-link" href={docHref(doc.id)} data-testid={testid}>

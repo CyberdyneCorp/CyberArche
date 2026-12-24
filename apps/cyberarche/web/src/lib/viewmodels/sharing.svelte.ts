@@ -4,6 +4,7 @@
 import { untrack } from 'svelte';
 
 import { ApiError } from '$lib/api/http';
+import { accessErrorMessage } from '$lib/api/orgUsers';
 import {
 	addComment,
 	createShareLink,
@@ -36,7 +37,7 @@ export function createSharing(documentId: string) {
 		try {
 			return await action();
 		} catch (err) {
-			error = (err as Error).message;
+			error = accessErrorMessage(err);
 			return null;
 		}
 	}

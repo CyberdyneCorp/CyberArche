@@ -154,9 +154,10 @@ who had it through that scope, and can make the caller the owner.
 - Source and destination must be in the same workspace: 422 otherwise. A
   destination the caller cannot read answers 404.
 - Direct grants and links stay on the moved item. Inherited access is replaced by
-  that of the new place. The web app asks for confirmation when the container
-  changes: "People with access to X will lose it; people with access to Y will get
-  it."
+  that of the new place. The web app asks for confirmation when that changes who has
+  access: "People who have access only through X will lose it; people with access to
+  Y will get it." Between folders of one teamspace or owner it compares whom they are
+  shared with. Only owners may read that, so anyone else is always asked.
 - A person who moves a private document into someone else's private folder gives
   the document to that owner. The same dialog says so.
 - An owner grant on a single document gives the right to move it out. That is what
