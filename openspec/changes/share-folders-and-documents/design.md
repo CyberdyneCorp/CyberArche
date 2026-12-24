@@ -360,12 +360,13 @@ Offsets count Unicode code points of `data.text`, the stored source with its inl
 markup, so Rust and the browser agree. A selection lies in one block and holds 1
 to 1,000 characters.
 
-On creation the server reads the block. The quote must be there: if it is not at
-`start` but occurs elsewhere in the block, the server stores the corrected
-offsets; if it does not occur, or the block is gone or has no text, it answers 409
+On creation the server reads the block. The quote must be there: if it occurs
+elsewhere in the block than at `start`, the server stores the corrected offsets; if it does not occur, or the block is gone or has no text, it answers 409
 and the client selects again. Among several occurrences it takes the one whose
-surroundings match prefix and suffix best, then the nearest, then the first, as in
-step 2 below. Prefix and suffix may be left out of a request. The server stores the
+surroundings match prefix and suffix best, then the nearest, then the first. The one
+at `start` gets no preference, since inserted text can bring another one there. When
+the surroundings fit two equally well, as within "go go go", the server cannot tell
+which was meant. Prefix and suffix may be left out of a request. The server stores the
 surroundings that the text has at that moment, not those that were sent. An `end`
 that is not `start` plus the length of the quote is 422, which catches clients that
 count UTF-16 units. Attaching an annotation to a new selection makes the same

@@ -36,12 +36,18 @@ An annotation SHALL record the block, the position in Unicode code points, the
 selected text and up to 32 characters before and after it. A selection SHALL be
 within one block and hold 1 to 1,000 characters. When creating, the system SHALL
 check the selected text against the stored block, correct the position when the
-text is elsewhere in that block, and refuse with a conflict when it is not there.
+text is elsewhere in that block, prefer the occurrence whose surroundings match those
+that were sent, and refuse with a conflict when it is not there.
 
 #### Scenario: The text moved while selecting
 - **GIVEN** another user typed before the selection
 - **WHEN** the annotation is saved
 - **THEN** it SHALL be stored with the position of the selected text
+
+#### Scenario: Another occurrence came to the sent position
+- **GIVEN** the selected words occur more than once with different surroundings
+- **WHEN** text that was typed meanwhile brings another occurrence to the sent position
+- **THEN** the annotation SHALL be stored at the occurrence with the sent surroundings
 
 #### Scenario: The text is gone
 - **WHEN** an annotation is saved for text that is no longer in the block

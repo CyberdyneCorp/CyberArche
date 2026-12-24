@@ -95,6 +95,7 @@ Left:
 - [x] 8.3 `annotations_changed` message
 - [x] 8.4 Tests for each level, author and owner rules, emoji and combining characters, purge
 - [x] 8.5 Test that creating an annotation adds nothing to the document's update log
+- [x] 8.6 After review: the surroundings decide between occurrences also at the sent offset
 
 ## 9. Pull request: annotations in the web app
 
