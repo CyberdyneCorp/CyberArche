@@ -4,8 +4,9 @@ use cyberarche_application::AppResult;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::ports::identity::{Directory, DirectoryPage, DirectoryUser};
 use cyberarche_application::ports::repositories::MembershipRepository;
+use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_domain::DomainError;
-use cyberarche_domain::memberships::Role;
+use cyberarche_domain::memberships::{Role, WorkspaceMembership};
 use cyberarche_domain::workspaces::Workspace;
 use std::sync::Arc;
 
@@ -43,12 +44,15 @@ async fn non_members_cannot_list() {
 
 #[tokio::test]
 async fn listing_enriches_from_the_directory() {
-    let world = World::with_users(vec![DirectoryUser {
-        id: "alice".to_owned(),
-        email: Some("alice@acme.test".to_owned()),
-        avatar_url: Some("http://a/1".to_owned()),
-        is_active: true,
-    }]);
+    let world = World::with_users(vec![
+        DirectoryUser {
+            id: "alice".to_owned(),
+            email: Some("alice@acme.test".to_owned()),
+            avatar_url: Some("http://a/1".to_owned()),
+            is_active: true,
+        },
+        person("bob"),
+    ]);
     let workspace = workspace_with_bob(&world, Role::Editor).await;
     let listed = world
         .members
@@ -96,7 +100,14 @@ impl Directory for FailingDirectory {
 #[tokio::test]
 async fn listing_survives_a_directory_outage() {
     let world = World::with_directory(Arc::new(FailingDirectory));
-    let workspace = workspace_with_bob(&world, Role::Editor).await;
+    let workspace = world.workspace("WS").await;
+    let bob = WorkspaceMembership {
+        workspace_id: workspace.id.clone(),
+        user_id: bob().user_id,
+        role: Role::Editor,
+        granted_at: world.clock.now(),
+    };
+    world.memberships.add_workspace_member(&bob).await.unwrap();
     let listed = world
         .members
         .list_members(&alice(), &workspace.id)

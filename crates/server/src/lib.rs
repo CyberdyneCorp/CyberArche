@@ -10,5 +10,5 @@ mod settings;
 pub use container::{Chosen, Container, Overrides};
 pub use environment::Environment;
 pub use schedulers::{repeat, start_schedulers};
-pub use serve::{api, mcp, serve, work};
+pub use serve::{api, api_state, mcp, serve, work};
 pub use settings::{Backend, Schedule, Settings};

@@ -209,7 +209,12 @@ struct Core {
 
 impl Core {
     fn new(rows: &Repositories, services: &Services) -> Self {
-        let access = AccessControl::new(rows.memberships.clone(), rows.teamspaces.clone());
+        let access = AccessControl::new(
+            rows.memberships.clone(),
+            rows.teamspaces.clone(),
+            rows.share_links.clone(),
+            services.clock.clone(),
+        );
         let (clock, ids) = (&services.clock, &services.ids);
         let google = |google: &Arc<dyn GoogleWorkspace>| {
             Arc::new(GoogleWorkspaceUseCases {
@@ -315,6 +320,9 @@ impl UseCases {
             dispatcher,
         } = core;
         let (clock, ids) = (&services.clock, &services.ids);
+        let org_directory = OrgDirectoryUseCases {
+            directory: services.directory.clone(),
+        };
         let collections = Arc::new(CollectionUseCases {
             collections: rows.collections.clone(),
             document_rows: rows.documents.clone(),
@@ -342,9 +350,7 @@ impl UseCases {
                 clock: clock.clone(),
                 directory: services.directory.clone(),
             },
-            org_directory: OrgDirectoryUseCases {
-                directory: services.directory.clone(),
-            },
+            org_directory: org_directory.clone(),
             snapshots: SnapshotUseCases {
                 snapshots: rows.snapshots.clone(),
                 documents: rows.documents.clone(),
@@ -391,6 +397,7 @@ impl UseCases {
                 clock: clock.clone(),
                 ids: ids.clone(),
                 notifications: dispatcher.clone(),
+                org_directory: org_directory.clone(),
             },
             api_keys: ApiKeyUseCases {
                 keys: rows.api_keys.clone(),
@@ -404,6 +411,7 @@ impl UseCases {
                 access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
+                org_directory: org_directory.clone(),
             },
             favorites: FavoriteUseCases {
                 favorites: rows.favorites.clone(),

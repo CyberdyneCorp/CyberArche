@@ -47,16 +47,14 @@ SHALL NOT persist directory results.
 ### Requirement: Directory unavailability degrades gracefully
 The system SHALL return `503` with a typed error body from
 `GET /api/v1/org/users` when the CyberdyneAuth directory is unreachable,
-errors, or rejects the service token, so clients can fall back to raw-id
-entry. Directory failures SHALL NOT break membership listing or any sharing
-operation.
+errors, or rejects the service token. Directory failures SHALL NOT break
+membership listing, or changing and removing existing access.
 
 #### Scenario: Directory outage
 - **WHEN** CyberdyneAuth is unreachable and a user calls
   `GET /api/v1/org/users`
 - **THEN** the response SHALL be `503` with a machine-readable error code
 
-#### Scenario: Sharing still works during an outage
+#### Scenario: Managing members still works during an outage
 - **WHEN** the directory is unavailable
-- **THEN** inviting by raw user id and listing workspace members SHALL still
-  succeed
+- **THEN** listing workspace members and removing them SHALL still succeed

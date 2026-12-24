@@ -2,11 +2,21 @@
 	import { dialogs } from '$lib/viewmodels/dialogs.svelte';
 
 	let value = $state('');
+	let dialog = $state<HTMLElement | null>(null);
 
 	// When a prompt opens, seed the input with its initial value.
 	$effect(() => {
 		const c = dialogs.current;
 		if (c?.kind === 'prompt') value = c.initial;
+	});
+
+	// Keys reach the dialog only while the focus is in it. A prompt focuses its
+	// input; closing gives the focus back.
+	$effect(() => {
+		if (dialogs.current?.kind !== 'confirm') return;
+		const previous = document.activeElement as HTMLElement | null;
+		dialog?.focus();
+		return () => previous?.focus?.();
 	});
 
 	function onkeydown(event: KeyboardEvent) {
@@ -25,6 +35,7 @@
 	<div class="backdrop" role="presentation" onclick={() => dialogs.cancel()}>
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<div
+			bind:this={dialog}
 			class="dialog"
 			role="dialog"
 			aria-modal="true"

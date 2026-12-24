@@ -6,8 +6,8 @@
 An authorized user SHALL invite other users (by CyberdyneAuth identity) to a
 workspace or document with a chosen role. The invite UI SHALL let the inviter
 pick the user from the organization directory (searching by email); when the
-directory is unavailable or the organization has no directory, the UI SHALL
-fall back to entering a raw CyberdyneAuth user id.
+directory cannot be listed, the UI SHALL offer to enter a CyberdyneAuth user id,
+which the system checks like any other.
 
 #### Scenario: Invite as commenter
 - **WHEN** an owner invites a user as `commenter`
@@ -21,4 +21,5 @@ fall back to entering a raw CyberdyneAuth user id.
 
 #### Scenario: Fallback to raw id
 - **WHEN** the org directory returns an error
-- **THEN** the share dialog SHALL still allow inviting by raw user id
+- **THEN** the share dialog SHALL accept a raw user id
+- **AND** the invitation SHALL be refused unless the directory can confirm it

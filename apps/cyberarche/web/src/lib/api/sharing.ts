@@ -13,6 +13,14 @@ export interface ShareLink {
 	revoked: boolean;
 }
 
+/** An explicit role on one document. Access through a share link is separate
+ * and never listed here. */
+export interface DocumentGrant {
+	user_id: string;
+	role: ShareRole;
+	granted_at: string;
+}
+
 export interface Comment {
 	id: string;
 	block_id: string;
@@ -25,8 +33,15 @@ export interface Comment {
 export const inviteToWorkspace = (workspaceId: string, userId: string, role: ShareRole) =>
 	post(`/api/v1/workspaces/${workspaceId}/invites`, { user_id: userId, role });
 
+/** Grants the role, replacing the one the user already has on the document. */
 export const grantOnDocument = (documentId: string, userId: string, role: ShareRole) =>
-	post(`/api/v1/documents/${documentId}/grants`, { user_id: userId, role });
+	post<DocumentGrant>(`/api/v1/documents/${documentId}/grants`, { user_id: userId, role });
+
+export const listDocumentGrants = (documentId: string) =>
+	get<DocumentGrant[]>(`/api/v1/documents/${documentId}/grants`);
+
+export const removeDocumentGrant = (documentId: string, userId: string) =>
+	del<void>(`/api/v1/documents/${documentId}/grants/${encodeURIComponent(userId)}`);
 
 export const createShareLink = (documentId: string, permission: SharePermission) =>
 	post<ShareLink>(`/api/v1/documents/${documentId}/share-links`, { permission });
@@ -46,6 +61,6 @@ export const listComments = (documentId: string) =>
 export const resolveComment = (documentId: string, commentId: string) =>
 	post<Comment>(`/api/v1/documents/${documentId}/comments/${commentId}/resolve`);
 
-/** Documents reachable only through a document-level grant
+/** Documents reachable only through a document-level grant or a usable link
  * (permissions-sharing spec: shared-with-me listing). */
 export const listSharedWithMe = () => get<Document[]>('/api/v1/shared');

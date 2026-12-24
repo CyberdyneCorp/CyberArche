@@ -175,14 +175,7 @@ impl FolderUseCases {
 
     async fn editable(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Folder> {
         let folder = self.visible(caller, id).await?;
-        let allowed = match &folder.teamspace_id {
-            Some(teamspace) => {
-                self.can_edit_teamspace(caller, &folder.workspace_id, teamspace)
-                    .await?
-            }
-            None => folder.created_by == caller.user_id,
-        };
-        if allowed {
+        if self.access.folder_role(caller, &folder).await? >= Some(Role::Editor) {
             Ok(folder)
         } else {
             Err(AppError::not_authorized("requires edit on the folder"))
@@ -190,13 +183,6 @@ impl FolderUseCases {
     }
 
     async fn can_see(&self, caller: &CallerContext, folder: &Folder) -> AppResult<bool> {
-        let Some(teamspace) = &folder.teamspace_id else {
-            return Ok(folder.created_by == caller.user_id);
-        };
-        let role = self
-            .access
-            .inherited_role(caller, &folder.workspace_id, teamspace)
-            .await?;
-        Ok(role.is_some())
+        Ok(self.access.folder_role(caller, folder).await?.is_some())
     }
 }

@@ -35,7 +35,7 @@ async fn members_listing_requires_membership() {
 #[tokio::test]
 async fn org_users_endpoint() {
     let service = Service::start().await;
-    let page = service.alice().read("/org/users").await;
-    assert_eq!(page["users"], json!([]));
-    assert_eq!(page["total"], 0);
+    let page = service.alice().read("/org/users?search=bob").await;
+    assert_eq!(page["users"][0]["id"], "bob");
+    assert_eq!(page["total"], 1);
 }

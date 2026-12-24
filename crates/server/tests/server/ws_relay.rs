@@ -1,8 +1,17 @@
 //! The realtime relay: broadcasts, refused updates and close codes.
 
-use crate::support::{Client, Service, Socket, blocks_after, edit, id, paragraph};
+use crate::support::{
+    Client, Service, Socket, blocks_after, edit, id, paragraph, serve_with_addresses,
+};
+use crate::unreliable_links::{Mode, UnreliableLinks};
+use cyberarche_application::UseCases;
 use cyberarche_domain::memberships::Role;
+use cyberarche_http::ApiState;
+use cyberarche_server::api_state;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
 
 async fn live_document(client: &Client) -> (Value, Value) {
     let workspace = client.workspace("RT").await;
@@ -153,4 +162,87 @@ async fn snapshot_restore_reaches_open_websocket_clients() {
     assert_eq!(restored.status, 200);
     let change = socket.update().await;
     assert_eq!(ids(&[&state, &change]), ["b1"]);
+}
+
+/// Replaces the 20 seconds between two checks of a connection's access.
+const SOON: Duration = Duration::from_millis(100);
+
+/// The relay of `service`, which checks access often.
+async fn attentive(service: &Service, cases: Arc<UseCases>) -> String {
+    let state = ApiState {
+        cases,
+        ping_interval: SOON,
+        ..api_state(&service.settings, &service.container)
+    };
+    serve_with_addresses(cyberarche_http::router(state).unwrap()).await
+}
+
+async fn connect(url: &str, document: &Value, user: &str) -> Socket {
+    let token = format!("{user}-token");
+    let mut socket = Socket::open(url, id(document), Some(&token)).await;
+    socket.update().await;
+    socket
+}
+
+/// Regression: access was checked only when joining, so someone who lost it
+/// went on receiving edits.
+#[tokio::test]
+async fn losing_access_ends_a_live_connection() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, document) = live_document(&alice).await;
+    let url = attentive(&service, service.container.cases.clone()).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    let links = format!("/documents/{}/share-links", id(&document));
+    let link = alice.create(&links, json!({"permission": "view"})).await;
+    let bob = service.user("bob");
+    bob.act(&format!("/share-links/{}/open", id(&link))).await;
+
+    let mut visitor = connect(&url, &document, "bob").await;
+    let mut member = connect(&url, &document, "carol").await;
+    alice.delete(&format!("{links}/{}", id(&link))).await;
+    assert_eq!(visitor.close_code().await, 4403);
+
+    // Others stay connected, over several checks.
+    tokio::time::sleep(SOON * 3).await;
+    let left = json!({"type": "presence_left", "user_id": "bob"});
+    assert_eq!(member.notice().await, left);
+    alice.write(&document, json!([paragraph("b1", "on")])).await;
+    assert_eq!(blocks_after(&[&member.update().await])[0].1, "on");
+
+    let path = format!("/workspaces/{}/members/carol", id(&workspace));
+    assert_eq!(alice.delete(&path).await.status, 204);
+    assert_eq!(member.close_code().await, 4403);
+}
+
+#[tokio::test]
+async fn trashing_a_document_ends_its_live_connections() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (_, document) = live_document(&alice).await;
+    let url = attentive(&service, service.container.cases.clone()).await;
+    let mut socket = connect(&url, &document, "alice").await;
+    let trashed = alice.delete(&format!("/documents/{}", id(&document))).await;
+    assert_eq!(trashed.status, 200);
+    assert_eq!(socket.close_code().await, 4404);
+}
+
+/// Access must not be kept when it cannot be checked.
+#[tokio::test]
+async fn an_unknown_answer_ends_a_live_connection() {
+    for broken in [Mode::Failing, Mode::Hanging] {
+        let service = Service::start().await;
+        let (workspace, document) = live_document(&service.alice()).await;
+        service.grant(&workspace, "carol", Role::Viewer).await;
+        let (switch, mode) = watch::channel(Mode::Working);
+        let mut rows = service.container.repositories.clone();
+        let stored = rows.share_links.clone();
+        rows.share_links = Arc::new(UnreliableLinks { stored, mode });
+        let cases = UseCases::new(&rows, &service.container.services);
+        let url = attentive(&service, Arc::new(cases)).await;
+
+        let mut viewer = connect(&url, &document, "carol").await;
+        switch.send(broken).unwrap();
+        assert_eq!(viewer.close_code().await, 1013, "{broken:?}");
+    }
 }

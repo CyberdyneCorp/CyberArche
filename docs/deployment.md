@@ -52,7 +52,9 @@ the workspace Members tab list the organization's users through CyberdyneAuth's
 `cyberarche-backend` client-credentials token. That client must hold the
 `directory:read` grant on CyberdyneAuth (granted by an auth admin). Without it
 — or while CyberdyneAuth is unreachable — `GET /api/v1/org/users` returns 503
-and the UI falls back to inviting by raw user id; nothing else degrades.
+and nobody new can be invited to a document, workspace or teamspace, because the
+backend cannot check that they belong to the organization. Existing access keeps
+working and can be changed and removed.
 
 The backend settings surface (`crates/server/src/settings.rs`, prefix
 `CYBERARCHE_`, the same for all roles) is larger than the list above. Settings not mapped in
@@ -159,9 +161,24 @@ See the vault note *Infrastructure/Coolify/Coolify Deploy MCP Servers
 The Python backend is no longer in the repository. Commit `ba683a9` is the last
 one that deploys it: set it as the commit of the Coolify app and redeploy.
 
-It reads what the Rust backend wrote: schema, files, queue and encryption are the
-same. This was tested at commit `1a49af1` (`scripts/parity/handover.py`) and holds
-until a migration after `0021` or a change of a stored format.
+It reads what the Rust backend wrote: queue, files and encryption are the same,
+and so were the migrations up to `0021`. This was tested at commit `1a49af1`
+(`scripts/parity/handover.py`), before `0022`.
+
+Migration `0022` does not prevent going back. The old migration script applies
+only its own files that `schema_migrations` does not name, so it passes over the
+entry for `0022`. That migration only adds the table `share_link_openings`, which
+the Python code does not read, and whose rows go when it purges a document. This
+follows from the code and has not been tested. Sharing changes, though:
+
+- Whoever has access only because they opened a share link since `0022` loses it
+  until they open the link again.
+- Opening a link writes a permanent grant again. Revoking the link does not end
+  that access, and the Python version cannot list or remove grants. They show up
+  in the list of grants after the return to the Rust backend.
+
+This holds until a migration changes or removes something the Python code uses, or
+a stored format changes.
 
 ## Known follow-ups
 

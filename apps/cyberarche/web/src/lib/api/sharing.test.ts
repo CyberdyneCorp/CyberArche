@@ -6,8 +6,10 @@ import {
 	grantOnDocument,
 	inviteToWorkspace,
 	listComments,
+	listDocumentGrants,
 	listShareLinks,
 	listSharedWithMe,
+	removeDocumentGrant,
 	resolveComment,
 	revokeShareLink
 } from './sharing';
@@ -56,6 +58,28 @@ describe('sharing API client', () => {
 				method: 'POST',
 				body: { user_id: 'carol', role: 'viewer' }
 			}
+		]);
+	});
+
+	it('listDocumentGrants gets the grants of the document', async () => {
+		const grants = [{ user_id: 'carol', role: 'viewer', granted_at: '2026-01-01T00:00:00Z' }];
+		const { fn, calls } = capturingFetch(grants);
+		vi.stubGlobal('fetch', fn);
+
+		expect(await listDocumentGrants('doc-1')).toEqual(grants);
+		expect(calls).toEqual([
+			{ url: '/api/v1/documents/doc-1/grants', method: 'GET', body: undefined }
+		]);
+	});
+
+	it('removeDocumentGrant deletes the grant of one user, escaping the id', async () => {
+		const { fn, calls } = capturingFetch();
+		vi.stubGlobal('fetch', fn);
+
+		await removeDocumentGrant('doc-1', 'org/carol');
+
+		expect(calls).toEqual([
+			{ url: '/api/v1/documents/doc-1/grants/org%2Fcarol', method: 'DELETE', body: undefined }
 		]);
 	});
 

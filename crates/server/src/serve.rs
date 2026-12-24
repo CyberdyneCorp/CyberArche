@@ -5,7 +5,7 @@ use crate::settings::Settings;
 use anyhow::Result;
 use axum::Router;
 use cyberarche_application::jobs::{JobRunner, register_knowledge_jobs};
-use cyberarche_http::{ApiState, DocumentPeers, HttpSettings};
+use cyberarche_http::{ApiState, DocumentPeers, HttpSettings, PING_INTERVAL};
 use cyberarche_mcp::{McpServer, allowed_hosts};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -18,7 +18,11 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(8);
 
 /// The REST API and the realtime relay.
 pub fn api(settings: &Settings, container: &Container) -> Result<Router> {
-    let state = ApiState {
+    Ok(cyberarche_http::router(api_state(settings, container))?)
+}
+
+pub fn api_state(settings: &Settings, container: &Container) -> ApiState {
+    ApiState {
         cases: container.cases.clone(),
         tokens: container.tokens.clone(),
         auth_gateway: container.auth_gateway.clone(),
@@ -28,8 +32,8 @@ pub fn api(settings: &Settings, container: &Container) -> Result<Router> {
             rag_webhook_secret: settings.rag_webhook_secret.clone(),
             push_public_key: settings.push_vapid_public_key.clone(),
         }),
-    };
-    Ok(cyberarche_http::router(state)?)
+        ping_interval: PING_INTERVAL,
+    }
 }
 
 pub fn mcp(settings: &Settings, container: &Container) -> Router {

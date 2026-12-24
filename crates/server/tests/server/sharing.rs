@@ -1,4 +1,4 @@
-use crate::support::{Client, Service, id, ids, pluck};
+use crate::support::{Client, Mcp, Service, id, ids, pluck};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -46,12 +46,16 @@ async fn invite_and_document_grant_over_http() {
     assert_eq!(invited["role"], "editor");
     assert!(invited["granted_at"].is_string());
 
-    let grant = json!({"user_id": "mallory", "role": "viewer"});
+    let grant = json!({"user_id": "carol", "role": "viewer"});
     let granted = alice.create(&format!("{path}/grants"), grant).await;
-    assert_eq!(granted["user_id"], "mallory");
+    assert_eq!(granted["user_id"], "carol");
     assert_eq!(granted["role"], "viewer");
 
-    let shared = service.user("mallory").read("/shared").await;
+    let outsider = json!({"user_id": "mallory", "role": "viewer"});
+    let refused = alice.post(&format!("{path}/grants"), outsider).await;
+    assert_eq!(refused.status, 422);
+
+    let shared = service.user("carol").read("/shared").await;
     assert_eq!(ids(&shared), [id(&document)]);
     // Its owner does not need the grant.
     assert_eq!(alice.read("/shared").await, json!([]));
@@ -142,4 +146,94 @@ async fn view_link_visitor_can_read_but_not_comment_over_http() {
     assert_eq!(mallory.read(&comments).await, json!([]));
     let comment = json!({"block_id": "b1", "body": "hi"});
     assert_eq!(mallory.post(&comments, comment).await.status, 403);
+}
+
+/// Regression: there was no way to see or take back a grant.
+#[tokio::test]
+async fn grants_are_listed_and_removed_over_http() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (_, path) = document(&alice).await;
+    let grants = format!("{path}/grants");
+    assert_eq!(alice.read(&grants).await, json!([]));
+    let bob = json!({"user_id": "bob", "role": "viewer"});
+    let bob = alice.create(&grants, bob).await;
+    let carol = json!({"user_id": "carol", "role": "commenter"});
+    let carol = alice.create(&grants, carol).await;
+    assert_eq!(alice.read(&grants).await, json!([bob, carol]));
+
+    // Granting again changes the role.
+    let editor = json!({"user_id": "carol", "role": "editor"});
+    alice.create(&grants, editor).await;
+    let listed = alice.read(&grants).await;
+    assert_eq!(pluck(&listed, "role"), ["viewer", "editor"]);
+
+    let comments = format!("{path}/comments");
+    let visitor = service.user("carol");
+    assert_eq!(visitor.get(&comments).await.status, 200);
+    let remove = format!("{grants}/carol");
+    let removed = alice.delete(&remove).await;
+    assert_eq!((removed.status, removed.body.len()), (204, 0));
+    assert_eq!(visitor.get(&comments).await.status, 403);
+    assert_eq!(pluck(&alice.read(&grants).await, "user_id"), ["bob"]);
+    assert_eq!(alice.delete(&remove).await.status, 404);
+}
+
+#[tokio::test]
+async fn only_owners_see_and_remove_grants_over_http() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (_, path) = document(&alice).await;
+    let grants = format!("{path}/grants");
+    let editor = json!({"user_id": "bob", "role": "editor"});
+    alice.create(&grants, editor).await;
+    for (user, status) in [("bob", 403), ("carol", 403), ("mallory", 404)] {
+        let user = service.user(user);
+        assert_eq!(user.get(&grants).await.status, status);
+        let removed = user.delete(&format!("{grants}/bob")).await;
+        assert_eq!(removed.status, status);
+    }
+    assert_eq!(alice.read(&grants).await.as_array().unwrap().len(), 1);
+    let missing = "/documents/no-such-doc/grants";
+    assert_eq!(alice.get(missing).await.status, 404);
+}
+
+/// Regression: access outlived the link, on every surface.
+#[tokio::test]
+async fn revoking_a_link_ends_access_over_http_and_mcp() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (document, path) = document(&alice).await;
+    let links = format!("{path}/share-links");
+    let link = alice.create(&links, json!({"permission": "view"})).await;
+    let bob = service.user("bob");
+    let mcp = Mcp::new(&service.mcp().await).as_user("bob");
+    let read = async || {
+        let arguments = json!({"document_id": id(&document)});
+        let over_mcp = mcp.call("read_document", arguments).await;
+        (bob.get(&path).await.status, over_mcp.is_ok())
+    };
+    assert_eq!(read().await, (403, false));
+    let opened = bob.act(&format!("/share-links/{}/open", id(&link))).await;
+    assert_eq!(opened.status, 200);
+    assert_eq!(read().await, (200, true));
+    assert_eq!(ids(&bob.read("/shared").await), [id(&document)]);
+    // What a link gives is not a grant.
+    assert_eq!(alice.read(&format!("{path}/grants")).await, json!([]));
+
+    alice.delete(&format!("{links}/{}", id(&link))).await;
+    assert_eq!(read().await, (403, false));
+    assert_eq!(bob.read("/shared").await, json!([]));
+}
+
+/// Regression: a creator who opened their own link lost the document.
+#[tokio::test]
+async fn an_owner_may_open_their_own_link_over_http() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (_, path) = document(&alice).await;
+    let links = format!("{path}/share-links");
+    let link = alice.create(&links, json!({"permission": "view"})).await;
+    alice.act(&format!("/share-links/{}/open", id(&link))).await;
+    assert_eq!(alice.get(&links).await.status, 200);
 }

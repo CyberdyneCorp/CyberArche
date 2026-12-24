@@ -9,7 +9,9 @@ async fn mention_bob(service: &Service, body: &str) -> (Value, Value) {
     alice
         .create(&invites, json!({"user_id": "bob", "role": "editor"}))
         .await;
-    let document = alice.document(&workspace, "Doc").await;
+    // Bob may view a document of the teamspace, but not a private one.
+    let teamspace = alice.teamspace(&workspace).await;
+    let document = alice.team_document(&teamspace, "Doc").await;
     let comments = format!("/documents/{}/comments", id(&document));
     let comment = alice
         .create(&comments, json!({"block_id": "b1", "body": body}))

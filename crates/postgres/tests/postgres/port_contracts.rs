@@ -8,6 +8,7 @@ use cyberarche_application::ports::crdt::UpdateLog;
 use cyberarche_application::ports::folders::FolderRepository;
 use cyberarche_application::ports::mcp::ConnectorRepository;
 use cyberarche_application::ports::repositories::*;
+use cyberarche_application::ports::sharing::ShareLinkRepository;
 use cyberarche_application::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use cyberarche_domain::api_keys::ApiKey;
 use cyberarche_domain::collections::{PropertyDef, PropertyType, View, ViewKind};
@@ -16,6 +17,7 @@ use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::UserId;
 use cyberarche_domain::memberships::{DocumentGrant, Role, WorkspaceMembership};
+use cyberarche_domain::sharing::{ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_domain::teamspaces::TeamspaceMembership;
 use cyberarche_postgres::*;
 use serde_json::json;
@@ -30,6 +32,7 @@ struct Adapters {
     collections: Box<dyn CollectionRepository>,
     favorites: Box<dyn FavoriteRepository>,
     memberships: Box<dyn MembershipRepository>,
+    share_links: Box<dyn ShareLinkRepository>,
     connectors: Box<dyn ConnectorRepository>,
     folders: Box<dyn FolderRepository>,
     /// Kept so that the database outlives its adapters; absent in memory.
@@ -47,6 +50,7 @@ impl Adapters {
             collections: Box::new(MemoryCollections::default()),
             favorites: Box::new(MemoryFavorites::default()),
             memberships: Box::new(MemoryMemberships::default()),
+            share_links: Box::new(MemoryShareLinks::default()),
             connectors: Box::new(MemoryConnectors::default()),
             folders: Box::new(MemoryFolders::default()),
             database: None,
@@ -64,6 +68,7 @@ impl Adapters {
             collections: Box::new(PostgresCollections(db.clone())),
             favorites: Box::new(PostgresFavorites(db.clone())),
             memberships: Box::new(PostgresMemberships(db.clone())),
+            share_links: Box::new(PostgresShareLinks(db.clone())),
             connectors: Box::new(PostgresConnectors(db.clone())),
             folders: Box::new(PostgresFolders(db.clone())),
             database: Some(db),
@@ -443,6 +448,95 @@ async fn membership_repository_contract() {
 }
 
 #[tokio::test]
+async fn document_grant_listing_and_removal_contract() {
+    for adapters in Adapters::all().await {
+        for id in ["d-1", "d-2"] {
+            adapters.documents.add(&document(id)).await.unwrap();
+        }
+        let repository = &adapters.memberships;
+        let grant = |document: &str, user: UserId, minutes| DocumentGrant {
+            document_id: document.into(),
+            user_id: user,
+            role: Role::Viewer,
+            granted_at: minutes_later(minutes),
+        };
+        let (first, second) = (grant("d-1", carol(), 0), grant("d-1", bob(), 1));
+        let elsewhere = grant("d-2", carol(), 0);
+        for grant in [&second, &first, &elsewhere] {
+            repository.add_document_grant(grant).await.unwrap();
+        }
+        let id = "d-1".into();
+        let listed = repository.list_document_grants(&id).await.unwrap();
+        assert_eq!(listed, [first, second.clone()]);
+
+        let user = carol();
+        let remove = || repository.remove_document_grant(&id, &user);
+        assert!(remove().await.unwrap());
+        assert!(!remove().await.unwrap());
+        let listed = repository.list_document_grants(&id).await.unwrap();
+        assert_eq!(listed, [second]);
+        let kept = repository.list_document_grants(&"d-2".into()).await;
+        assert_eq!(kept.unwrap(), [elsewhere]);
+    }
+}
+
+fn share_link(id: &str, document: &str) -> ShareLink {
+    ShareLink {
+        id: id.into(),
+        document_id: document.into(),
+        permission: SharePermission::View,
+        created_by: alice(),
+        created_at: now(),
+        expires_at: None,
+        revoked_at: None,
+    }
+}
+
+fn opening(link: &ShareLink, user: UserId, minutes: i64) -> ShareLinkOpening {
+    ShareLinkOpening {
+        link: link.clone(),
+        user_id: user,
+        opened_at: minutes_later(minutes),
+    }
+}
+
+#[tokio::test]
+async fn share_link_opening_contract() {
+    for adapters in Adapters::all().await {
+        for id in ["d-1", "d-2"] {
+            adapters.documents.add(&document(id)).await.unwrap();
+        }
+        let repository = &adapters.share_links;
+        let (one, two) = (share_link("l-1", "d-1"), share_link("l-2", "d-2"));
+        for link in [&one, &two] {
+            repository.add(link).await.unwrap();
+        }
+        let (first, second) = (opening(&one, bob(), 0), opening(&two, bob(), 1));
+        // The last one opens the first link again, which changes nothing.
+        for opening in [&first, &second, &opening(&one, bob(), 5)] {
+            repository.add_opening(opening).await.unwrap();
+        }
+        let opened = async |document: &str, user: UserId| {
+            let opened = repository.opened_links(&document.into(), &user).await;
+            opened.unwrap()
+        };
+        assert_eq!(opened("d-1", bob()).await, std::slice::from_ref(&one));
+        assert!(opened("d-1", carol()).await.is_empty());
+        let openings = repository.openings_for_user(&bob()).await.unwrap();
+        assert_eq!(openings, [second.clone(), first.clone()]);
+        let nobody = repository.openings_for_user(&carol()).await.unwrap();
+        assert!(nobody.is_empty());
+
+        // Both show the link as it is now.
+        let revoked = one.revoke(minutes_later(6));
+        repository.update(&revoked).await.unwrap();
+        assert_eq!(opened("d-1", bob()).await, std::slice::from_ref(&revoked));
+        let openings = repository.openings_for_user(&bob()).await.unwrap();
+        assert_eq!(openings, [second, opening(&revoked, bob(), 0)]);
+    }
+}
+
+#[tokio::test]
 async fn workspace_members_contract() {
     for adapters in Adapters::all().await {
         let repository = &adapters.memberships;
@@ -550,7 +644,15 @@ async fn document_purge_cascades_owned_rows_postgres() {
     let scoped = connector("c-1", "scoped", Some("d-1"));
     adapters.connectors.add(&scoped, b"enc").await.unwrap();
 
+    let link = share_link("l-1", "d-1");
+    adapters.share_links.add(&link).await.unwrap();
+    let opened = opening(&link, bob(), 0);
+    adapters.share_links.add_opening(&opened).await.unwrap();
+
     adapters.documents.purge(&acme(), &id).await.unwrap();
+    let database = adapters.database.as_ref().unwrap();
+    let openings = "SELECT count(*)::text FROM share_link_openings";
+    assert_eq!(database.text(openings).await, "0");
     assert!(
         adapters
             .favorites

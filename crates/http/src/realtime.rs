@@ -8,6 +8,9 @@
 //! The token travels as a WebSocket subprotocol (`bearer, <token>`) and never in
 //! the URL, which ends up in logs (security audit F-012).
 //!
+//! Access is checked when a client joins, with every edit it sends, and again with
+//! every ping, so a client that has lost it is disconnected.
+//!
 //! Frames go through the bus, so clients of different replicas see each other. A
 //! client that may have missed a frame is disconnected: it connects again and
 //! gets the current document.
@@ -46,7 +49,8 @@ const ORIGIN_BYTES: usize = 16;
 const SUBPROTOCOL: &str = "bearer";
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
-const PING_INTERVAL: Duration = Duration::from_secs(20);
+/// How often a connection is pinged and its access checked again.
+pub const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// Without any sign of life for this long, a client is gone.
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
@@ -307,7 +311,7 @@ impl Connection {
     async fn run(&mut self, socket: &mut WebSocket, current: Vec<u8>) -> Option<u16> {
         let current = Message::Binary(tagged(FRAME_UPDATE, &current).into());
         send(socket, current).await.ok()?;
-        let mut pings = interval(PING_INTERVAL);
+        let mut pings = interval(self.state.ping_interval);
         pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_seen = Instant::now();
         loop {
@@ -327,6 +331,9 @@ impl Connection {
                     if last_seen.elapsed() > SILENCE_LIMIT {
                         return None;
                     }
+                    if let Err(code) = self.check_access().await {
+                        return Some(code);
+                    }
                     Some(Message::Ping(Bytes::new()))
                 }
             };
@@ -334,6 +341,21 @@ impl Connection {
                 send(socket, message).await.ok()?;
             }
         }
+    }
+
+    /// Fails with the code to close with. Access is not kept on an unknown answer:
+    /// the client connects again, which checks it anew.
+    async fn check_access(&self) -> Result<(), u16> {
+        let realtime = &self.state.cases.realtime;
+        let check = realtime.check_access(&self.caller, &self.document);
+        let Ok(checked) = timeout(self.state.ping_interval, check).await else {
+            tracing::warn!("checking the access of a realtime connection took too long");
+            return Err(CLOSE_TRY_AGAIN);
+        };
+        checked.map_err(|error| match close_code(&error) {
+            CLOSE_INTERNAL => CLOSE_TRY_AGAIN,
+            code => code,
+        })
     }
 
     /// Returns what to answer. Unknown frames are ignored, so that newer clients

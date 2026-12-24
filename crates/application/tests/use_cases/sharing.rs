@@ -1,11 +1,16 @@
 use crate::world::*;
 use chrono::{DateTime, Duration, Utc};
 use cyberarche_application::kernel::CallerContext;
+use cyberarche_application::ports::identity::{Directory, DirectoryPage, DirectoryUser};
+use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::telemetry::Clock;
+use cyberarche_application::{AppError, AppResult};
+use cyberarche_domain::DomainError;
 use cyberarche_domain::documents::Document;
-use cyberarche_domain::memberships::Role;
+use cyberarche_domain::memberships::{DocumentGrant, Role};
 use cyberarche_domain::sharing::{Comment, ShareLink, SharePermission};
 use cyberarche_domain::workspaces::Workspace;
+use std::sync::Arc;
 
 fn outsider() -> CallerContext {
     caller("dave", "globex")
@@ -227,17 +232,13 @@ async fn shared_with_me_lists_documents_reachable_only_by_grant() {
     assert!(
         world
             .sharing
-            .list_shared_with_me(&outsider())
+            .list_shared_with_me(&bob())
             .await
             .unwrap()
             .is_empty()
     );
-    world.grant(&document, &outsider(), Role::Viewer).await;
-    let shared = world
-        .sharing
-        .list_shared_with_me(&outsider())
-        .await
-        .unwrap();
+    world.grant(&document, &bob(), Role::Viewer).await;
+    let shared = world.sharing.list_shared_with_me(&bob()).await.unwrap();
     assert_eq!(ids(&shared), [&document.id]);
 }
 
@@ -261,11 +262,11 @@ async fn shared_with_me_excludes_documents_reachable_by_workspace_role() {
 async fn shared_with_me_excludes_trashed_documents() {
     let world = World::default();
     let (_, document) = setup(&world).await;
-    world.grant(&document, &outsider(), Role::Viewer).await;
+    world.grant(&document, &bob(), Role::Viewer).await;
     assert_eq!(
         world
             .sharing
-            .list_shared_with_me(&outsider())
+            .list_shared_with_me(&bob())
             .await
             .unwrap()
             .len(),
@@ -275,7 +276,7 @@ async fn shared_with_me_excludes_trashed_documents() {
     assert!(
         world
             .sharing
-            .list_shared_with_me(&outsider())
+            .list_shared_with_me(&bob())
             .await
             .unwrap()
             .is_empty()
@@ -286,7 +287,7 @@ async fn shared_with_me_excludes_trashed_documents() {
 async fn shared_with_me_is_scoped_to_the_calling_user() {
     let world = World::default();
     let (_, document) = setup(&world).await;
-    world.grant(&document, &outsider(), Role::Viewer).await;
+    world.grant(&document, &bob(), Role::Viewer).await;
     assert!(
         world
             .sharing
@@ -388,4 +389,356 @@ async fn marking_a_notification_read_clears_unread() {
     assert_eq!(world.notifications.unread_count(&bob()).await.unwrap(), 0);
     world.notifications.mark_all_read(&carol()).await.unwrap();
     assert!(world.notifications.list(&bob(), 50).await.unwrap()[0].read);
+}
+
+async fn open(world: &World, visitor: &CallerContext, link: &ShareLink) {
+    let opened = world.sharing.open_share_link(visitor, &link.id).await;
+    opened.unwrap();
+}
+
+async fn revoke(world: &World, link: &ShareLink) {
+    let sharing = &world.sharing;
+    sharing
+        .revoke_share_link(&alice(), &link.document_id, &link.id)
+        .await
+        .unwrap();
+}
+
+async fn can_view(world: &World, visitor: &CallerContext, document: &Document) -> bool {
+    let read = world.realtime.current_state(visitor, &document.id).await;
+    read.is_ok()
+}
+
+/// Regression: opening a link left a grant that outlived the link.
+#[tokio::test]
+async fn revoking_a_link_ends_the_access_it_gave() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    let link = link(&world, &document, SharePermission::Edit).await;
+    open(&world, &bob(), &link).await;
+    open(&world, &outsider(), &link).await;
+    world.edit(&bob(), &document).await.unwrap();
+
+    let sharing = &world.sharing;
+    revoke(&world, &link).await;
+    assert!(!can_view(&world, &bob(), &document).await);
+    assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+    // Someone of another organization is not told that the document exists.
+    let comments = sharing.list_comments(&outsider(), &document.id).await;
+    assert_fails!(comments, NotFound);
+    let shared = sharing.list_shared_with_me(&bob()).await.unwrap();
+    assert!(shared.is_empty());
+}
+
+#[tokio::test]
+async fn an_expired_link_ends_the_access_it_gave() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    let expires_at = Some(world.clock.now() + Duration::hours(1));
+    let link = expiring_link(&world, &document, SharePermission::View, expires_at).await;
+    open(&world, &bob(), &link).await;
+    world.clock.tick(3599);
+    assert!(can_view(&world, &bob(), &document).await);
+    world.clock.tick(1);
+    assert!(!can_view(&world, &bob(), &document).await);
+    let shared = world.sharing.list_shared_with_me(&bob()).await.unwrap();
+    assert!(shared.is_empty());
+}
+
+/// Regression: the link replaced the caller's role with its own.
+#[tokio::test]
+async fn opening_a_link_never_lowers_access() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let private = world.document(&workspace, "Private").await;
+    let view = link(&world, &private, SharePermission::View).await;
+    open(&world, &alice(), &view).await;
+    world.edit(&alice(), &private).await.unwrap();
+    // Only an owner may do this.
+    link(&world, &private, SharePermission::View).await;
+
+    world.grant(&private, &bob(), Role::Editor).await;
+    open(&world, &bob(), &view).await;
+    world.edit(&bob(), &private).await.unwrap();
+
+    world.grant(&private, &carol(), Role::Commenter).await;
+    open(&world, &carol(), &view).await;
+    comment(&world, &carol(), &private, "still allowed").await;
+}
+
+#[tokio::test]
+async fn the_strongest_usable_link_counts() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    let view = link(&world, &document, SharePermission::View).await;
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    // Opening again is harmless.
+    for link in [&edit, &view, &edit] {
+        open(&world, &bob(), link).await;
+    }
+    world.edit(&bob(), &document).await.unwrap();
+    revoke(&world, &edit).await;
+    assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+    assert!(can_view(&world, &bob(), &document).await);
+}
+
+#[tokio::test]
+async fn a_link_adds_to_a_grant_that_lowers_the_inherited_role() {
+    let world = World::default();
+    let (workspace, document) = setup(&world).await;
+    world.invite(&workspace, &bob(), Role::Editor).await;
+    world.grant(&document, &bob(), Role::Viewer).await;
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    open(&world, &bob(), &edit).await;
+    world.edit(&bob(), &document).await.unwrap();
+    revoke(&world, &edit).await;
+    // The grant applies again, not the workspace role.
+    assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+}
+
+#[tokio::test]
+async fn a_link_opens_no_other_document_and_for_nobody_else() {
+    let world = World::default();
+    let (workspace, document) = setup(&world).await;
+    let teamspace = document.teamspace_id.clone();
+    let other = world
+        .document_in(&workspace.id, "Other", None, teamspace)
+        .await
+        .unwrap();
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    open(&world, &bob(), &edit).await;
+    assert!(!can_view(&world, &bob(), &other).await);
+    assert!(!can_view(&world, &carol(), &document).await);
+}
+
+#[tokio::test]
+async fn shared_with_me_lists_documents_reached_through_links_once() {
+    let world = World::default();
+    let (workspace, document) = setup(&world).await;
+    let teamspace = document.teamspace_id.clone();
+    let granted = world
+        .document_in(&workspace.id, "Granted", None, teamspace)
+        .await
+        .unwrap();
+    let view = link(&world, &document, SharePermission::View).await;
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    open(&world, &bob(), &view).await;
+    world.clock.tick(1);
+    world.grant(&granted, &bob(), Role::Viewer).await;
+    let shared = async || {
+        let shared = world.sharing.list_shared_with_me(&bob()).await;
+        shared.unwrap()
+    };
+    assert_eq!(ids(&shared().await), [&granted.id, &document.id]);
+
+    // The latest comes first, and a document with a grant and links comes once.
+    world.clock.tick(1);
+    open(&world, &bob(), &edit).await;
+    world.grant(&document, &bob(), Role::Viewer).await;
+    assert_eq!(ids(&shared().await), [&document.id, &granted.id]);
+}
+
+#[tokio::test]
+async fn shared_with_me_leaves_out_links_to_documents_of_ones_workspace() {
+    let world = World::default();
+    let (workspace, document) = setup(&world).await;
+    world.invite(&workspace, &bob(), Role::Viewer).await;
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    open(&world, &bob(), &edit).await;
+    let shared = world.sharing.list_shared_with_me(&bob()).await.unwrap();
+    assert!(shared.is_empty());
+}
+
+/// Regression: a private document below a hidden one was in no list at all.
+#[tokio::test]
+async fn shared_with_me_lists_documents_that_the_tree_hides() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    world.invite(&workspace, &bob(), Role::Editor).await;
+    let parent = world.document(&workspace, "Parent").await;
+    let granted = world.child(&parent, "Granted").await;
+    let linked = world.child(&parent, "Linked").await;
+    let root = world.document(&workspace, "Root").await;
+    for document in [&granted, &root] {
+        world.grant(document, &bob(), Role::Viewer).await;
+    }
+    world.clock.tick(1);
+    let view = link(&world, &linked, SharePermission::View).await;
+    open(&world, &bob(), &view).await;
+    open(&world, &alice(), &view).await;
+    let shared = async |caller| {
+        let shared = world.sharing.list_shared_with_me(&caller).await;
+        shared.unwrap()
+    };
+    // The root is in the tree of the workspace.
+    assert_eq!(ids(&shared(bob()).await), [&linked.id, &granted.id]);
+    assert!(shared(alice()).await.is_empty());
+
+    world.grant(&parent, &bob(), Role::Viewer).await;
+    assert!(shared(bob()).await.is_empty());
+}
+
+/// Regression: links and grants could not be taken away in the trash, where they
+/// still let their users restore or purge the document.
+#[tokio::test]
+async fn an_owner_ends_access_to_a_trashed_document() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let document = world.document(&workspace, "Doc").await;
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    open(&world, &bob(), &edit).await;
+    world.grant(&document, &carol(), Role::Editor).await;
+    world.documents.trash(&alice(), &document.id).await.unwrap();
+
+    let sharing = &world.sharing;
+    let id = &document.id;
+    let grants = sharing.list_document_grants(&alice(), id).await.unwrap();
+    assert_eq!(grants.len(), 1);
+    let links = sharing.list_share_links(&alice(), id).await.unwrap();
+    assert_eq!(links.len(), 1);
+    revoke(&world, &edit).await;
+    sharing
+        .remove_document_grant(&alice(), id, &carol().user_id)
+        .await
+        .unwrap();
+    for former in [bob(), carol()] {
+        let restored = world.documents.restore(&former, id).await;
+        assert_fails!(restored, NotAuthorized);
+        let listed = sharing.list_document_grants(&former, id).await;
+        assert_fails!(listed, NotAuthorized);
+    }
+}
+
+/// Regression: a mention sent the comment to members who may not view the document.
+#[tokio::test]
+async fn mentions_reach_only_members_who_may_view_the_document() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    world.invite(&workspace, &bob(), Role::Viewer).await;
+    let private = world.document(&workspace, "Private").await;
+    let unread = async || world.notifications.unread_count(&bob()).await.unwrap();
+    comment(&world, &alice(), &private, "@[bob] secret").await;
+    assert_eq!(unread().await, 0);
+    world.grant(&private, &bob(), Role::Viewer).await;
+    comment(&world, &alice(), &private, "@[bob] welcome").await;
+    assert_eq!(unread().await, 1);
+}
+
+/// Regression: owners who invited themselves lost the document.
+#[tokio::test]
+async fn an_owner_cannot_lower_their_own_role() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let document = world.document(&workspace, "Doc").await;
+    let grant = async |by: CallerContext, to: CallerContext, role| {
+        let sharing = &world.sharing;
+        let to = to.user_id;
+        sharing.grant_on_document(&by, &document.id, to, role).await
+    };
+    let lowered = grant(alice(), alice(), Role::Editor).await;
+    assert_fails!(lowered, ValidationFailed);
+    grant(alice(), alice(), Role::Owner).await.unwrap();
+    // Another owner may, as one owner then remains.
+    grant(alice(), bob(), Role::Owner).await.unwrap();
+    grant(bob(), alice(), Role::Viewer).await.unwrap();
+}
+
+/// Regression: a document could be shared with any user id.
+#[tokio::test]
+async fn people_outside_the_organization_cannot_be_given_a_grant() {
+    // More people than one page of the directory holds.
+    let mut people: Vec<_> = (0..250).map(|n| person(&format!("user-{n}"))).collect();
+    people.push(person("bob"));
+    people.push(DirectoryUser {
+        is_active: false,
+        ..person("carol")
+    });
+    let world = World::with_users(people);
+    let (_, document) = setup(&world).await;
+    let grant = async |user: CallerContext| {
+        let sharing = &world.sharing;
+        let user = user.user_id;
+        sharing
+            .grant_on_document(&alice(), &document.id, user, Role::Viewer)
+            .await
+    };
+    assert_fails!(grant(outsider()).await, ValidationFailed);
+    assert_fails!(grant(carol()).await, ValidationFailed);
+    grant(bob()).await.unwrap();
+    // Links work across organizations.
+    let view = link(&world, &document, SharePermission::View).await;
+    open(&world, &outsider(), &view).await;
+}
+
+struct UnreachableDirectory;
+
+#[async_trait::async_trait]
+impl Directory for UnreachableDirectory {
+    async fn list_org_users(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: usize,
+        _: usize,
+    ) -> AppResult<DirectoryPage> {
+        let error: AppError = DomainError::UpstreamUnavailable("down".to_owned()).into();
+        Err(error)
+    }
+}
+
+/// Regression: anyone could be given access while the directory was down.
+#[tokio::test]
+async fn nobody_new_is_given_access_while_the_directory_cannot_answer() {
+    let world = World::with_directory(Arc::new(UnreachableDirectory));
+    let (workspace, document) = setup(&world).await;
+    let (alice, bob) = (alice(), bob().user_id);
+    let grant = async |role| {
+        let sharing = &world.sharing;
+        sharing
+            .grant_on_document(&alice, &document.id, bob.clone(), role)
+            .await
+    };
+    assert_fails!(grant(Role::Viewer).await, UpstreamUnavailable);
+    let grants = &world.memberships;
+    assert!(
+        grants
+            .document_grant(&document.id, &bob)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let invited = world
+        .sharing
+        .invite_to_workspace(&alice, &workspace.id, bob.clone(), Role::Viewer)
+        .await;
+    assert_fails!(invited, UpstreamUnavailable);
+
+    // Changing what somebody already has needs no directory.
+    let existing = DocumentGrant {
+        document_id: document.id.clone(),
+        user_id: bob.clone(),
+        role: Role::Editor,
+        granted_at: world.clock.now(),
+    };
+    grants.add_document_grant(&existing).await.unwrap();
+    grant(Role::Viewer).await.unwrap();
+}
+
+/// Regression: workspaces and teamspaces accepted any user id.
+#[tokio::test]
+async fn people_outside_the_organization_cannot_join_workspaces_or_teamspaces() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let team = world.teamspace(&workspace, "Team").await;
+    let zed = outsider().user_id;
+    let invited = world
+        .sharing
+        .invite_to_workspace(&alice(), &workspace.id, zed.clone(), Role::Viewer)
+        .await;
+    assert_fails!(invited, ValidationFailed);
+    let added = world
+        .teamspaces
+        .add_member(&alice(), &team.id, zed, Role::Viewer)
+        .await;
+    assert_fails!(added, ValidationFailed);
 }

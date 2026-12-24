@@ -7,6 +7,7 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::repositories::DocumentRepository;
 use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
+use crate::use_cases::org_directory::OrgDirectoryUseCases;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, TeamspaceId, UserId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
@@ -20,6 +21,7 @@ pub struct TeamspaceUseCases {
     pub access: AccessControl,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGenerator>,
+    pub org_directory: OrgDirectoryUseCases,
 }
 
 impl TeamspaceUseCases {
@@ -91,6 +93,12 @@ impl TeamspaceUseCases {
         role: Role,
     ) -> AppResult<TeamspaceMembership> {
         let teamspace_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let members = self.teamspaces.members(id).await?;
+        if !members.iter().any(|member| member.user_id == user_id) {
+            self.org_directory
+                .require_colleague(caller, &user_id)
+                .await?;
+        }
         let granted_at = self.clock.now();
         let membership = TeamspaceMembership {
             teamspace_id,
