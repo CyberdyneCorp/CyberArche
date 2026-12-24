@@ -45,12 +45,12 @@ impl ShareLinkRepository for UnreliableLinks {
 
     async fn opened_links(
         &self,
-        document: &DocumentId,
+        documents: &[DocumentId],
         user: &UserId,
     ) -> AppResult<Vec<ShareLink>> {
         let mode = *self.mode.borrow();
         match mode {
-            Mode::Working => self.stored.opened_links(document, user).await,
+            Mode::Working => self.stored.opened_links(documents, user).await,
             Mode::Failing => Err(anyhow::anyhow!("db down").into()),
             Mode::Hanging => std::future::pending().await,
         }

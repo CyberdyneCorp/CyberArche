@@ -6,19 +6,20 @@ use crate::kernel::CallerContext;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository};
 use crate::ports::sharing::{CommentRepository, ShareLinkRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
-use crate::use_cases::documents::ancestors;
+use crate::use_cases::documents::{Ancestry, in_order};
 use crate::use_cases::members::ensure_another_owner;
 use crate::use_cases::notifications::NotificationDispatcher;
 use crate::use_cases::org_directory::OrgDirectoryUseCases;
 use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, ShareLinkId, UserId, WorkspaceId};
-use cyberarche_domain::memberships::{DocumentGrant, Role, WorkspaceMembership};
+use cyberarche_domain::memberships::{DocumentGrant, Place, Role, WorkspaceMembership};
 use cyberarche_domain::notifications::Notification;
 use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
 use indexmap::IndexSet;
 use regex::Regex;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::sync::{Arc, LazyLock};
 
 /// Length of the comment excerpt in a mention notification.
@@ -309,48 +310,46 @@ impl SharingUseCases {
     /// latest first. Those open to them through a workspace or teamspace role are
     /// not "shared with" them, nor those that their workspace's tree shows.
     pub async fn list_shared_with_me(&self, caller: &CallerContext) -> AppResult<Vec<Document>> {
-        let mut shared = Vec::new();
-        for id in self.reached_directly(&caller.user_id).await? {
-            let document = self.documents.get_any_tenant(&id).await?;
-            let Some(document) = document.filter(|document| !document.trashed) else {
-                continue;
-            };
-            if !self.is_listed_in_workspace(caller, &document).await? {
-                shared.push(document);
-            }
-        }
+        let reached = self.reached_directly(&caller.user_id).await?;
+        let reached: Vec<_> = reached.into_iter().collect();
+        let found = self.documents.get_many_any_tenant(&reached).await?;
+        let mut shared = in_order(&reached, found);
+        shared.retain(|document| !document.trashed);
+        let listed = self.listed_in_workspaces(caller, &shared).await?;
+        shared.retain(|document| !listed.contains(&document.id));
         Ok(shared)
     }
 
-    /// Whether the caller finds a document they may view in their own workspace. A
-    /// private one hangs in the tree below its ancestors, so a hidden ancestor
-    /// hides it, and private folders are seen only by their creator.
-    async fn is_listed_in_workspace(
+    /// Those of the documents that the caller finds in their own workspaces and may
+    /// view. A private one hangs in the tree below its ancestors, so a hidden
+    /// ancestor hides it, and private folders are seen only by their creator.
+    async fn listed_in_workspaces(
         &self,
         caller: &CallerContext,
-        document: &Document,
-    ) -> AppResult<bool> {
-        let workspace = &document.workspace_id;
-        if let Some(teamspace) = &document.teamspace_id {
-            let access = &self.access;
-            let role = access.inherited_role(caller, workspace, teamspace).await?;
-            return Ok(role.is_some());
-        }
-        if self
-            .access
-            .workspace_role(caller, workspace)
-            .await?
-            .is_none()
-        {
-            return Ok(false);
-        }
-        if document.created_by == caller.user_id {
-            return Ok(true);
-        }
-        let ancestors = ancestors(&*self.documents, document).await?;
-        let above = ancestors.len();
-        let visible = self.access.visible(caller, ancestors, above).await?;
-        Ok(document.folder_id.is_none() && visible.len() == above)
+        documents: &[Document],
+    ) -> AppResult<HashSet<DocumentId>> {
+        let all: Vec<_> = documents.iter().collect();
+        let spaces = self.access.space_roles(caller, &all).await?;
+        let private = all
+            .iter()
+            .filter(|document| document.teamspace_id.is_none());
+        let private: Vec<_> = private.copied().collect();
+        let ancestry = Ancestry::load(&*self.documents, &private).await?;
+        let above = ancestry.documents();
+        let visible = self.access.visible(caller, above).await?;
+        let visible: HashSet<_> = visible.iter().map(|document| &document.id).collect();
+        let is_listed = |document: &&Document| match spaces.place(caller, document) {
+            place @ Place::Teamspace { .. } => place.role().is_some(),
+            Place::Private { is_owner } => {
+                let mut ancestors = ancestry.of(document).into_iter();
+                spaces.workspace(&document.workspace_id).is_some()
+                    && (is_owner
+                        || document.folder_id.is_none()
+                            && ancestors.all(|ancestor| visible.contains(&ancestor.id)))
+            }
+        };
+        let listed = documents.iter().filter(is_listed);
+        Ok(listed.map(|document| document.id.clone()).collect())
     }
 
     /// The documents of the user's grants and usable links, the latest first.

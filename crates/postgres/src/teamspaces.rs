@@ -1,4 +1,4 @@
-use crate::database::{Columns, Record};
+use crate::database::{Columns, Record, texts};
 use crate::{PostgresFavorites, PostgresTeamspaces};
 use async_trait::async_trait;
 use cyberarche_application::AppResult;
@@ -112,6 +112,21 @@ impl TeamspaceRepository for PostgresTeamspaces {
             query("SELECT * FROM teamspace_memberships WHERE teamspace_id = $1 AND user_id = $2");
         let select = select.bind(teamspace.as_str()).bind(user.as_str());
         self.0.first(select).await
+    }
+
+    async fn member_roles(
+        &self,
+        teamspaces: &[TeamspaceId],
+        user: &UserId,
+    ) -> AppResult<Vec<TeamspaceMembership>> {
+        if teamspaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let select = query(
+            "SELECT * FROM teamspace_memberships WHERE teamspace_id = ANY($1) AND user_id = $2",
+        );
+        let select = select.bind(texts(teamspaces)).bind(user.as_str());
+        self.0.all(select).await
     }
 
     async fn members(&self, teamspace: &TeamspaceId) -> AppResult<Vec<TeamspaceMembership>> {

@@ -11,13 +11,13 @@ Facts that shape this design:
 
 - Folders carry a teamspace or are private to their creator. They have no grants
   and cannot be moved.
-- `place_in_folder` checks Editor on the document and that the folder exists in
-  the tenant. It checks neither access to the folder nor its workspace. `move_to`
-  does not check access to the new parent document. Creating a sub-document does
-  not check its parent either.
+- Since `fix-sharing-access`, moving a document to another container needs a role
+  that is not from a link or grant, and Editor on a target in the same workspace.
+  `move_to` does not check access to the new parent document. Creating a
+  sub-document does not check its parent either.
 - `move_to_private` hands the document to its creator, whoever moves it.
-- `AccessControl::visible` asks up to three queries per document. The folder list
-  asks one per folder.
+- Before pull request 1, `AccessControl::visible` asked up to four queries per
+  document. The folder list asks up to two per folder.
 - Block text is a plain string in `data.text`, replaced as a whole, so a CRDT
   relative position cannot point into it.
 - The directory lists members by page and filters by email only. It has no
@@ -195,6 +195,11 @@ document grants and links work today. To share a tree, share a folder.
 
 ### D-7: Invitations are verified by the server
 
+`fix-sharing-access` already verifies people who get a first role on a document,
+workspace or teamspace (`OrgDirectoryUseCases::require_colleague`, over the paged
+list). What is left is in the tasks: raising a role, the memory of members, the
+page limit, and an organization that the directory does not know.
+
 `Directory` gets `find_member(org_id, user_id) -> Option<DirectoryUser>`.
 
 - Found and active: the grant is stored.
@@ -326,13 +331,24 @@ one:
 5. folders above the documents' folders, in one recursive query that also returns
    the caller's grants and the private owner
 
-`folder_roles` uses 1, 2 and 5. Combining the rows is a pure function in the
-domain crate, which the next change also uses to compare answers. Lists, search,
-trash, children, links, favourites and shared-with-me use the bulk form. Loops
-over `document_role` are removed. Batches are 500 ids.
+Pull request 1 has the first four; the folders come with their grants. Links are
+only asked for where they could add to the role. `folder_roles` uses 1, 2 and 5.
 
-Full-text and title search ask for candidates in batches until the page is full
-or 1,000 candidates were looked at, so hidden matches do not leave a page short.
+Combining the rows is a pure function in the domain crate, `DocumentAccess::role`,
+which the next change also uses to compare answers. It is the only place that says
+how a grant and the other sources combine, so D-2 changes that function. Lists,
+search, trash, children, links, favourites and shared-with-me use the bulk form.
+Loops over `document_role` are removed. The ids go in one array parameter, not in
+batches, as batches would make the number of queries grow with the list.
+
+Two things still grow, and neither decides access: full-text search and backlinks
+read the content of each document they look into, and shared-with-me asks once per
+level of parent documents.
+
+Title search across workspaces asks for candidates in batches until the page is
+full or 1,000 candidates were looked at, so hidden matches do not leave a page
+short. The searches within a workspace, full-text included, already load all its
+documents, so they decide access for all of them at once and need no such limit.
 
 ### D-11: Files of a document
 

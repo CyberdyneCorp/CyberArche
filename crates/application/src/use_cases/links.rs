@@ -214,7 +214,7 @@ impl LinksUseCases {
             .list_in_workspace(&caller.tenant_id, &target.workspace_id)
             .await?;
         let mut linking = Vec::new();
-        for document in self.access.visible(caller, all, usize::MAX).await? {
+        for document in self.access.visible(caller, all).await? {
             if document.id != target.id
                 && linked_titles(&self.realtime.stored_blocks(&document.id).await?)
                     .contains(&wanted)
@@ -251,7 +251,7 @@ impl LinksUseCases {
             GraphScope::Teamspace(id) => self.documents.list_for_teamspace(tenant, id).await?,
             GraphScope::Folder(id) => self.documents.list_for_folder(tenant, id).await?,
         };
-        self.access.visible(caller, documents, usize::MAX).await
+        self.access.visible(caller, documents).await
     }
 
     /// The graph of explicit links, and the text of each document.

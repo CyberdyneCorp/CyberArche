@@ -19,6 +19,12 @@ pub trait TeamspaceRepository: Send + Sync {
         teamspace: &TeamspaceId,
         user: &UserId,
     ) -> AppResult<Option<TeamspaceMembership>>;
+    /// The user's memberships among `teamspaces`, in any order.
+    async fn member_roles(
+        &self,
+        teamspaces: &[TeamspaceId],
+        user: &UserId,
+    ) -> AppResult<Vec<TeamspaceMembership>>;
     async fn members(&self, teamspace: &TeamspaceId) -> AppResult<Vec<TeamspaceMembership>>;
     async fn teamspaces_for_user(
         &self,

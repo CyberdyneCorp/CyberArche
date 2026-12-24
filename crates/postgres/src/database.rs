@@ -100,6 +100,11 @@ pub async fn commit(transaction: Transaction<'static, Postgres>) -> AppResult<()
     Ok(transaction.commit().await.map_err(anyhow::Error::from)?)
 }
 
+/// Ids to bind as one array, so a query serves any number of them.
+pub fn texts<T: AsRef<str>>(ids: &[T]) -> Vec<&str> {
+    ids.iter().map(AsRef::as_ref).collect()
+}
+
 /// A row limit for SQL.
 pub fn limit(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)

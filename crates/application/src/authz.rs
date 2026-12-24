@@ -10,9 +10,11 @@ use crate::ports::telemetry::Clock;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{DocumentId, TeamspaceId, WorkspaceId};
-use cyberarche_domain::memberships::{Role, effective_role};
+use cyberarche_domain::memberships::{DocumentAccess, Place, Role};
 use cyberarche_domain::sharing::SharePermission;
 use cyberarche_domain::teamspaces::Teamspace;
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -27,6 +29,35 @@ fn at_least(role: Option<Role>, required: Role, target: &str) -> AppResult<Role>
     role.filter(|role| *role >= required).ok_or_else(|| {
         AppError::not_authorized(&format!("requires {} on {target}", required.as_str()))
     })
+}
+
+/// Each id once, so that a query gets no more of them than it needs.
+fn distinct<T: Clone + Eq + Hash>(ids: impl Iterator<Item = T>) -> Vec<T> {
+    ids.collect::<HashSet<_>>().into_iter().collect()
+}
+
+/// The caller's roles on the workspaces and teamspaces of some documents.
+pub(crate) struct SpaceRoles {
+    workspaces: HashMap<WorkspaceId, Role>,
+    teamspaces: HashMap<TeamspaceId, Role>,
+}
+
+impl SpaceRoles {
+    pub(crate) fn workspace(&self, id: &WorkspaceId) -> Option<Role> {
+        self.workspaces.get(id).copied()
+    }
+
+    pub(crate) fn place(&self, caller: &CallerContext, document: &Document) -> Place {
+        match &document.teamspace_id {
+            Some(teamspace) => Place::Teamspace {
+                workspace: self.workspace(&document.workspace_id),
+                teamspace: self.teamspaces.get(teamspace).copied(),
+            },
+            None => Place::Private {
+                is_owner: document.created_by == caller.user_id,
+            },
+        }
+    }
 }
 
 impl AccessControl {
@@ -88,8 +119,11 @@ impl AccessControl {
         workspace: &WorkspaceId,
         teamspace: &TeamspaceId,
     ) -> AppResult<Option<Role>> {
-        let teamspace = self.teamspace_role(caller, teamspace).await?;
-        Ok(teamspace.max(self.workspace_role(caller, workspace).await?))
+        let place = Place::Teamspace {
+            workspace: self.workspace_role(caller, workspace).await?,
+            teamspace: self.teamspace_role(caller, teamspace).await?,
+        };
+        Ok(place.role())
     }
 
     pub async fn require_teamspace(
@@ -115,62 +149,128 @@ impl AccessControl {
                 self.inherited_role(caller, &folder.workspace_id, teamspace)
                     .await
             }
-            None => Ok((folder.created_by == caller.user_id).then_some(Role::Owner)),
+            None => {
+                let is_owner = folder.created_by == caller.user_id;
+                Ok(Place::Private { is_owner }.role())
+            }
         }
     }
 
-    /// The caller's effective role on a document: their standing role, or what
-    /// the links they opened give them if that is more. So a link never lowers
-    /// access, and what it gave ends with the link.
     pub async fn document_role(
         &self,
         caller: &CallerContext,
         document: &Document,
     ) -> AppResult<Option<Role>> {
-        let standing = self.standing_role(caller, document).await?;
-        // No link gives more than this.
-        if standing >= Some(SharePermission::Edit.as_role()) {
-            return Ok(standing);
-        }
-        Ok(standing.max(self.link_role(caller, &document.id).await?))
+        let roles = self.roles(caller, &[document]).await?;
+        Ok(roles.into_iter().next().flatten())
     }
 
-    async fn link_role(
+    /// The caller's effective role on each document, in their order. The number of
+    /// queries does not depend on the number of documents.
+    pub async fn document_roles(
         &self,
         caller: &CallerContext,
-        document: &DocumentId,
-    ) -> AppResult<Option<Role>> {
+        documents: &[Document],
+    ) -> AppResult<Vec<Option<Role>>> {
+        self.roles(caller, &documents.iter().collect::<Vec<_>>())
+            .await
+    }
+
+    async fn roles(
+        &self,
+        caller: &CallerContext,
+        documents: &[&Document],
+    ) -> AppResult<Vec<Option<Role>>> {
+        let mut access = self.standing_access(caller, documents).await?;
+        // No link gives more than this.
+        let most = Some(SharePermission::Edit.as_role());
+        let improvable = documents
+            .iter()
+            .zip(&access)
+            .filter(|(_, access)| access.role() < most)
+            .map(|(document, _)| document.id.clone());
+        let links = self.link_roles(caller, &distinct(improvable)).await?;
+        for (document, access) in documents.iter().zip(&mut access) {
+            access.link = links.get(&document.id).copied();
+        }
+        Ok(access.into_iter().map(DocumentAccess::role).collect())
+    }
+
+    /// What the caller has on each document without share links.
+    async fn standing_access(
+        &self,
+        caller: &CallerContext,
+        documents: &[&Document],
+    ) -> AppResult<Vec<DocumentAccess>> {
+        let ids = distinct(documents.iter().map(|document| document.id.clone()));
+        let grants = self
+            .memberships
+            .document_grants(&ids, &caller.user_id)
+            .await?;
+        let grants: HashMap<_, _> = grants
+            .into_iter()
+            .map(|grant| (grant.document_id, grant.role))
+            .collect();
+        // A workspace role gives nothing on a private document.
+        let shared = documents
+            .iter()
+            .filter(|document| document.teamspace_id.is_some());
+        let shared: Vec<_> = shared.copied().collect();
+        let spaces = self.space_roles(caller, &shared).await?;
+        let access = documents.iter().map(|document| DocumentAccess {
+            place: spaces.place(caller, document),
+            grant: grants.get(&document.id).copied(),
+            link: None,
+        });
+        Ok(access.collect())
+    }
+
+    pub(crate) async fn space_roles(
+        &self,
+        caller: &CallerContext,
+        documents: &[&Document],
+    ) -> AppResult<SpaceRoles> {
+        let user = &caller.user_id;
+        let workspaces = documents
+            .iter()
+            .map(|document| document.workspace_id.clone());
+        let workspaces = distinct(workspaces);
+        let workspaces = self.memberships.workspace_roles(&workspaces, user).await?;
+        let teamspaces = documents
+            .iter()
+            .filter_map(|document| document.teamspace_id.clone());
+        let teamspaces = distinct(teamspaces);
+        let teamspaces = self.teamspaces.member_roles(&teamspaces, user).await?;
+        Ok(SpaceRoles {
+            workspaces: workspaces
+                .into_iter()
+                .map(|member| (member.workspace_id, member.role))
+                .collect(),
+            teamspaces: teamspaces
+                .into_iter()
+                .map(|member| (member.teamspace_id, member.role))
+                .collect(),
+        })
+    }
+
+    /// The strongest role that usable links give on each document.
+    async fn link_roles(
+        &self,
+        caller: &CallerContext,
+        documents: &[DocumentId],
+    ) -> AppResult<HashMap<DocumentId, Role>> {
         let now = self.clock.now();
         let opened = self
             .share_links
-            .opened_links(document, &caller.user_id)
+            .opened_links(documents, &caller.user_id)
             .await?;
-        let usable = opened.iter().filter(|link| link.is_usable(now));
-        Ok(usable.map(|link| link.permission.as_role()).max())
-    }
-
-    /// The caller's role without share links.
-    ///
-    /// A document outside any teamspace is private: only a grant or being its
-    /// creator gives access, and the workspace role does not. In a teamspace the
-    /// strongest inherited role applies unless a grant overrides it.
-    async fn standing_role(
-        &self,
-        caller: &CallerContext,
-        document: &Document,
-    ) -> AppResult<Option<Role>> {
-        let grant = self
-            .memberships
-            .document_grant(&document.id, &caller.user_id)
-            .await?;
-        let grant = grant.map(|grant| grant.role);
-        let Some(teamspace) = &document.teamspace_id else {
-            let creator = caller.user_id == document.created_by;
-            return Ok(grant.or(creator.then_some(Role::Owner)));
-        };
-        let workspace_role = self.workspace_role(caller, &document.workspace_id).await?;
-        let teamspace_role = self.teamspace_role(caller, teamspace).await?;
-        Ok(effective_role(workspace_role, grant, teamspace_role))
+        let mut roles = HashMap::new();
+        for link in opened.into_iter().filter(|link| link.is_usable(now)) {
+            let role = link.permission.as_role();
+            let strongest = roles.entry(link.document_id).or_insert(role);
+            *strongest = role.max(*strongest);
+        }
+        Ok(roles)
     }
 
     pub async fn require_document(
@@ -211,22 +311,15 @@ impl AccessControl {
         Ok(())
     }
 
-    /// The documents the caller may at least view, up to `limit`.
+    /// The documents that the caller may at least view, in their order.
     pub async fn visible(
         &self,
         caller: &CallerContext,
         documents: Vec<Document>,
-        limit: usize,
     ) -> AppResult<Vec<Document>> {
-        let mut visible = Vec::new();
-        for document in documents {
-            if visible.len() >= limit {
-                break;
-            }
-            if self.document_role(caller, &document).await?.is_some() {
-                visible.push(document);
-            }
-        }
-        Ok(visible)
+        let roles = self.document_roles(caller, &documents).await?;
+        let visible = documents.into_iter().zip(roles);
+        let visible = visible.filter(|(_, role)| role.is_some());
+        Ok(visible.map(|(document, _)| document).collect())
     }
 }

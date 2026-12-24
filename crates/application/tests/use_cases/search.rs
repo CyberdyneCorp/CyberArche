@@ -156,3 +156,20 @@ async fn search_requires_workspace_membership() {
         .await;
     assert_fails!(result, NotAuthorized);
 }
+
+#[tokio::test]
+async fn hidden_matches_do_not_leave_the_page_short() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let teamspace = world.teamspace(&workspace, "Team").await;
+    world.invite(&workspace, &bob(), Role::Viewer).await;
+    for n in 0..50 {
+        world.document(&workspace, &format!("Plan A{n}")).await;
+    }
+    for title in ["Plan B1", "Plan B2"] {
+        world.team_document(&teamspace, title).await;
+    }
+    let hits = search(&world, &bob(), &workspace, "plan").await;
+    let found: Vec<_> = hits.iter().map(|hit| hit.document.title.as_str()).collect();
+    assert_eq!(found, ["Plan B1", "Plan B2"]);
+}

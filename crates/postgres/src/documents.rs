@@ -1,5 +1,5 @@
 use crate::PostgresDocuments;
-use crate::database::{Columns, Record, Statement, commit, execute_in, limit};
+use crate::database::{Columns, Record, Statement, commit, execute_in, limit, texts};
 use async_trait::async_trait;
 use cyberarche_application::AppResult;
 use cyberarche_application::ports::repositories::DocumentRepository;
@@ -105,14 +105,22 @@ impl DocumentRepository for PostgresDocuments {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let ids: Vec<&str> = ids.iter().map(DocumentId::as_str).collect();
         let select = query("SELECT * FROM documents WHERE id = ANY($1) AND tenant_id = $2");
-        self.0.all(select.bind(ids).bind(tenant.as_str())).await
+        let select = select.bind(texts(ids)).bind(tenant.as_str());
+        self.0.all(select).await
     }
 
     async fn get_any_tenant(&self, id: &DocumentId) -> AppResult<Option<Document>> {
         let select = query("SELECT * FROM documents WHERE id = $1");
         self.0.first(select.bind(id.as_str())).await
+    }
+
+    async fn get_many_any_tenant(&self, ids: &[DocumentId]) -> AppResult<Vec<Document>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let select = query("SELECT * FROM documents WHERE id = ANY($1)");
+        self.0.all(select.bind(texts(ids))).await
     }
 
     async fn children(
@@ -221,16 +229,20 @@ impl DocumentRepository for PostgresDocuments {
         &self,
         tenant: &TenantId,
         text: &str,
+        offset: usize,
         count: usize,
     ) -> AppResult<Vec<Document>> {
         let select = query(
             "SELECT * FROM documents
              WHERE tenant_id = $1 AND trashed = FALSE
                AND title ILIKE '%' || $2::text || '%'
-             ORDER BY title
-             LIMIT $3",
-        );
-        let select = select.bind(tenant.as_str()).bind(text).bind(limit(count));
+             ORDER BY title, id
+             LIMIT $3 OFFSET $4",
+        )
+        .bind(tenant.as_str())
+        .bind(text)
+        .bind(limit(count))
+        .bind(limit(offset));
         self.0.all(select).await
     }
 

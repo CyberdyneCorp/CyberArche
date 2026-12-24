@@ -1,4 +1,4 @@
-use crate::database::{Columns, Record};
+use crate::database::{Columns, Record, texts};
 use crate::{PostgresComments, PostgresShareLinks};
 use anyhow::Context;
 use async_trait::async_trait;
@@ -103,15 +103,18 @@ impl ShareLinkRepository for PostgresShareLinks {
 
     async fn opened_links(
         &self,
-        document: &DocumentId,
+        documents: &[DocumentId],
         user: &UserId,
     ) -> AppResult<Vec<ShareLink>> {
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
         let select = query(
             "SELECT link.* FROM share_link_openings opening
              JOIN share_links link ON link.id = opening.share_link_id
-             WHERE opening.document_id = $1 AND opening.user_id = $2",
+             WHERE opening.document_id = ANY($1) AND opening.user_id = $2",
         );
-        let select = select.bind(document.as_str()).bind(user.as_str());
+        let select = select.bind(texts(documents)).bind(user.as_str());
         self.0.all(select).await
     }
 

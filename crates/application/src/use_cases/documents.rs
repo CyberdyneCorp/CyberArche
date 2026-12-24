@@ -11,11 +11,16 @@ use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Longest folder or parent chain followed for a breadcrumb.
 const MAX_CHAIN: usize = 50;
+
+/// Fewest matches that a title search asks for at once.
+const SEARCH_BATCH: usize = 200;
+/// Matches after which a title search gives up on filling its page.
+const SEARCH_CANDIDATES: usize = 1_000;
 
 /// One step of a breadcrumb: a "workspace", "teamspace", "folder" or "document".
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,27 +52,66 @@ pub struct CreateDocument {
     pub teamspace_id: Option<TeamspaceId>,
 }
 
-/// Ancestors, topmost first. Stops at a repeated id, so a corrupt parent cycle
-/// cannot hang the request.
-pub(crate) async fn ancestors(
-    documents: &dyn DocumentRepository,
-    document: &Document,
-) -> AppResult<Vec<Document>> {
-    let mut ancestors = Vec::new();
-    let mut visited = HashSet::from([document.id.clone()]);
-    let mut next = document.parent_id.clone();
-    while let Some(id) = next.take().filter(|_| ancestors.len() < MAX_CHAIN) {
-        if !visited.insert(id.clone()) {
-            break;
+/// The documents above some documents.
+pub(crate) struct Ancestry(HashMap<DocumentId, Document>);
+
+impl Ancestry {
+    /// Asks once per level, however many documents there are.
+    pub(crate) async fn load(
+        repository: &dyn DocumentRepository,
+        documents: &[&Document],
+    ) -> AppResult<Self> {
+        let mut known = HashMap::new();
+        let mut parents: HashSet<DocumentId> = documents
+            .iter()
+            .filter_map(|document| document.parent_id.clone())
+            .collect();
+        for _ in 0..MAX_CHAIN {
+            parents.retain(|id| !known.contains_key(id));
+            if parents.is_empty() {
+                break;
+            }
+            let level: Vec<_> = parents.drain().collect();
+            for document in repository.get_many_any_tenant(&level).await? {
+                parents.extend(document.parent_id.clone());
+                known.insert(document.id.clone(), document);
+            }
         }
-        let Some(parent) = documents.get(&document.tenant_id, &id).await? else {
-            break;
-        };
-        next.clone_from(&parent.parent_id);
-        ancestors.push(parent);
+        Ok(Self(known))
     }
-    ancestors.reverse();
-    Ok(ancestors)
+
+    /// Topmost first. Stops at a repeated id, so a corrupt parent cycle cannot hang
+    /// the request.
+    pub(crate) fn of(&self, document: &Document) -> Vec<&Document> {
+        let mut ancestors = Vec::new();
+        let mut visited = HashSet::from([&document.id]);
+        let mut next = document.parent_id.as_ref();
+        while let Some(id) = next.filter(|_| ancestors.len() < MAX_CHAIN) {
+            let parent = self.0.get(id);
+            let parent = parent.filter(|parent| parent.tenant_id == document.tenant_id);
+            let Some(parent) = parent.filter(|parent| visited.insert(&parent.id)) else {
+                break;
+            };
+            next = parent.parent_id.as_ref();
+            ancestors.push(parent);
+        }
+        ancestors.reverse();
+        ancestors
+    }
+
+    /// All of them, in any order.
+    pub(crate) fn documents(&self) -> Vec<Document> {
+        self.0.values().cloned().collect()
+    }
+}
+
+/// The documents found for `ids`, in the order of `ids`.
+pub(crate) fn in_order(ids: &[DocumentId], found: Vec<Document>) -> Vec<Document> {
+    let mut found: HashMap<_, _> = found
+        .into_iter()
+        .map(|document| (document.id.clone(), document))
+        .collect();
+    ids.iter().filter_map(|id| found.remove(id)).collect()
 }
 
 pub struct DocumentUseCases {
@@ -182,8 +226,9 @@ impl DocumentUseCases {
                 crumbs.push(PathCrumb::new("folder", folder.id.as_str(), &folder.name));
             }
         }
-        let ancestors = ancestors(&*self.documents, &document).await?;
-        let ancestors = self.access.visible(caller, ancestors, usize::MAX).await?;
+        let ancestry = Ancestry::load(&*self.documents, &[&document]).await?;
+        let ancestors = ancestry.of(&document).into_iter().cloned().collect();
+        let ancestors = self.access.visible(caller, ancestors).await?;
         crumbs.extend(ancestors.iter().map(PathCrumb::document));
         crumbs.push(PathCrumb::document(&document));
         Ok(crumbs)
@@ -220,7 +265,7 @@ impl DocumentUseCases {
             .documents
             .children(&caller.tenant_id, workspace, parent)
             .await?;
-        self.access.visible(caller, children, usize::MAX).await
+        self.access.visible(caller, children).await
     }
 
     pub async fn retitle(
@@ -386,7 +431,7 @@ impl DocumentUseCases {
             .documents
             .list_for_folder(&caller.tenant_id, folder)
             .await?;
-        self.access.visible(caller, documents, usize::MAX).await
+        self.access.visible(caller, documents).await
     }
 
     /// The trashed documents that the caller may view.
@@ -402,7 +447,7 @@ impl DocumentUseCases {
             .documents
             .list_trashed(&caller.tenant_id, workspace)
             .await?;
-        self.access.visible(caller, trashed, usize::MAX).await
+        self.access.visible(caller, trashed).await
     }
 
     /// Title search across the tenant, limited to documents the caller may view.
@@ -413,11 +458,23 @@ impl DocumentUseCases {
         limit: usize,
     ) -> AppResult<Vec<Document>> {
         // Twice the limit leaves room for candidates the caller may not see.
-        let candidates = self
-            .documents
-            .search_by_title(&caller.tenant_id, query, limit.saturating_mul(2))
-            .await?;
-        self.access.visible(caller, candidates, limit).await
+        let batch = limit.saturating_mul(2).max(SEARCH_BATCH);
+        let mut found = Vec::new();
+        let mut seen = 0;
+        while found.len() < limit && seen < SEARCH_CANDIDATES {
+            let candidates = self
+                .documents
+                .search_by_title(&caller.tenant_id, query, seen, batch)
+                .await?;
+            let is_last = candidates.len() < batch;
+            seen += candidates.len();
+            found.extend(self.access.visible(caller, candidates).await?);
+            if is_last {
+                break;
+            }
+        }
+        found.truncate(limit);
+        Ok(found)
     }
 
     /// Title search in one workspace; an empty query matches every document.
@@ -437,7 +494,9 @@ impl DocumentUseCases {
             .list_in_workspace(&caller.tenant_id, workspace)
             .await?;
         documents.retain(|document| document.title.to_lowercase().contains(&needle));
-        self.access.visible(caller, documents, limit).await
+        let mut visible = self.access.visible(caller, documents).await?;
+        visible.truncate(limit);
+        Ok(visible)
     }
 
     async fn save(&self, document: Document) -> AppResult<Document> {

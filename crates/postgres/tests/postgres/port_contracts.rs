@@ -150,7 +150,7 @@ async fn document_repository_contract() {
         let ordered = repository.children(&acme(), &ws_1(), None).await.unwrap();
         assert_eq!(ids(&ordered), ["d-2", "d-1"]);
         let found = repository
-            .search_by_title(&acme(), "PLAN", 20)
+            .search_by_title(&acme(), "PLAN", 0, 20)
             .await
             .unwrap();
         assert_eq!(found.len(), 2);
@@ -162,10 +162,49 @@ async fn document_repository_contract() {
         let left = repository.children(&acme(), &ws_1(), None).await.unwrap();
         assert_eq!(ids(&left), ["d-2"]);
         let found = repository
-            .search_by_title(&acme(), "alpha", 20)
+            .search_by_title(&acme(), "alpha", 0, 20)
             .await
             .unwrap();
         assert!(found.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn title_search_pages_contract() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        // Equal titles, so only the id orders them.
+        for id in ["d-3", "d-1", "d-2"] {
+            repository.add(&document(id)).await.unwrap();
+        }
+        let page = async |offset, limit| {
+            let tenant = acme();
+            let found = repository.search_by_title(&tenant, "doc", offset, limit);
+            found.await.unwrap()
+        };
+        assert_eq!(ids(&page(0, 2).await), ["d-1", "d-2"]);
+        assert_eq!(ids(&page(2, 2).await), ["d-3"]);
+        assert!(page(3, 2).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn documents_of_any_tenant_contract() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        let foreign = Document {
+            tenant_id: globex(),
+            ..document("d-2")
+        };
+        for document in [&document("d-1"), &foreign, &document("d-3")] {
+            repository.add(document).await.unwrap();
+        }
+        let wanted = ["d-1", "d-2", "missing"].map(Into::into);
+        let mut found = repository.get_many_any_tenant(&wanted).await.unwrap();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(found, [document("d-1"), foreign]);
+        let nothing = repository.get_many_any_tenant(&[]).await.unwrap();
+        assert!(nothing.is_empty());
     }
 }
 
@@ -447,6 +486,72 @@ async fn membership_repository_contract() {
     }
 }
 
+/// The roles of one user on several places at once, for each table with roles.
+#[tokio::test]
+async fn roles_by_ids_contract() {
+    for adapters in Adapters::all().await {
+        adapters.workspaces.add(&workspace("ws-2")).await.unwrap();
+        for id in ["1", "2"] {
+            let documents = &adapters.documents;
+            documents.add(&document(&format!("d-{id}"))).await.unwrap();
+            let teamspace = teamspace(&format!("ts-{id}"));
+            adapters.teamspaces.add(&teamspace).await.unwrap();
+        }
+        let held = [
+            ("1", bob(), Role::Annotator),
+            ("1", carol(), Role::Viewer),
+            ("2", bob(), Role::Owner),
+        ];
+        for (id, user_id, role) in held {
+            let member = WorkspaceMembership {
+                workspace_id: format!("ws-{id}").into(),
+                user_id: user_id.clone(),
+                role,
+                granted_at: now(),
+            };
+            let teammate = TeamspaceMembership {
+                teamspace_id: format!("ts-{id}").into(),
+                user_id: user_id.clone(),
+                role,
+                granted_at: now(),
+            };
+            let grant = DocumentGrant {
+                document_id: format!("d-{id}").into(),
+                user_id,
+                role,
+                granted_at: now(),
+            };
+            let memberships = &adapters.memberships;
+            memberships.add_workspace_member(&member).await.unwrap();
+            adapters.teamspaces.add_member(&teammate).await.unwrap();
+            memberships.add_document_grant(&grant).await.unwrap();
+        }
+        let roles = async |ids: &[&str]| {
+            let id = |kind: &str, id: &&str| format!("{kind}-{id}");
+            let workspaces: Vec<_> = ids.iter().map(|i| id("ws", i).into()).collect();
+            let teamspaces: Vec<_> = ids.iter().map(|i| id("ts", i).into()).collect();
+            let documents: Vec<_> = ids.iter().map(|i| id("d", i).into()).collect();
+            let (memberships, bob) = (&adapters.memberships, bob());
+            let members = memberships.workspace_roles(&workspaces, &bob).await;
+            let teammates = adapters.teamspaces.member_roles(&teamspaces, &bob).await;
+            let grants = memberships.document_grants(&documents, &bob).await;
+            let mut roles = [
+                members.unwrap().iter().map(|m| m.role).collect::<Vec<_>>(),
+                teammates.unwrap().iter().map(|m| m.role).collect(),
+                grants.unwrap().iter().map(|grant| grant.role).collect(),
+            ];
+            roles.iter_mut().for_each(|roles| roles.sort());
+            roles
+        };
+        let both = vec![Role::Annotator, Role::Owner];
+        let expected = [both.clone(), both.clone(), both];
+        assert_eq!(roles(&["1", "2", "missing"]).await, expected);
+        let first = vec![Role::Annotator];
+        assert_eq!(roles(&["1"]).await, [first.clone(), first.clone(), first]);
+        assert_eq!(roles(&[]).await, [vec![], vec![], vec![]]);
+    }
+}
+
 #[tokio::test]
 async fn document_grant_listing_and_removal_contract() {
     for adapters in Adapters::all().await {
@@ -517,11 +622,22 @@ async fn share_link_opening_contract() {
             repository.add_opening(opening).await.unwrap();
         }
         let opened = async |document: &str, user: UserId| {
-            let opened = repository.opened_links(&document.into(), &user).await;
+            let opened = repository.opened_links(&[document.into()], &user).await;
             opened.unwrap()
         };
         assert_eq!(opened("d-1", bob()).await, std::slice::from_ref(&one));
         assert!(opened("d-1", carol()).await.is_empty());
+        let both = ["d-1", "d-2"].map(Into::into);
+        let mut links = repository.opened_links(&both, &bob()).await.unwrap();
+        links.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(links, [one.clone(), two.clone()]);
+        assert!(
+            repository
+                .opened_links(&[], &bob())
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let openings = repository.openings_for_user(&bob()).await.unwrap();
         assert_eq!(openings, [second.clone(), first.clone()]);
         let nobody = repository.openings_for_user(&carol()).await.unwrap();

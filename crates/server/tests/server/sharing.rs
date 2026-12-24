@@ -180,6 +180,20 @@ async fn grants_are_listed_and_removed_over_http() {
 }
 
 #[tokio::test]
+async fn the_annotator_role_is_accepted_over_http() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (_, path) = document(&alice).await;
+    let grants = format!("{path}/grants");
+    let bob = json!({"user_id": "bob", "role": "annotator"});
+    alice.create(&grants, bob).await;
+    assert_eq!(pluck(&alice.read(&grants).await, "role"), ["annotator"]);
+    let comment = json!({"block_id": "b1", "body": "hi"});
+    let comments = format!("{path}/comments");
+    service.user("bob").create(&comments, comment).await;
+}
+
+#[tokio::test]
 async fn only_owners_see_and_remove_grants_over_http() {
     let service = Service::start().await;
     let alice = service.alice();

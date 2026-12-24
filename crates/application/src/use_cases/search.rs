@@ -65,22 +65,15 @@ impl SearchUseCases {
         if needle.is_empty() {
             return Ok(hits);
         }
-        for document in self
+        let documents = self
             .documents
             .list_in_workspace(&caller.tenant_id, workspace)
-            .await?
-        {
+            .await?;
+        for document in self.access.visible(caller, documents).await? {
             if hits.len() >= limit {
                 break;
             }
-            if self
-                .access
-                .document_role(caller, &document)
-                .await?
-                .is_some()
-            {
-                hits.extend(self.hit(document, &needle).await?);
-            }
+            hits.extend(self.hit(document, &needle).await?);
         }
         Ok(hits)
     }

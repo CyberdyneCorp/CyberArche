@@ -5,15 +5,15 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 
 ## 1. Pull request: one bulk evaluation and the annotator role (no visible change)
 
-- [ ] 1.1 Archive `org-user-directory`, so that its requirements exist in the main specs
-- [ ] 1.2 Migration 0023: allow `annotator` in the role checks of `workspace_memberships`, `teamspace_memberships` and `document_grants`
-- [ ] 1.3 Add `Role::Annotator` to the domain, DTOs and `openapi.json`; the web types know it, but no selector offers it
-- [ ] 1.4 Add the pure combination function to the domain with a table test of every pair of sources
-- [ ] 1.5 Add the bulk repository methods (roles, grants and links by ids) to port, memory and Postgres, with port-contract tests
-- [ ] 1.6 Add `AccessControl::document_roles`; make `document_role` and `visible` use it; replace the loops in search, links, children, trash and shared-with-me
-- [ ] 1.7 Test that the number of queries is the same for 1 and 200 documents
-- [ ] 1.8 Fill title and full-text search pages in batches; regression test with more hidden matches than the page size
-- [ ] 1.9 Document the rollback step for `annotator` in `docs/deployment.md`
+- [x] 1.1 Archive `org-user-directory`, so that its requirements exist in the main specs
+- [x] 1.2 Migration 0023: allow `annotator` in the role checks of `workspace_memberships`, `teamspace_memberships` and `document_grants`
+- [x] 1.3 Add `Role::Annotator` to the domain, DTOs and `openapi.json`; the web types know it, but no selector offers it
+- [x] 1.4 Add the pure combination function to the domain with a table test of every pair of sources
+- [x] 1.5 Add the bulk repository methods (roles, grants and links by ids) to port, memory and Postgres, with port-contract tests
+- [x] 1.6 Add `AccessControl::document_roles`; make `document_role` and `visible` use it; replace the loops in search, links, children, trash and shared-with-me
+- [x] 1.7 Test that the number of queries is the same for 1 and 200 documents
+- [x] 1.8 Fill title search pages in batches and decide access for full-text search at once; regression tests with more hidden matches than the page size
+- [x] 1.9 Document the rollback step for `annotator` in `docs/deployment.md`
 
 ## 2. Pull request: the strongest access wins (needs decision 1)
 
@@ -38,11 +38,19 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 
 ## 4. Pull request: only organization members can be invited (needs decision 3)
 
-- [ ] 4.1 `Directory::find_member` in port, memory and provider, with paging, the 60 s memory of members and the 5,000 limit
-- [ ] 4.2 Use it in document grants, workspace invites and teamspace members when access is added or raised
-- [ ] 4.3 Tests: member, inactive, unknown, personal account, outage, refused token, organization not found, not configured; lowering and removing during an outage
-- [ ] 4.4 Remove typing a user id from the picker; show "The directory cannot be reached. Try again later."
-- [ ] 4.5 State in `docs/deployment.md` that sharing needs the `directory:read` permission
+Done by `fix-sharing-access`:
+
+- [x] 4.1 Verify people who get a first role on a document, workspace or teamspace, by paging through the directory (`OrgDirectoryUseCases::require_colleague`)
+- [x] 4.2 Tests: member, inactive, unknown, more than one page, outage; lowering a role during an outage
+- [x] 4.3 State in `docs/deployment.md` that sharing needs the `directory:read` permission
+
+Left:
+
+- [ ] 4.4 Verify also when a role is raised; today only a first role is checked
+- [ ] 4.5 `Directory::find_member` in port, memory and provider, with the 60 s memory of members and the 5,000 limit; use it in `require_colleague`
+- [ ] 4.6 An organization that the directory answers with 404 counts as unavailable, not as empty
+- [ ] 4.7 Tests: personal account, refused token, organization not found, not configured, raising a role during an outage
+- [ ] 4.8 Remove typing a user id from the picker; show "The directory cannot be reached. Try again later."
 
 ## 5. Pull request: the editor knows its level
 

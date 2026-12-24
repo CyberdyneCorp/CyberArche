@@ -32,6 +32,10 @@ impl DocumentRepository for BrokenDocuments {
         self.stored.get_any_tenant(id).await
     }
 
+    async fn get_many_any_tenant(&self, ids: &[DocumentId]) -> AppResult<Vec<Document>> {
+        self.stored.get_many_any_tenant(ids).await
+    }
+
     async fn children(
         &self,
         tenant: &TenantId,
@@ -96,9 +100,12 @@ impl DocumentRepository for BrokenDocuments {
         &self,
         tenant: &TenantId,
         query: &str,
+        offset: usize,
         limit: usize,
     ) -> AppResult<Vec<Document>> {
-        self.stored.search_by_title(tenant, query, limit).await
+        self.stored
+            .search_by_title(tenant, query, offset, limit)
+            .await
     }
 
     async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>> {
