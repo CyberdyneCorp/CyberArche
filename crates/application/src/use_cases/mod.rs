@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod agent_persona;
+pub mod annotations;
 pub mod api_keys;
 mod block_text;
 pub mod collection_reminders;

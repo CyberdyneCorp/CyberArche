@@ -377,10 +377,15 @@ impl Socket {
         timeout(PATIENCE, next).await.expect("a message in time")
     }
 
-    /// The next document update.
+    /// The next document update. Like a client that does not know them, this skips
+    /// messages about the user's role.
     pub async fn update(&mut self) -> Vec<u8> {
-        let Message::Binary(frame) = self.next().await else {
-            panic!("expected a binary frame");
+        let frame = loop {
+            match self.next().await {
+                Message::Binary(frame) => break frame,
+                Message::Text(text) if text.contains(r#""type":"access""#) => {}
+                other => panic!("expected a binary frame, got {other:?}"),
+            }
         };
         assert_eq!(frame[0], cyberarche_http::FRAME_UPDATE);
         frame[1..].to_vec()

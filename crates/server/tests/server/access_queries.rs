@@ -1,0 +1,167 @@
+//! Lists ask the database the same number of questions however many documents they
+//! filter (permissions-sharing spec). Skipped without `TEST_DATABASE_URL`.
+
+use crate::empty_database::{EmptyDatabase, run_sql};
+use crate::support::{Service, with_tokens};
+use cyberarche_application::kernel::CallerContext;
+use cyberarche_domain::ids::DocumentId;
+use cyberarche_postgres::migrate;
+use std::fmt::{Debug, Write};
+use std::sync::{Arc, Mutex};
+use tracing::field::{Field, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, registry};
+
+/// The statements that sqlx reports.
+#[derive(Clone, Default)]
+struct Statements(Arc<Mutex<Vec<String>>>);
+
+struct Text(String);
+
+impl Visit for Text {
+    fn record_debug(&mut self, _: &Field, value: &dyn Debug) {
+        write!(self.0, "{value:?} ").unwrap();
+    }
+}
+
+impl<S: Subscriber> Layer<S> for Statements {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        if event.metadata().target() == "sqlx::query" {
+            let mut text = Text(String::new());
+            event.record(&mut text);
+            self.0.lock().unwrap().push(text.0);
+        }
+    }
+}
+
+impl Statements {
+    /// How many there were since the last call. Reading the content of documents
+    /// is not about access and is left out.
+    fn take(&self) -> usize {
+        let statements = std::mem::take(&mut *self.0.lock().unwrap());
+        let about_content = |text: &&String| text.contains("crdt_updates");
+        statements.len() - statements.iter().filter(about_content).count()
+    }
+}
+
+fn bob() -> CallerContext {
+    CallerContext::new("bob", "acme")
+}
+
+/// For each number a teamspace with a live and a trashed document, and a private
+/// document that bob has a grant on and a link to, below one hidden from him.
+fn rows(count: usize) -> String {
+    let document = |id: &str, parent: &str, teamspace: &str, trashed: bool| {
+        format!(
+            "INSERT INTO documents (id, workspace_id, tenant_id, title, parent_id, position,
+                 created_by, created_at, updated_at, trashed, teamspace_id)
+             SELECT '{id}-' || n, 'ws', 'acme', 'Plan {id} ' || n, {parent}, n,
+                 'alice', now(), now(), {trashed}, {teamspace}
+             FROM numbers;"
+        )
+    };
+    let teamspace = "'space-' || n";
+    let documents = [
+        document("team", "NULL", teamspace, false),
+        document("trashed", "NULL", teamspace, true),
+        document("hidden", "NULL", "NULL", false),
+        document("shared", "'hidden-' || n", "NULL", false),
+    ];
+    format!(
+        "BEGIN;
+         CREATE TEMP TABLE numbers AS SELECT generate_series(1, {count}) AS n;
+         INSERT INTO workspaces (id, tenant_id, name, created_by, created_at)
+         VALUES ('ws', 'acme', 'WS', 'alice', now());
+         INSERT INTO workspace_memberships (workspace_id, user_id, role, granted_at)
+         VALUES ('ws', 'bob', 'viewer', now());
+         INSERT INTO teamspaces
+             (id, workspace_id, tenant_id, name, icon, created_by, created_at)
+         SELECT 'space-' || n, 'ws', 'acme', 'Team', 'T', 'alice', now() FROM numbers;
+         INSERT INTO teamspace_memberships (teamspace_id, user_id, role, granted_at)
+         SELECT 'space-' || n, 'bob', 'viewer', now() FROM numbers;
+         {}
+         INSERT INTO favorites (user_id, document_id)
+         SELECT 'bob', 'team-' || n FROM numbers;
+         INSERT INTO document_grants (document_id, user_id, role, granted_at)
+         SELECT 'shared-' || n, 'bob', 'viewer', now() FROM numbers;
+         INSERT INTO share_links (id, document_id, permission, created_by, created_at)
+         SELECT 'link-' || n, 'shared-' || n, 'comment', 'alice', now() FROM numbers;
+         INSERT INTO share_link_openings (share_link_id, document_id, user_id, opened_at)
+         SELECT 'link-' || n, 'shared-' || n, 'bob', now() FROM numbers;
+         COMMIT;",
+        documents.concat()
+    )
+}
+
+/// A service with `rows(count)`.
+async fn start(count: usize) -> Option<(Service, EmptyDatabase)> {
+    let database = EmptyDatabase::create().await?;
+    migrate(&database.url).await.unwrap();
+    run_sql(&database.url, rows(count)).await;
+    let changes = [
+        ("backend", "postgres"),
+        ("database_url", database.url.as_str()),
+        (
+            "connector_secret_key",
+            "a-test-key-of-at-least-32-characters",
+        ),
+    ];
+    let service = Service::with(&changes, with_tokens()).await;
+    Some((service, database))
+}
+
+/// Each list with its length and the number of queries it took.
+async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
+    let cases = &service.container.cases;
+    let (bob, workspace, limit) = (bob(), "ws".into(), 1_000);
+    let everything = service
+        .container
+        .repositories
+        .documents
+        .list_in_workspace(&bob.tenant_id, &workspace);
+    let everything = everything.await.unwrap();
+    let statements = Statements::default();
+    let _guard = tracing::subscriber::set_default(registry().with(statements.clone()));
+    let mut measured = Vec::new();
+    let mut note = |list, length| measured.push((list, length, statements.take()));
+
+    let access = &cases.sharing.access;
+    let roles = access.document_roles(&bob, &everything).await.unwrap();
+    note("roles", roles.into_iter().flatten().count());
+    let documents = &cases.documents;
+    let found = documents.children(&bob, &workspace, None).await;
+    note("children", found.unwrap().len());
+    let found = documents.list_trashed(&bob, &workspace).await;
+    note("trash", found.unwrap().len());
+    let found = documents.search(&bob, "plan", limit).await;
+    note("title search", found.unwrap().len());
+    let found = documents.search_in_workspace(&bob, &workspace, "", limit);
+    note("title search in workspace", found.await.unwrap().len());
+    let found = cases.search.search(&bob, &workspace, "plan", limit).await;
+    note("full-text search", found.unwrap().len());
+    let found = cases.favorites.list(&bob).await;
+    note("favorites", found.unwrap().len());
+    let found = cases.sharing.list_shared_with_me(&bob).await;
+    note("shared with me", found.unwrap().len());
+    let target = DocumentId::from("team-1");
+    let found = cases.links.backlinks(&bob, &target).await;
+    note("backlinks", found.unwrap().len());
+    measured
+}
+
+#[tokio::test]
+async fn the_number_of_queries_does_not_depend_on_the_number_of_documents() {
+    let Some((service, _database)) = start(1).await else {
+        return;
+    };
+    let one = measure(&service).await;
+    let (service, _database) = start(200).await.unwrap();
+    let many = measure(&service).await;
+    for ((list, few, queries), (_, more, queries_for_more)) in one.iter().zip(&many) {
+        assert_eq!(queries, queries_for_more, "{list}");
+        assert_eq!(few * 200, *more, "{list}");
+    }
+    // Grants, workspaces, teamspaces and links.
+    assert_eq!(one[0], ("roles", 2, 4));
+}

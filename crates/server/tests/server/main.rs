@@ -9,9 +9,11 @@ mod support;
 #[path = "../../../providers/tests/providers/support.rs"]
 mod upstream;
 
+mod access_queries;
 mod agent;
 mod agent_persona;
 mod agent_skills;
+mod annotations;
 mod api_keys;
 mod auth_gateway;
 mod bootstrap;

@@ -34,8 +34,11 @@ async fn update_is_broadcast_to_other_peer() {
     first.update().await;
     second.update().await;
 
-    first.send_update(&edit("b1", "hello from first")).await;
+    let sent = edit("b1", "hello from first");
+    first.send_update(&sent).await;
     let update = second.update().await;
+    // The sender takes its own bytes coming back as the sign that they were stored.
+    assert_eq!(first.update().await, sent);
     let expected = [("b1".to_owned(), "hello from first".to_owned())];
     assert_eq!(blocks_after(&[&update]), expected);
 }
@@ -213,6 +216,71 @@ async fn losing_access_ends_a_live_connection() {
     let path = format!("/workspaces/{}/members/carol", id(&workspace));
     assert_eq!(alice.delete(&path).await.status, 204);
     assert_eq!(member.close_code().await, 4403);
+}
+
+#[tokio::test]
+async fn clients_learn_their_role_before_the_content() {
+    let service = Service::start().await;
+    let (workspace, document) = live_document(&service.alice()).await;
+    service.grant(&workspace, "bob", Role::Editor).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    for (user, role) in [("alice", "owner"), ("bob", "editor"), ("carol", "viewer")] {
+        let mut socket = service.sync(&document, user).await;
+        let expected = json!({"type": "access", "role": role});
+        assert_eq!(socket.notice().await, expected, "{user}");
+        socket.update().await;
+    }
+}
+
+#[tokio::test]
+async fn a_changed_role_is_told_once_on_the_open_connection() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, document) = live_document(&alice).await;
+    let url = attentive(&service, service.container.cases.clone()).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    let mut carol = connect(&url, &document, "carol").await;
+    let grants = format!("/documents/{}/grants", id(&document));
+    let access = |role: &str| json!({"type": "access", "role": role});
+
+    let editor = json!({"user_id": "carol", "role": "editor"});
+    alice.create(&grants, editor).await;
+    assert_eq!(carol.notice().await, access("editor"));
+    // After several more checks, the next message is the answer to this.
+    tokio::time::sleep(SOON * 3).await;
+    carol.send_update(b"\xff\xff\xffnot an update").await;
+    assert_eq!(carol.notice().await["error"], "ValidationFailed");
+    carol.send_update(&edit("b1", "now allowed")).await;
+    assert_eq!(blocks_after(&[&carol.update().await])[0].1, "now allowed");
+
+    alice.delete(&format!("{grants}/carol")).await;
+    assert_eq!(carol.notice().await, access("viewer"));
+    carol.send_update(&edit("b2", "too late")).await;
+    assert_eq!(carol.notice().await["error"], "NotAuthorized");
+}
+
+/// Regression: when Write was given back before the next check, the role looked
+/// unchanged and the client was never told that it may edit again.
+#[tokio::test]
+async fn the_role_is_told_again_after_a_refused_edit() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, document) = live_document(&alice).await;
+    let url = attentive(&service, service.container.cases.clone()).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    let mut carol = connect(&url, &document, "carol").await;
+
+    // The role stays the same, as it does for a check that missed both changes.
+    for _ in 0..2 {
+        carol.send_update(&edit("b1", "refused")).await;
+        assert_eq!(carol.notice().await["error"], "NotAuthorized");
+        let viewer = json!({"type": "access", "role": "viewer"});
+        assert_eq!(carol.notice().await, viewer);
+    }
+    // Once is enough: after more checks, the next message is the answer to this.
+    tokio::time::sleep(SOON * 3).await;
+    carol.send_update(&edit("b1", "refused")).await;
+    assert_eq!(carol.notice().await["error"], "NotAuthorized");
 }
 
 #[tokio::test]

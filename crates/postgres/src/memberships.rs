@@ -1,5 +1,5 @@
 use crate::PostgresMemberships;
-use crate::database::{Columns, Record};
+use crate::database::{Columns, Record, texts};
 use async_trait::async_trait;
 use cyberarche_application::AppResult;
 use cyberarche_application::ports::repositories::MembershipRepository;
@@ -57,6 +57,21 @@ impl MembershipRepository for PostgresMemberships {
         self.0.first(select).await
     }
 
+    async fn workspace_roles(
+        &self,
+        workspaces: &[WorkspaceId],
+        user: &UserId,
+    ) -> AppResult<Vec<WorkspaceMembership>> {
+        if workspaces.is_empty() {
+            return Ok(Vec::new());
+        }
+        let select = query(
+            "SELECT * FROM workspace_memberships WHERE workspace_id = ANY($1) AND user_id = $2",
+        );
+        let select = select.bind(texts(workspaces)).bind(user.as_str());
+        self.0.all(select).await
+    }
+
     async fn list_workspace_members(
         &self,
         workspace: &WorkspaceId,
@@ -103,6 +118,20 @@ impl MembershipRepository for PostgresMemberships {
         let select = query("SELECT * FROM document_grants WHERE document_id = $1 AND user_id = $2");
         let select = select.bind(document.as_str()).bind(user.as_str());
         self.0.first(select).await
+    }
+
+    async fn document_grants(
+        &self,
+        documents: &[DocumentId],
+        user: &UserId,
+    ) -> AppResult<Vec<DocumentGrant>> {
+        if documents.is_empty() {
+            return Ok(Vec::new());
+        }
+        let select =
+            query("SELECT * FROM document_grants WHERE document_id = ANY($1) AND user_id = $2");
+        let select = select.bind(texts(documents)).bind(user.as_str());
+        self.0.all(select).await
     }
 
     async fn list_document_grants(&self, document: &DocumentId) -> AppResult<Vec<DocumentGrant>> {

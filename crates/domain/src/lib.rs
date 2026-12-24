@@ -1,6 +1,7 @@
 //! Pure domain layer: entities, value objects and policies. No I/O.
 
 pub mod agent_persona;
+pub mod annotations;
 pub mod api_keys;
 pub mod blocks;
 pub mod collections;

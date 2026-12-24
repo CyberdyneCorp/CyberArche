@@ -461,3 +461,41 @@ async fn path_leaves_out_what_the_caller_may_not_view() {
     let all = documents.path(&alice(), &child.id).await.unwrap();
     assert_eq!(all.len(), 5);
 }
+
+/// Regression: a page of twice its size was asked for, so more hidden matches than
+/// that left it short or empty.
+#[tokio::test]
+async fn title_search_fills_its_page_past_hidden_matches() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let teamspace = world.teamspace(&workspace, "Team").await;
+    world.invite(&workspace, &bob(), Role::Viewer).await;
+    // Private to alice, and before the others in the order of titles.
+    for n in 0..450 {
+        world.document(&workspace, &format!("Plan A{n}")).await;
+    }
+    for title in ["Plan B1", "Plan B2", "Plan B3"] {
+        world.team_document(&teamspace, title).await;
+    }
+    let search = async |limit| {
+        let found = world.documents.search(&bob(), "plan", limit).await;
+        found.unwrap()
+    };
+    assert_eq!(titles(&search(2).await), ["Plan B1", "Plan B2"]);
+    assert_eq!(search(20).await.len(), 3);
+    assert!(search(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn title_search_gives_up_after_a_thousand_candidates() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let teamspace = world.teamspace(&workspace, "Team").await;
+    world.invite(&workspace, &bob(), Role::Viewer).await;
+    for n in 0..1_000 {
+        world.document(&workspace, &format!("Plan A{n}")).await;
+    }
+    world.team_document(&teamspace, "Plan B").await;
+    let found = world.documents.search(&bob(), "plan", 5).await.unwrap();
+    assert!(found.is_empty());
+}

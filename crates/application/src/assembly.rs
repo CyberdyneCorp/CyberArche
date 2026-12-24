@@ -5,6 +5,7 @@ use crate::authz::AccessControl;
 use crate::memory;
 use crate::ports::agent::AgentRunRepository;
 use crate::ports::agent_memory::{AgentMemoryRepository, CustomInstructionsRepository};
+use crate::ports::annotations::AnnotationRepository;
 use crate::ports::api_keys::ApiKeyRepository;
 use crate::ports::bus::PeerBus;
 use crate::ports::code_exec::CodeExecution;
@@ -38,6 +39,7 @@ use crate::ports::templates::TemplateRepository;
 use crate::ports::web_media::WebMedia;
 use crate::use_cases::agent::AgentUseCases;
 use crate::use_cases::agent_persona::AgentPersonaUseCases;
+use crate::use_cases::annotations::AnnotationUseCases;
 use crate::use_cases::api_keys::ApiKeyUseCases;
 use crate::use_cases::collection_reminders::CollectionReminderUseCases;
 use crate::use_cases::collections::CollectionUseCases;
@@ -81,6 +83,7 @@ pub struct Repositories {
     pub connectors: Arc<dyn ConnectorRepository>,
     pub share_links: Arc<dyn ShareLinkRepository>,
     pub comments: Arc<dyn CommentRepository>,
+    pub annotations: Arc<dyn AnnotationRepository>,
     pub api_keys: Arc<dyn ApiKeyRepository>,
     pub teamspaces: Arc<dyn TeamspaceRepository>,
     pub favorites: Arc<dyn FavoriteRepository>,
@@ -113,6 +116,7 @@ impl Repositories {
             connectors: Arc::new(memory::MemoryConnectors::default()),
             share_links: Arc::new(memory::MemoryShareLinks::default()),
             comments: Arc::new(memory::MemoryComments::default()),
+            annotations: Arc::new(memory::MemoryAnnotations::default()),
             api_keys: Arc::new(memory::MemoryApiKeys::default()),
             teamspaces: Arc::new(memory::MemoryTeamspaces::default()),
             favorites: Arc::new(memory::MemoryFavorites::default()),
@@ -178,6 +182,7 @@ pub struct UseCases {
     pub persona: Arc<AgentPersonaUseCases>,
     pub skills: AgentSkillUseCases,
     pub sharing: SharingUseCases,
+    pub annotations: AnnotationUseCases,
     pub api_keys: ApiKeyUseCases,
     pub teamspaces: TeamspaceUseCases,
     pub favorites: FavoriteUseCases,
@@ -398,6 +403,14 @@ impl UseCases {
                 ids: ids.clone(),
                 notifications: dispatcher.clone(),
                 org_directory: org_directory.clone(),
+            },
+            annotations: AnnotationUseCases {
+                documents: rows.documents.clone(),
+                annotations: rows.annotations.clone(),
+                realtime: realtime.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+                ids: ids.clone(),
             },
             api_keys: ApiKeyUseCases {
                 keys: rows.api_keys.clone(),

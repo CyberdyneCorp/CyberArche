@@ -1,7 +1,7 @@
 //! Documents and their place in the workspace (documents and folders specs).
 
 use crate::ApiState;
-use crate::dto::{DocumentResponse, response};
+use crate::dto::{DocumentResponse, DocumentWithRoleResponse, response};
 use crate::extract::{
     Body, Created, Params, Reply, Session, Upload, created, list, optional_id, reply,
 };
@@ -57,8 +57,9 @@ async fn create(session: Session, Body(body): Body<CreateRequest>) -> Created<Do
     created(session.cases.documents.create(&session.caller, new).await?)
 }
 
-async fn read(session: Session, Path(id): Path<DocumentId>) -> Reply<DocumentResponse> {
-    reply(session.cases.documents.get(&session.caller, &id).await?)
+async fn read(session: Session, Path(id): Path<DocumentId>) -> Reply<DocumentWithRoleResponse> {
+    let documents = &session.cases.documents;
+    reply(documents.get_with_role(&session.caller, &id).await?)
 }
 
 response!(CrumbResponse from PathCrumb {

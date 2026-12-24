@@ -5,6 +5,7 @@
 
 mod agent_memory;
 mod agent_runs;
+mod annotations;
 mod api_keys;
 mod collection_reminders;
 mod collections;
@@ -43,6 +44,7 @@ repositories!(
     PostgresAgentMemories,
     PostgresAgentRuns,
     PostgresAgentSkills,
+    PostgresAnnotations,
     PostgresApiKeys,
     PostgresCollections,
     PostgresComments,

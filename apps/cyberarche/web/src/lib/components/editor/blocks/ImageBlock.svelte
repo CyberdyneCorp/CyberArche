@@ -48,14 +48,20 @@
 		{:else}
 			<img src={url} {alt} data-testid="image-external" />
 		{/if}
-		<input
-			class="caption"
-			placeholder="Add a caption…"
-			value={alt}
-			oninput={(e) => vm.updateData(block.id, { alt: (e.target as HTMLInputElement).value })}
-			data-testid="image-caption"
-		/>
-		<button class="change" onclick={() => vm.updateData(block.id, { url: '' })}>Replace</button>
+		{#if vm.readOnly}
+			{#if alt}<p class="caption" data-testid="image-caption">{alt}</p>{/if}
+		{:else}
+			<input
+				class="caption"
+				placeholder="Add a caption…"
+				value={alt}
+				oninput={(e) => vm.updateData(block.id, { alt: (e.target as HTMLInputElement).value })}
+				data-testid="image-caption"
+			/>
+			<button class="change" onclick={() => vm.updateData(block.id, { url: '' })}>Replace</button>
+		{/if}
+	{:else if vm.readOnly}
+		<p class="empty" data-testid="image-empty">No image</p>
 	{:else}
 		<div class="picker">
 			<div class="row">
@@ -107,6 +113,10 @@
 	.caption:focus {
 		outline: none;
 		color: var(--tx2);
+	}
+	.empty {
+		color: var(--tx3);
+		font-size: 13px;
 	}
 	.change {
 		margin-top: 4px;

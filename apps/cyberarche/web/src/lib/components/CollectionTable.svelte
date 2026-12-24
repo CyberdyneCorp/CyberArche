@@ -228,8 +228,9 @@
 	{/if}
 
 	<!-- Filters/sorts apply to every data view (the server returns already
-	     filtered+sorted rows); the calendar placeholder omits the toolbar. -->
-	{#if vm.currentView && vm.currentView.kind !== 'calendar'}
+	     filtered+sorted rows); the calendar placeholder omits the toolbar. A change
+	     is saved in the view, so readers do not get it. -->
+	{#if !readOnly && vm.currentView && vm.currentView.kind !== 'calendar'}
 		<div class="toolbar" data-testid="collection-toolbar">
 			<CollectionFilterMenu {vm} />
 			<CollectionSortMenu {vm} />
@@ -241,7 +242,7 @@
 	{:else if vm.currentView?.kind === 'gallery'}
 		<CollectionGallery {vm} {onOpenRow} />
 	{:else if vm.currentView?.kind === 'calendar'}
-		<CollectionCalendar {vm} {onOpenRow} />
+		<CollectionCalendar {vm} {onOpenRow} {readOnly} />
 	{:else}
 		{#if vm.selectedCount > 0 && !readOnly}
 			<CollectionBulkBar {vm} />

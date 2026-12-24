@@ -27,6 +27,7 @@
 				<select
 					class="control"
 					data-testid="board-groupby-select"
+					disabled={readOnly}
 					onchange={(e) => vm.setBoardGroupBy(e.currentTarget.value || null)}
 				>
 					<option value="">Choose a property…</option>
@@ -47,6 +48,7 @@
 				<select
 					class="control"
 					data-testid="board-groupby-select"
+					disabled={readOnly}
 					value={groupBy.id}
 					onchange={(e) => vm.setBoardGroupBy(e.currentTarget.value || null)}
 				>

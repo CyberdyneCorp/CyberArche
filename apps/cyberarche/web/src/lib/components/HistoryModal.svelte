@@ -8,7 +8,14 @@
 	import { historyModal } from '$lib/viewmodels/historyModal.svelte';
 	import { toasts } from '$lib/viewmodels/toasts.svelte';
 
-	let { documentId }: { documentId: string } = $props();
+	let {
+		documentId,
+		readOnly = false
+	}: {
+		documentId: string;
+		/** Show and compare versions, without renaming or restoring them. */
+		readOnly?: boolean;
+	} = $props();
 
 	const vm: HistoryVM = createHistory(documentId);
 
@@ -83,7 +90,8 @@
 								<button
 									class="label"
 									class:unnamed={!v.label}
-									title="Rename this version"
+									title={readOnly ? undefined : 'Rename this version'}
+									disabled={readOnly}
 									data-testid="history-rename"
 									onclick={() => startRename(v.id, v.label)}
 								>
@@ -102,11 +110,13 @@
 								data-testid="history-diff"
 								onclick={() => vm.diffAgainst(v.id)}>Compare</button
 							>
-							<button
-								class="ghost"
-								data-testid="history-restore"
-								onclick={() => restore(v.id)}>Restore</button
-							>
+							{#if !readOnly}
+								<button
+									class="ghost"
+									data-testid="history-restore"
+									onclick={() => restore(v.id)}>Restore</button
+								>
+							{/if}
 						</div>
 					</div>
 				{/each}

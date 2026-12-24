@@ -86,6 +86,22 @@ async fn late_joiner_receives_current_state() {
 }
 
 #[tokio::test]
+async fn joining_and_checking_access_give_the_current_role() {
+    let world = World::default();
+    let (workspace, document) = world.shared_document("Doc").await;
+    world.join(&workspace, &bob(), Role::Viewer).await;
+    let realtime = &world.realtime;
+    let (joined, _) = realtime.join(&bob(), &document.id).await.unwrap();
+    assert_eq!(joined, Role::Viewer);
+
+    world.grant(&document, &bob(), Role::Annotator).await;
+    let checked = realtime.check_access(&bob(), &document.id).await.unwrap();
+    assert_eq!(checked, Role::Annotator);
+    let refused = realtime.check_access(&carol(), &document.id).await;
+    assert_fails!(refused, NotAuthorized);
+}
+
+#[tokio::test]
 async fn reconstruct_after_restart() {
     let world = World::default();
     let (_, document) = world.shared_document("Doc").await;

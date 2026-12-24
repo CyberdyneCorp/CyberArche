@@ -6,7 +6,7 @@
  * A session is restored on load by a silent refresh against that cookie. */
 
 import { login as apiLogin, logout as apiLogout, refreshSession } from '$lib/api/auth';
-import { configureAuth } from '$lib/api/http';
+import { ApiError, configureAuth } from '$lib/api/http';
 
 export function createSession() {
 	let access = $state<string | null>(null);
@@ -47,6 +47,8 @@ export function createSession() {
 		async init(): Promise<void> {
 			try {
 				await vm.tryRefresh();
+			} catch {
+				// The server cannot be reached: there is no session to show.
 			} finally {
 				restoring = false;
 			}
@@ -67,12 +69,15 @@ export function createSession() {
 			}
 		},
 
+		/** False when the session has ended. Rejects, and keeps the session, when the
+		 * server could not be asked, for example while offline. */
 		async tryRefresh(): Promise<boolean> {
 			try {
 				const tokens = await refreshSession();
 				access = tokens.access_token;
 				return true;
-			} catch {
+			} catch (failure) {
+				if (!(failure instanceof ApiError && failure.status === 401)) throw failure;
 				// No usable cookie/session — clear locally (no network logout: that
 				// would recurse, and there's nothing to revoke).
 				access = null;

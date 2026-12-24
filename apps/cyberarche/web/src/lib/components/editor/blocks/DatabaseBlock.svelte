@@ -127,6 +127,10 @@
 		}
 		return parentTeamspace;
 	}
+	/** The page is created on first open, which is an edit. */
+	function canOpen(row: Row): boolean {
+		return !ro || !!row.pageId;
+	}
 	async function openRowPage(row: Row): Promise<void> {
 		let pid = row.pageId;
 		if (!pid) {
@@ -287,7 +291,7 @@
 					{#each displayRows as row (row.id)}
 						<tr>
 							<td class="gutter">
-								<button class="row-open" title="Open as page" onclick={() => openRowPage(row)}>↗</button>
+								{#if canOpen(row)}<button class="row-open" title="Open as page" onclick={() => openRowPage(row)}>↗</button>{/if}
 								{#if !ro}<button class="row-del" title="Delete row" onclick={() => db.removeRow(row.id)}>×</button>{/if}
 							</td>
 							{#each db.properties as p (p.id)}
@@ -327,7 +331,7 @@
 						<!-- svelte-ignore a11y_no_static_element_interactions -->
 						<div class="card" draggable={!ro} ondragstart={() => (dragRow = row.id)} data-testid="db-card">
 							<span class="card-title">{cardTitle(row)}</span>
-							<button class="open" title="Open as page" onclick={() => openRowPage(row)}>↗</button>
+							{#if canOpen(row)}<button class="open" title="Open as page" onclick={() => openRowPage(row)}>↗</button>{/if}
 						</div>
 					{/each}
 					{#if !ro}
@@ -354,7 +358,7 @@
 								{#if !ro}<button class="cal-add" title="Add on this day" onclick={() => calProp && db.addRow({ [calProp]: cell.iso })}>＋</button>{/if}
 							</div>
 							{#each cell.rows as row (row.id)}
-								<button class="cal-event" title={cardTitle(row)} onclick={() => openRowPage(row)}>{cardTitle(row)}</button>
+								<button class="cal-event" title={cardTitle(row)} disabled={!canOpen(row)} onclick={() => openRowPage(row)}>{cardTitle(row)}</button>
 							{/each}
 						</div>
 					{/each}
@@ -373,7 +377,7 @@
 							{/if}
 						{/each}
 					</dl>
-					<button class="open g-open" title="Open as page" onclick={() => openRowPage(row)}>Open ↗</button>
+					{#if canOpen(row)}<button class="open g-open" title="Open as page" onclick={() => openRowPage(row)}>Open ↗</button>{/if}
 				</div>
 			{/each}
 			{#if !ro}

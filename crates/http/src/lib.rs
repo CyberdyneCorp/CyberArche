@@ -17,10 +17,9 @@ use cyberarche_application::ports::identity::{AuthGateway, TokenVerifier};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use cyberarche_application::use_cases::realtime::FRAME_CONTROL;
 pub use middleware::{InvalidCorsOrigins, validate_origins};
-pub use realtime::{
-    DocumentPeers, FRAME_AWARENESS, FRAME_CONTROL, FRAME_UPDATE, PING_INTERVAL, Peer,
-};
+pub use realtime::{DocumentPeers, FRAME_AWARENESS, FRAME_UPDATE, PING_INTERVAL, Peer};
 
 type Cases = Arc<UseCases>;
 

@@ -5,10 +5,13 @@
 
 	let {
 		vm,
-		onOpenRow
+		onOpenRow,
+		readOnly = false
 	}: {
 		vm: CollectionVM;
 		onOpenRow: (rowId: string) => void;
+		/** Lock the date property, which is saved in the view. */
+		readOnly?: boolean;
 	} = $props();
 
 	const MONTHS = [
@@ -42,6 +45,7 @@
 				<select
 					class="control"
 					data-testid="calendar-dateby-select"
+					disabled={readOnly}
 					onchange={(e) => vm.setDateBy(e.currentTarget.value || null)}
 				>
 					<option value="">Choose a date property…</option>
@@ -80,6 +84,7 @@
 				<select
 					class="control"
 					data-testid="calendar-dateby-select"
+					disabled={readOnly}
 					value={dateBy.id}
 					onchange={(e) => vm.setDateBy(e.currentTarget.value || null)}
 				>

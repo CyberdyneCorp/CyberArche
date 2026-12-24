@@ -76,6 +76,10 @@ impl DocumentRepository for MemoryDocuments {
         Ok(self.0.get(id))
     }
 
+    async fn get_many_any_tenant(&self, ids: &[DocumentId]) -> AppResult<Vec<Document>> {
+        Ok(self.0.select(|document| ids.contains(&document.id)))
+    }
+
     async fn children(
         &self,
         tenant: &TenantId,
@@ -153,15 +157,15 @@ impl DocumentRepository for MemoryDocuments {
         &self,
         tenant: &TenantId,
         query: &str,
+        offset: usize,
         limit: usize,
     ) -> AppResult<Vec<Document>> {
         let needle = query.to_lowercase();
         let mut found = self.live(tenant, |document| {
             document.title.to_lowercase().contains(&needle)
         });
-        found.sort_by(|a, b| a.title.cmp(&b.title));
-        found.truncate(limit);
-        Ok(found)
+        found.sort_by(|a, b| (&a.title, &a.id).cmp(&(&b.title, &b.id)));
+        Ok(found.into_iter().skip(offset).take(limit).collect())
     }
 
     async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>> {
@@ -194,6 +198,16 @@ impl MembershipRepository for MemoryMemberships {
         user: &UserId,
     ) -> AppResult<Option<WorkspaceMembership>> {
         Ok(self.workspaces.get(&(workspace.clone(), user.clone())))
+    }
+
+    async fn workspace_roles(
+        &self,
+        workspaces: &[WorkspaceId],
+        user: &UserId,
+    ) -> AppResult<Vec<WorkspaceMembership>> {
+        Ok(self
+            .workspaces
+            .select(|member| member.user_id == *user && workspaces.contains(&member.workspace_id)))
     }
 
     async fn list_workspace_members(
@@ -230,6 +244,16 @@ impl MembershipRepository for MemoryMemberships {
         user: &UserId,
     ) -> AppResult<Option<DocumentGrant>> {
         Ok(self.documents.get(&(document.clone(), user.clone())))
+    }
+
+    async fn document_grants(
+        &self,
+        documents: &[DocumentId],
+        user: &UserId,
+    ) -> AppResult<Vec<DocumentGrant>> {
+        Ok(self
+            .documents
+            .select(|grant| grant.user_id == *user && documents.contains(&grant.document_id)))
     }
 
     async fn list_document_grants(&self, document: &DocumentId) -> AppResult<Vec<DocumentGrant>> {

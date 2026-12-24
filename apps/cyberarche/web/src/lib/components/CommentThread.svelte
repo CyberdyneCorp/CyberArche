@@ -6,8 +6,15 @@
 	let {
 		sharing,
 		blockId,
+		readOnly = false,
 		onclose
-	}: { sharing: SharingVM; blockId: string; onclose: () => void } = $props();
+	}: {
+		sharing: SharingVM;
+		blockId: string;
+		/** Show the comments without adding or resolving. */
+		readOnly?: boolean;
+		onclose: () => void;
+	} = $props();
 
 	let draft = $state('');
 	let inputEl = $state<HTMLInputElement | null>(null);
@@ -77,11 +84,13 @@
 		<div class="comment" data-testid="comment">
 			<div class="meta">
 				<span class="author">{comment.author_id.slice(0, 8)}</span>
-				<button
-					class="resolve"
-					data-testid="resolve-comment"
-					onclick={() => sharing.resolve(comment.id)}>Resolve</button
-				>
+				{#if !readOnly}
+					<button
+						class="resolve"
+						data-testid="resolve-comment"
+						onclick={() => sharing.resolve(comment.id)}>Resolve</button
+					>
+				{/if}
 			</div>
 			<p class="body">
 				{#each segments(comment.body) as seg}
@@ -92,25 +101,27 @@
 	{:else}
 		<p class="empty">No open comments</p>
 	{/each}
-	<form onsubmit={submit}>
-		<input
-			bind:this={inputEl}
-			class="input"
-			placeholder="Add a comment… (@ to mention)"
-			bind:value={draft}
-			oninput={onInput}
-			data-testid="comment-input"
-		/>
-		{#if suggestions.length}
-			<div class="mentions" data-testid="mention-suggestions">
-				{#each suggestions as m (m.user_id)}
-					<button type="button" class="m-item" onclick={() => pickMention(m.user_id)}>
-						@{m.user_id.slice(0, 12)}<span class="m-role">{m.role}</span>
-					</button>
-				{/each}
-			</div>
-		{/if}
-	</form>
+	{#if !readOnly}
+		<form onsubmit={submit}>
+			<input
+				bind:this={inputEl}
+				class="input"
+				placeholder="Add a comment… (@ to mention)"
+				bind:value={draft}
+				oninput={onInput}
+				data-testid="comment-input"
+			/>
+			{#if suggestions.length}
+				<div class="mentions" data-testid="mention-suggestions">
+					{#each suggestions as m (m.user_id)}
+						<button type="button" class="m-item" onclick={() => pickMention(m.user_id)}>
+							@{m.user_id.slice(0, 12)}<span class="m-role">{m.role}</span>
+						</button>
+					{/each}
+				</div>
+			{/if}
+		</form>
+	{/if}
 </div>
 
 <style>

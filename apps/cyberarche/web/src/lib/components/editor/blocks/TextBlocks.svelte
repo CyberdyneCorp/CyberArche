@@ -42,6 +42,7 @@
 	const shared = $derived({
 		value: text,
 		focused,
+		readonly: vm.readOnly,
 		rich: true, // render inline math ($…$) and emphasis when unfocused
 		syncSignal: vm.historyRevision, // force a re-sync on undo/redo while focused
 		menuOpen: vm.slashFor === block.id || vm.linkFor === block.id,
@@ -75,6 +76,7 @@
 		<input
 			type="checkbox"
 			{checked}
+			disabled={vm.readOnly}
 			onchange={(event) =>
 				vm.updateData(block.id, { checked: (event.target as HTMLInputElement).checked })}
 		/>

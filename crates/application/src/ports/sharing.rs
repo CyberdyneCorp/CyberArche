@@ -11,10 +11,13 @@ pub trait ShareLinkRepository: Send + Sync {
     async fn update(&self, link: &ShareLink) -> AppResult<()>;
     /// Opening a link again changes nothing.
     async fn add_opening(&self, opening: &ShareLinkOpening) -> AppResult<()>;
-    /// The links to a document that the user has opened, whether or not they are
+    /// The links to `documents` that the user has opened, whether or not they are
     /// still usable, in any order.
-    async fn opened_links(&self, document: &DocumentId, user: &UserId)
-    -> AppResult<Vec<ShareLink>>;
+    async fn opened_links(
+        &self,
+        documents: &[DocumentId],
+        user: &UserId,
+    ) -> AppResult<Vec<ShareLink>>;
     /// Newest first, with the present state of each link.
     async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>>;
 }

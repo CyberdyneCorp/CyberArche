@@ -88,6 +88,27 @@ describe('session ViewModel', () => {
 		expect(session.isAuthenticated).toBe(false);
 	});
 
+	it.each([
+		['offline', () => Promise.reject(new TypeError('Failed to fetch'))],
+		['503', mockFetch(503, { detail: 'down' })]
+	])('a refresh that cannot be answered (%s) keeps the session', async (_, answer) => {
+		vi.stubGlobal('fetch', mockFetch(200, ACCESS));
+		const session = createSession();
+		await session.login('u@t.io', 'pw');
+		vi.stubGlobal('fetch', vi.fn(answer));
+
+		await expect(session.tryRefresh()).rejects.toThrow();
+		expect(session.isAuthenticated).toBe(true);
+	});
+
+	it('init while offline ends unauthenticated but done restoring', async () => {
+		vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
+		const session = createSession();
+		await session.init();
+		expect(session.restoring).toBe(false);
+		expect(session.isAuthenticated).toBe(false);
+	});
+
 	it('logout calls the server to clear the cookie and drops the access token', async () => {
 		const fetchMock = mockFetch(204, {});
 		vi.stubGlobal('fetch', fetchMock);

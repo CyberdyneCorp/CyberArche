@@ -25,6 +25,20 @@ pub fn updates_channel(document: &DocumentId) -> String {
     format!("cyberarche:doc-updates:{document}")
 }
 
+/// The bus channel for what is not an update: frames that clients pass on to each
+/// other, and notices of the service. A message is the id of the connection it
+/// comes from, in `ORIGIN_BYTES`, and then a frame, which starts with its type.
+pub fn peer_channel(document: &DocumentId) -> String {
+    format!("cyberarche:doc:{document}")
+}
+
+pub const ORIGIN_BYTES: usize = 16;
+/// The type of a frame with JSON that clients get as text. Only used between
+/// replicas.
+pub const FRAME_CONTROL: u8 = 0x02;
+/// Belongs to no connection, so everyone gets the frame.
+const FROM_SERVICE: [u8; ORIGIN_BYTES] = [0; ORIGIN_BYTES];
+
 pub struct RealtimeUseCases {
     pub documents: Arc<dyn DocumentRepository>,
     pub update_log: Arc<dyn UpdateLog>,
@@ -44,21 +58,21 @@ fn as_slices(updates: &[LoggedUpdate]) -> Vec<&[u8]> {
 }
 
 impl RealtimeUseCases {
-    /// The document and its current state as one update.
+    /// The caller's role and the current state of the document as one update.
     pub async fn join(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
-    ) -> AppResult<(Document, Vec<u8>)> {
-        let (document, _) = self.require(caller, id, Role::Viewer).await?;
-        Ok((document, self.stored_state(id).await?))
+    ) -> AppResult<(Role, Vec<u8>)> {
+        let (_, role) = self.require(caller, id, Role::Viewer).await?;
+        Ok((role, self.stored_state(id).await?))
     }
 
-    /// Fails when the caller may no longer view the document, for connections that
-    /// stay open.
-    pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
-        self.require(caller, id, Role::Viewer).await?;
-        Ok(())
+    /// The caller's role now, for connections that stay open. Fails when they may no
+    /// longer view the document.
+    pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Role> {
+        let (_, role) = self.require(caller, id, Role::Viewer).await?;
+        Ok(role)
     }
 
     pub async fn can_edit(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<bool> {
@@ -107,6 +121,13 @@ impl RealtimeUseCases {
     pub(crate) async fn stored_blocks(&self, id: &DocumentId) -> AppResult<Vec<Value>> {
         let updates = self.update_log.list_for_document(id).await?;
         self.engine.read_blocks(&as_slices(&updates))
+    }
+
+    /// Sends a notice to every client that has the document open.
+    pub(crate) async fn notify_clients(&self, id: &DocumentId, notice: &Value) -> AppResult<()> {
+        let notice = notice.to_string();
+        let message = [&FROM_SERVICE, &[FRAME_CONTROL][..], notice.as_bytes()].concat();
+        self.bus.publish(&peer_channel(id), &message).await
     }
 
     async fn stored_state(&self, id: &DocumentId) -> AppResult<Vec<u8>> {

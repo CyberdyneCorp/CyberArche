@@ -1,7 +1,7 @@
 import { del, get, post } from './http';
 import type { Document } from './documents';
 
-export type ShareRole = 'owner' | 'editor' | 'commenter' | 'viewer';
+export type ShareRole = 'owner' | 'editor' | 'annotator' | 'commenter' | 'viewer';
 export type SharePermission = 'view' | 'comment' | 'edit';
 
 export interface ShareLink {

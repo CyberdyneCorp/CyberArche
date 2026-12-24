@@ -79,10 +79,11 @@
 		</div>
 	</header>
 
-	{#if view === 'source' || !source.trim()}
+	{#if view === 'source' || (!source.trim() && !vm.readOnly)}
 		<textarea
 			class="source"
 			value={source}
+			readonly={vm.readOnly}
 			placeholder={'flowchart LR\n  Query --> Embed --> Rerank'}
 			oninput={(event) =>
 				vm.updateData(block.id, { source: (event.target as HTMLTextAreaElement).value })}

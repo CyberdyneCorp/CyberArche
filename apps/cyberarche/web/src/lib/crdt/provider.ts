@@ -3,21 +3,34 @@
  * Frames (see backend adapters/inbound/http/realtime.py):
  *   binary 0x00 + update     CRDT update (server persists + fans out)
  *   binary 0x01 + payload    awareness/presence JSON (fanout only)
- *   text   JSON              control messages (errors, presence_left)
+ *   text   JSON              control messages (access, errors, presence_left)
  *
  * Offline story: local edits keep applying to the Y.Doc. On (re)connect the
- * server sends its full state (merged in), and we push our full local state
- * back — CRDT semantics make the exchange convergent and idempotent; the
- * server's compaction keeps the log bounded.
+ * server sends the caller's role and its full state (merged in), and an editor
+ * pushes the full local state back — CRDT semantics make the exchange convergent
+ * and idempotent; the server's compaction keeps the log bounded. Someone who may
+ * not edit sends no update; edits they still hold are reported as unsent. The
+ * server sends every update it stored to all clients, including the one it came
+ * from, which is how the provider knows that an edit arrived.
  */
 
 import * as Y from 'yjs';
+
+import { canEdit } from '$lib/access';
+import type { ShareRole } from '$lib/api/sharing';
 
 export interface PresencePeer {
 	user_id: string;
 	block_id: string | null;
 	color: string;
 	seen_at: number;
+}
+
+interface ControlMessage {
+	type?: string;
+	error?: string;
+	user_id?: string;
+	role?: ShareRole;
 }
 
 export type ProviderStatus = 'connecting' | 'connected' | 'offline';
@@ -31,6 +44,7 @@ export type ProviderStatus = 'connecting' | 'connected' | 'offline';
  * once when the server rejects it. */
 export interface TokenSource {
 	getAccessToken(): string | null;
+	/** False when the session has ended. Rejects when that could not be found out. */
 	tryRefresh(): Promise<boolean>;
 }
 
@@ -72,9 +86,26 @@ export class ArcheProvider {
 	onStatus: (status: ProviderStatus) => void = () => {};
 	onPeers: (peers: PresencePeer[]) => void = () => {};
 	onDenied: () => void = () => {};
-	/** Fires once, after the server's initial state has been applied. */
+	/** The server told the caller's role: once per connection, and on a change. */
+	onAccess: (role: ShareRole) => void = () => {};
+	/** Whether the document holds edits that the server will not take. */
+	onUnsent: (unsent: boolean) => void = () => {};
+	/** Fires once per connection, after the server's state has been applied. */
 	onSynced: () => void = () => {};
-	private synced = false;
+	/** Whether any connection has sent the server's state. */
+	private everSynced = false;
+	/** Whether the role on this connection is settled, by an `access` message or,
+	 * from a server without them, by the first state. */
+	private settled = false;
+	/** Whether this connection sent the full state, which is its first update. */
+	private stateReceived = false;
+	/** Whether this connection takes our updates. */
+	private writable = false;
+	/** Local edits were made that no connection has taken. */
+	private unsent = false;
+	/** The last update with local edits that was written to a connection and has not
+	 * come back. Updates are stored in order, so the earlier ones need no record. */
+	private unconfirmed: Uint8Array | null = null;
 
 	private socket: WebSocket | null = null;
 	private closed = false;
@@ -94,11 +125,18 @@ export class ArcheProvider {
 	constructor(
 		private readonly documentId: string,
 		private readonly tokens: TokenSource,
-		doc?: Y.Doc
+		doc?: Y.Doc,
+		/** The last role known: at first, the one in the document's response. */
+		private role: ShareRole | null = null
 	) {
 		this.doc = doc ?? new Y.Doc();
 		this.doc.on('update', this.handleLocalUpdate);
 		this.connect();
+	}
+
+	/** Whether the document includes the state that this connection started with. */
+	get synced(): boolean {
+		return this.stateReceived;
 	}
 
 	private wsUrl(): string {
@@ -119,13 +157,16 @@ export class ArcheProvider {
 				// We already refreshed and the token is still spent: nothing
 				// this client can do. Do not spin.
 				this.setStatus('offline');
-				this.onDenied();
+				this.deny();
 				return;
 			}
 			this.refreshThenReconnect();
 			return;
 		}
 		this.setStatus('connecting');
+		this.settled = false;
+		this.stateReceived = false;
+		this.writable = false;
 		// The token is sent as the second subprotocol ("bearer", <token>) so it
 		// stays out of the URL/query string and access logs (audit F-012). The
 		// server selects "bearer" and reads the token from the handshake.
@@ -141,9 +182,6 @@ export class ArcheProvider {
 			// closes with 4401/4403/4404 so the code reaches us. Only a frame
 			// from the server proves the session is real (see handleMessage).
 			this.setStatus('connected');
-			// Push local state so offline edits merge on the server.
-			const state = Y.encodeStateAsUpdate(this.doc);
-			socket.send(concat(0x00, state));
 		};
 		socket.onmessage = (event) => this.handleMessage(event);
 		socket.onclose = (event) => this.handleClose(event);
@@ -152,11 +190,12 @@ export class ArcheProvider {
 
 	private handleClose(event: CloseEvent): void {
 		this.socket = null;
+		this.writable = false;
 		if (this.closed) return;
 		this.setStatus('offline');
 
 		if (event.code === CLOSE_FORBIDDEN) {
-			this.onDenied(); // no role on this document — retrying cannot help
+			this.deny(); // no role on this document — retrying cannot help
 			return;
 		}
 
@@ -207,13 +246,14 @@ export class ArcheProvider {
 				// Refresh failed: the session is over. Retrying the dead token
 				// would loop forever, which is what shipped.
 				this.setStatus('offline');
-				this.onDenied();
+				this.deny();
 			})
 			.catch(() => {
+				// The session may still be good: the server could not be asked.
 				this.refreshing = false;
-				if (!this.closed) {
-					this.reconnectTimer = setTimeout(() => this.connect(), RECONNECT_DELAY_MS);
-				}
+				if (this.closed) return;
+				this.setStatus('offline');
+				this.scheduleReconnect();
 			});
 	}
 
@@ -232,24 +272,69 @@ export class ArcheProvider {
 		if (frame.length === 0) return;
 		const payload = frame.slice(1);
 		if (frame[0] === 0x00) {
-			Y.applyUpdate(this.doc, payload, 'remote');
-			if (!this.synced) {
-				this.synced = true;
-				this.onSynced();
-			}
+			this.handleUpdate(payload);
 		} else if (frame[0] === 0x01) {
 			this.handleAwareness(JSON.parse(new TextDecoder().decode(payload)));
 		}
 	}
 
-	private handleControl(message: { type?: string; error?: string; user_id?: string }): void {
+	private handleUpdate(update: Uint8Array): void {
+		if (!this.settled) this.settle(); // no `access` message: an older server
+		const isFullState = !this.stateReceived;
+		const hadContent = this.everSynced || this.unsent;
+		this.stateReceived = true;
+		if (this.unconfirmed && equalBytes(this.unconfirmed, update)) this.unconfirmed = null;
+		Y.applyUpdate(this.doc, update, 'remote');
+		// Compared with what the server holds, since edits written to a connection
+		// that was already dead look sent.
+		if (isFullState && hadContent && !this.writable) {
+			this.unconfirmed = null;
+			this.setUnsent(holdsMoreThan(this.doc, update));
+		}
+		if (isFullState) {
+			this.everSynced = true;
+			this.onSynced();
+		}
+	}
+
+	private handleControl(message: ControlMessage): void {
+		if (message.type === 'access' && message.role) {
+			this.role = message.role;
+			this.onAccess(message.role);
+			this.settle();
+		}
 		if (message.type === 'presence_left' && message.user_id) {
 			this.peers.delete(message.user_id);
 			this.emitPeers();
 		}
 		if (message.type === 'error' && message.error === 'NotAuthorized') {
-			this.onDenied();
+			this.unsent = true; // the edit it answers stays in the document
+			this.deny();
 		}
+	}
+
+	/** Apply the role to this connection. An editor pushes the local state, so
+	 * that edits made while offline merge on the server. */
+	private settle(): void {
+		this.settled = true;
+		const wasWritable = this.writable;
+		this.writable = canEdit(this.role);
+		if (!this.writable || wasWritable) return;
+		const state = Y.encodeStateAsUpdate(this.doc);
+		this.sendUpdate(state);
+		if (this.unsent || this.unconfirmed) this.unconfirmed = state;
+		this.setUnsent(false);
+	}
+
+	private deny(): void {
+		this.writable = false;
+		this.onDenied();
+		this.setUnsent(this.unsent || this.unconfirmed !== null);
+	}
+
+	private setUnsent(unsent: boolean): void {
+		this.unsent = unsent;
+		this.onUnsent(unsent);
 	}
 
 	private handleAwareness(peer: { user_id: string; block_id: string | null; color: string }): void {
@@ -262,11 +347,19 @@ export class ArcheProvider {
 
 	private handleLocalUpdate = (update: Uint8Array, origin: unknown): void => {
 		if (origin === 'remote') return; // don't echo server frames back
-		if (this.socket?.readyState === WebSocket.OPEN) {
-			this.socket.send(concat(0x00, update));
+		if (this.writable && this.socket?.readyState === WebSocket.OPEN) {
+			this.sendUpdate(update);
+			this.unconfirmed = update;
+			return;
 		}
-		// Offline: nothing to do — the full state syncs on reconnect.
+		// An editor's full state syncs on reconnect; for anyone else it stays here.
+		this.unsent = true;
+		if (this.settled && !canEdit(this.role)) this.onUnsent(true);
 	};
+
+	private sendUpdate(update: Uint8Array): void {
+		this.socket?.send(concat(0x00, update));
+	}
 
 	broadcastPresence(blockId: string | null, userId: string, color: string): void {
 		if (this.socket?.readyState !== WebSocket.OPEN) return;
@@ -298,4 +391,16 @@ function concat(kind: number, payload: Uint8Array): Uint8Array {
 	frame[0] = kind;
 	frame.set(payload, 1);
 	return frame;
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+	return a.length === b.length && a.every((byte, index) => byte === b[index]);
+}
+
+/** Whether `doc`, which `state` was applied to, has edits or deletions that are
+ * not in `state`. */
+function holdsMoreThan(doc: Y.Doc, state: Uint8Array): boolean {
+	const other = new Y.Doc();
+	Y.applyUpdate(other, state);
+	return !Y.equalSnapshots(Y.snapshot(doc), Y.snapshot(other));
 }

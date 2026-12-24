@@ -156,6 +156,42 @@ See the vault note *Infrastructure/Coolify/Coolify Deploy MCP Servers
   `tools/list` works, but every tool call reports "missing bearer token".
 - **The image has uid 1000.** Files in the existing blob volume belong to it.
 
+## Going back past migration `0023`
+
+Migration `0023` allows the role `annotator`. Versions from before it answer with
+an internal error wherever they read such a row, for example in the list of
+members. Before deploying one of them, count those rows:
+
+```sql
+SELECT 'workspace' AS place, count(*) FROM workspace_memberships WHERE role = 'annotator'
+UNION ALL
+SELECT 'teamspace', count(*) FROM teamspace_memberships WHERE role = 'annotator'
+UNION ALL
+SELECT 'document', count(*) FROM document_grants WHERE role = 'annotator';
+```
+
+If there are any, turn them into the next lower role, which older versions know:
+
+```sql
+BEGIN;
+UPDATE workspace_memberships SET role = 'commenter' WHERE role = 'annotator';
+UPDATE teamspace_memberships SET role = 'commenter' WHERE role = 'annotator';
+UPDATE document_grants SET role = 'commenter' WHERE role = 'annotator';
+COMMIT;
+```
+
+Count again once the old version runs, since the new one accepts the role until it
+stops. Nobody gains access this way, and the roles do not come back by themselves
+with the new version. The migration itself can stay: the older versions pass over
+its entry in `schema_migrations`, and the wider check does not affect them.
+
+Go back with the api and the web app together. The web app keeps documents
+read-only until the api tells it the role, which versions from before `0023` do not.
+
+Migration `0024` needs no step. It only adds the table `annotations`, which older
+versions do not read. The annotations are there again with the new version, except
+those of documents purged meanwhile.
+
 ## Going back to the Python backend
 
 The Python backend is no longer in the repository. Commit `ba683a9` is the last
@@ -176,6 +212,9 @@ follows from the code and has not been tested. Sharing changes, though:
 - Opening a link writes a permanent grant again. Revoking the link does not end
   that access, and the Python version cannot list or remove grants. They show up
   in the list of grants after the return to the Rust backend.
+
+Migration `0023` needs the step of the section above first, and `0024` none. This
+follows from the code and has not been tested either.
 
 This holds until a migration changes or removes something the Python code uses, or
 a stored format changes.

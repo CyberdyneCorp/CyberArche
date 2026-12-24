@@ -107,6 +107,16 @@ impl TeamspaceRepository for MemoryTeamspaces {
         Ok(self.members.get(&(teamspace.clone(), user.clone())))
     }
 
+    async fn member_roles(
+        &self,
+        teamspaces: &[TeamspaceId],
+        user: &UserId,
+    ) -> AppResult<Vec<TeamspaceMembership>> {
+        Ok(self
+            .members
+            .select(|member| member.user_id == *user && teamspaces.contains(&member.teamspace_id)))
+    }
+
     async fn members(&self, teamspace: &TeamspaceId) -> AppResult<Vec<TeamspaceMembership>> {
         Ok(self
             .members

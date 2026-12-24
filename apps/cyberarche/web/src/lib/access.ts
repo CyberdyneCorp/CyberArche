@@ -1,0 +1,14 @@
+/** Levels of access to a document (permissions-sharing spec). The server decides
+ * on every request; these checks only choose what the interface offers. */
+
+import type { ShareRole } from '$lib/api/sharing';
+
+const WEAKEST_FIRST: ShareRole[] = ['viewer', 'commenter', 'annotator', 'editor', 'owner'];
+
+function reaches(role: ShareRole | null, needed: ShareRole): boolean {
+	// A role this version does not know has index -1 and allows nothing.
+	return role !== null && WEAKEST_FIRST.indexOf(role) >= WEAKEST_FIRST.indexOf(needed);
+}
+
+export const canEdit = (role: ShareRole | null) => reaches(role, 'editor');
+export const canComment = (role: ShareRole | null) => reaches(role, 'commenter');

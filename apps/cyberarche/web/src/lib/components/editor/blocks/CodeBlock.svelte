@@ -12,6 +12,10 @@
 	const language = $derived((block.data.language as string) ?? 'python');
 	let editing = $state(false);
 
+	function startEditing() {
+		if (!vm.readOnly) editing = true;
+	}
+
 	// The output is injected via {@html}. highlight.js escapes on its normal
 	// path; the fallback must escape too, or a throw would inject raw source
 	// (security audit F-015).
@@ -40,6 +44,7 @@
 		<select
 			class="lang"
 			value={language}
+			disabled={vm.readOnly}
 			onchange={(event) =>
 				vm.updateData(block.id, { language: (event.target as HTMLSelectElement).value })}
 		>
@@ -63,9 +68,10 @@
 			class="render"
 			role="button"
 			tabindex="0"
-			onclick={() => (editing = true)}
-			onkeydown={(event) => event.key === 'Enter' && (editing = true)}><code
-				>{@html highlighted || '<span class="hint">Click to add code</span>'}</code
+			onclick={startEditing}
+			onkeydown={(event) => event.key === 'Enter' && startEditing()}><code
+				>{@html highlighted ||
+					(vm.readOnly ? '' : '<span class="hint">Click to add code</span>')}</code
 			></pre>
 	{/if}
 </div>

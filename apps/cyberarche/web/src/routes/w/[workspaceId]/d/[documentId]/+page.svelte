@@ -1,7 +1,13 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { getDocument, getDocumentPath, type Document, type PathCrumb } from '$lib/api/documents';
+	import {
+		getDocument,
+		getDocumentPath,
+		type DocumentWithRole,
+		type PathCrumb
+	} from '$lib/api/documents';
+	import { ApiError } from '$lib/api/http';
 	import AgentPanel from '$lib/components/AgentPanel.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
 	import BacklinksPanel from '$lib/components/BacklinksPanel.svelte';
@@ -10,6 +16,7 @@
 	import ExportDialog from '$lib/components/ExportDialog.svelte';
 	import HistoryModal from '$lib/components/HistoryModal.svelte';
 	import ShareDialog from '$lib/components/ShareDialog.svelte';
+	import UnsentEditsNotice from '$lib/components/UnsentEditsNotice.svelte';
 	import { historyModal } from '$lib/viewmodels/historyModal.svelte';
 	import { createAgentPanel, type AgentPanelVM } from '$lib/viewmodels/agent.svelte';
 	import { createConnectors, type ConnectorsVM } from '$lib/viewmodels/connectors.svelte';
@@ -26,7 +33,7 @@
 	const documentId = $derived(page.params.documentId!);
 	const workspaceId = $derived(page.params.workspaceId!);
 
-	let doc = $state<Document | null>(null);
+	let doc = $state<DocumentWithRole | null>(null);
 	let crumbs = $state<PathCrumb[]>([]);
 
 	// The last crumb (the current document) reflects the live title, so a rename
@@ -59,6 +66,7 @@
 		}
 	}
 	let titleDraft = $state('');
+	const savedTitle = $derived(!doc || doc.title === 'Untitled' ? '' : doc.title);
 	let editor = $state<EditorVM | null>(null);
 	let agent = $state<AgentPanelVM | null>(null);
 	let agentOpen = $state(false);
@@ -107,11 +115,11 @@
 		getDocument(id).then((loaded) => {
 			if (cancelled) return;
 			doc = loaded;
-			titleDraft = loaded.title === 'Untitled' ? '' : loaded.title;
+			titleDraft = savedTitle;
 			if (session.getAccessToken()) {
 				// Pass the session itself, not a token snapshot: the WS reconnects
 				// long after a 15-minute access token has expired.
-				instance = createEditor(id, session, session.userId ?? 'me');
+				instance = createEditor(id, session, session.userId ?? 'me', loaded.role ?? null);
 				editor = instance;
 			}
 		});
@@ -123,22 +131,31 @@
 		};
 	});
 
+	const readOnly = $derived(editor?.readOnly ?? true);
+
 	async function commitTitle() {
 		if (!doc) return;
+		const { id, title } = doc;
 		const next = titleDraft.trim() || 'Untitled';
-		if (next !== doc.title) {
-			await documentTree.rename(doc.id, next);
-			doc = { ...doc, title: next };
+		if (next === title) return;
+		try {
+			if (readOnly) throw new Error('You can no longer edit this document');
+			await documentTree.rename(id, next);
+			if (doc?.id === id) doc = { ...doc, title: next };
+		} catch (error) {
+			toasts.error((error as Error).message || "Couldn't rename the document");
+			// After any other failure it stays, and leaving the field tries again.
+			const refused = readOnly || (error instanceof ApiError && error.status === 403);
+			if (refused && doc?.id === id) titleDraft = savedTitle;
 		}
 	}
 
-	const statusLabel = $derived(
-		editor?.status === 'connected'
-			? 'Synced'
-			: editor?.status === 'connecting'
-				? 'Connecting…'
-				: 'Offline — will sync'
-	);
+	const STATUS_LABELS = { connected: 'Synced', connecting: 'Connecting…' };
+	const statusLabel = $derived.by(() => {
+		const status = editor?.status ?? 'offline';
+		if (status !== 'offline') return STATUS_LABELS[status];
+		return readOnly ? 'Offline' : 'Offline — will sync';
+	});
 </script>
 
 {#if doc}
@@ -155,6 +172,9 @@
 							</span>
 						{/each}
 					</div>
+				{/if}
+				{#if editor && readOnly}
+					<span class="chip" data-testid="read-only">Read only</span>
 				{/if}
 				<span
 					class="chip"
@@ -195,10 +215,14 @@
 		</header>
 
 		<div class="canvas">
+			{#if editor?.unsentEdits}
+				<UnsentEditsNotice title={doc.title} blocks={editor.blocks} />
+			{/if}
 			<input
 				class="title"
 				placeholder="Untitled"
-				bind:value={titleDraft}
+				readonly={readOnly}
+				bind:value={() => (readOnly ? savedTitle : titleDraft), (next) => (titleDraft = next)}
 				onblur={commitTitle}
 				onkeydown={(event) => event.key === 'Enter' && (event.target as HTMLInputElement).blur()}
 				data-testid="doc-title"
@@ -215,6 +239,7 @@
 			{connectors}
 			{workspaceId}
 			focusedBlockId={editor?.focusedId ?? null}
+			{readOnly}
 			onclose={() => (agentOpen = false)}
 		/>
 	{/if}
@@ -229,7 +254,7 @@
 		/>
 	{/if}
 	{#if historyModal.isOpen}
-		<HistoryModal documentId={doc.id} />
+		<HistoryModal documentId={doc.id} {readOnly} />
 	{/if}
 	</div>
 {:else}

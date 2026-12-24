@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub enum Role {
     Viewer,
     Commenter,
+    Annotator,
     Editor,
     Owner,
 }
@@ -19,15 +20,22 @@ impl Role {
         match self {
             Self::Viewer => "viewer",
             Self::Commenter => "commenter",
+            Self::Annotator => "annotator",
             Self::Editor => "editor",
             Self::Owner => "owner",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Viewer, Self::Commenter, Self::Editor, Self::Owner]
-            .into_iter()
-            .find(|role| role.as_str() == text)
+        [
+            Self::Viewer,
+            Self::Commenter,
+            Self::Annotator,
+            Self::Editor,
+            Self::Owner,
+        ]
+        .into_iter()
+        .find(|role| role.as_str() == text)
     }
 }
 
@@ -48,12 +56,44 @@ pub struct DocumentGrant {
     pub granted_at: DateTime<Utc>,
 }
 
-/// A document grant overrides everything and may deliberately demote. Otherwise
-/// the strongest inherited role applies.
-pub fn effective_role(
-    workspace: Option<Role>,
-    grant: Option<Role>,
-    teamspace: Option<Role>,
-) -> Option<Role> {
-    grant.or(workspace.max(teamspace))
+/// Where an item is, with what the caller has there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// Open to the members of the teamspace and of its workspace.
+    Teamspace {
+        workspace: Option<Role>,
+        teamspace: Option<Role>,
+    },
+    /// Outside any teamspace, where a workspace role gives nothing.
+    Private { is_owner: bool },
+}
+
+impl Place {
+    /// The role that an item has from its place alone.
+    pub fn role(self) -> Option<Role> {
+        match self {
+            Self::Teamspace {
+                workspace,
+                teamspace,
+            } => workspace.max(teamspace),
+            Self::Private { is_owner } => is_owner.then_some(Role::Owner),
+        }
+    }
+}
+
+/// Everything that can give a caller a role on a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocumentAccess {
+    pub place: Place,
+    pub grant: Option<Role>,
+    /// The strongest usable link that the caller opened.
+    pub link: Option<Role>,
+}
+
+impl DocumentAccess {
+    /// A grant replaces the role from the place and may deliberately lower it. A
+    /// link only ever adds.
+    pub fn role(self) -> Option<Role> {
+        self.grant.or(self.place.role()).max(self.link)
+    }
 }

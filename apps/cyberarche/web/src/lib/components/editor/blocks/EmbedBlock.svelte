@@ -34,8 +34,14 @@
 		</div>
 		<div class="meta">
 			<a href={url} target="_blank" rel="noopener noreferrer" data-testid="embed-open">Open link ↗</a>
-			<button class="change" onclick={() => vm.updateData(block.id, { url: '' })}>Replace</button>
+			{#if !vm.readOnly}
+				<button class="change" onclick={() => vm.updateData(block.id, { url: '' })}
+					>Replace</button
+				>
+			{/if}
 		</div>
+	{:else if vm.readOnly}
+		<p class="empty" data-testid="embed-empty">{url || 'No link'}</p>
 	{:else}
 		<div class="picker">
 			<input
@@ -54,6 +60,10 @@
 </div>
 
 <style>
+	.empty {
+		color: var(--tx3);
+		font-size: 13px;
+	}
 	.frame {
 		position: relative;
 		width: 100%;

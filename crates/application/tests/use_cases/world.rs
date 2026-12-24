@@ -10,6 +10,7 @@ use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_application::use_cases::agent::AgentUseCases;
 use cyberarche_application::use_cases::agent_persona::AgentPersonaUseCases;
+use cyberarche_application::use_cases::annotations::AnnotationUseCases;
 use cyberarche_application::use_cases::collections::CollectionUseCases;
 use cyberarche_application::use_cases::connectors::ConnectorUseCases;
 use cyberarche_application::use_cases::document_import::ImportUseCases;
@@ -119,6 +120,7 @@ pub struct World {
     pub teamspaces: TeamspaceUseCases,
     pub favorites: FavoriteUseCases,
     pub sharing: SharingUseCases,
+    pub annotations: AnnotationUseCases,
     pub notifications: NotificationUseCases,
     pub realtime: Arc<RealtimeUseCases>,
     pub snapshots: SnapshotUseCases,
@@ -377,6 +379,14 @@ impl World {
                 favorites: Arc::new(MemoryFavorites::default()),
                 documents: documents.clone(),
                 access: access.clone(),
+            },
+            annotations: AnnotationUseCases {
+                documents: documents.clone(),
+                annotations: Arc::new(MemoryAnnotations::default()),
+                realtime: realtime.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+                ids: ids.clone(),
             },
             sharing: SharingUseCases {
                 documents: documents.clone(),

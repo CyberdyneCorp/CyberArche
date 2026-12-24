@@ -353,7 +353,7 @@ async fn document_search_by_title_uses_default_limit() {
         return;
     };
     let found = PostgresDocuments(db.clone())
-        .search_by_title(&acme(), "plan", 20)
+        .search_by_title(&acme(), "plan", 0, 20)
         .await;
     let found = found.unwrap();
     let titles: Vec<&str> = found
@@ -369,7 +369,7 @@ async fn document_search_by_title_honors_custom_limit() {
         return;
     };
     let found = PostgresDocuments(db.clone())
-        .search_by_title(&acme(), "plan", 5)
+        .search_by_title(&acme(), "plan", 0, 5)
         .await;
     assert_eq!(found.unwrap().len(), 5);
 }
@@ -626,7 +626,13 @@ async fn workspace_role_maps_the_row() {
     let Some((_db, repository)) = memberships().await else {
         return;
     };
-    for role in [Role::Viewer, Role::Commenter, Role::Editor, Role::Owner] {
+    for role in [
+        Role::Viewer,
+        Role::Commenter,
+        Role::Annotator,
+        Role::Editor,
+        Role::Owner,
+    ] {
         repository
             .add_workspace_member(&member("bob", role, 1))
             .await

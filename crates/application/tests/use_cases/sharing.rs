@@ -742,3 +742,49 @@ async fn people_outside_the_organization_cannot_join_workspaces_or_teamspaces() 
         .await;
     assert_fails!(added, ValidationFailed);
 }
+
+#[tokio::test]
+async fn an_annotator_comments_but_does_not_edit() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    world.grant(&document, &bob(), Role::Annotator).await;
+    comment(&world, &bob(), &document, "a remark").await;
+    assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+}
+
+/// Several documents at once, each reached in another way.
+#[tokio::test]
+async fn roles_on_many_documents_keep_their_order() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let teamspace = world.teamspace(&workspace, "Team").await;
+    let private = world.document(&workspace, "Private").await;
+    let team = world.team_document(&teamspace, "Team").await;
+    let lowered = world.team_document(&teamspace, "Lowered").await;
+    let linked = world.document(&workspace, "Linked").await;
+    let own = world.document(&workspace, "Own").await;
+    world.invite(&workspace, &bob(), Role::Editor).await;
+    world.grant(&lowered, &bob(), Role::Viewer).await;
+    let edit = link(&world, &linked, SharePermission::Edit).await;
+    open(&world, &bob(), &edit).await;
+    let own = Document {
+        created_by: bob().user_id,
+        ..own
+    };
+    let documents = [private, team.clone(), lowered, linked, own, team];
+    let access = &world.sharing.access;
+    let roles = access.document_roles(&bob(), &documents).await.unwrap();
+    let expected = [
+        None,
+        Some(Role::Editor),
+        Some(Role::Viewer),
+        Some(Role::Editor),
+        Some(Role::Owner),
+        Some(Role::Editor),
+    ];
+    assert_eq!(roles, expected);
+    for (document, role) in documents.iter().zip(expected) {
+        let alone = access.document_role(&bob(), document).await.unwrap();
+        assert_eq!(alone, role, "{}", document.title);
+    }
+}

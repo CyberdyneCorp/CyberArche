@@ -2,6 +2,7 @@
 
 use crate::support::*;
 use cyberarche_application::memory::*;
+use cyberarche_application::ports::annotations::AnnotationRepository;
 use cyberarche_application::ports::api_keys::ApiKeyRepository;
 use cyberarche_application::ports::collections::CollectionRepository;
 use cyberarche_application::ports::crdt::UpdateLog;
@@ -10,6 +11,7 @@ use cyberarche_application::ports::mcp::ConnectorRepository;
 use cyberarche_application::ports::repositories::*;
 use cyberarche_application::ports::sharing::ShareLinkRepository;
 use cyberarche_application::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
+use cyberarche_domain::annotations::{Anchor, Annotation, AnnotationColour};
 use cyberarche_domain::api_keys::ApiKey;
 use cyberarche_domain::collections::{PropertyDef, PropertyType, View, ViewKind};
 use cyberarche_domain::connectors::Connector;
@@ -35,6 +37,7 @@ struct Adapters {
     share_links: Box<dyn ShareLinkRepository>,
     connectors: Box<dyn ConnectorRepository>,
     folders: Box<dyn FolderRepository>,
+    annotations: Box<dyn AnnotationRepository>,
     /// Kept so that the database outlives its adapters; absent in memory.
     database: Option<TestDatabase>,
 }
@@ -53,6 +56,7 @@ impl Adapters {
             share_links: Box::new(MemoryShareLinks::default()),
             connectors: Box::new(MemoryConnectors::default()),
             folders: Box::new(MemoryFolders::default()),
+            annotations: Box::new(MemoryAnnotations::default()),
             database: None,
         }
     }
@@ -71,6 +75,7 @@ impl Adapters {
             share_links: Box::new(PostgresShareLinks(db.clone())),
             connectors: Box::new(PostgresConnectors(db.clone())),
             folders: Box::new(PostgresFolders(db.clone())),
+            annotations: Box::new(PostgresAnnotations(db.clone())),
             database: Some(db),
         })
     }
@@ -150,7 +155,7 @@ async fn document_repository_contract() {
         let ordered = repository.children(&acme(), &ws_1(), None).await.unwrap();
         assert_eq!(ids(&ordered), ["d-2", "d-1"]);
         let found = repository
-            .search_by_title(&acme(), "PLAN", 20)
+            .search_by_title(&acme(), "PLAN", 0, 20)
             .await
             .unwrap();
         assert_eq!(found.len(), 2);
@@ -162,10 +167,49 @@ async fn document_repository_contract() {
         let left = repository.children(&acme(), &ws_1(), None).await.unwrap();
         assert_eq!(ids(&left), ["d-2"]);
         let found = repository
-            .search_by_title(&acme(), "alpha", 20)
+            .search_by_title(&acme(), "alpha", 0, 20)
             .await
             .unwrap();
         assert!(found.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn title_search_pages_contract() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        // Equal titles, so only the id orders them.
+        for id in ["d-3", "d-1", "d-2"] {
+            repository.add(&document(id)).await.unwrap();
+        }
+        let page = async |offset, limit| {
+            let tenant = acme();
+            let found = repository.search_by_title(&tenant, "doc", offset, limit);
+            found.await.unwrap()
+        };
+        assert_eq!(ids(&page(0, 2).await), ["d-1", "d-2"]);
+        assert_eq!(ids(&page(2, 2).await), ["d-3"]);
+        assert!(page(3, 2).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn documents_of_any_tenant_contract() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        let foreign = Document {
+            tenant_id: globex(),
+            ..document("d-2")
+        };
+        for document in [&document("d-1"), &foreign, &document("d-3")] {
+            repository.add(document).await.unwrap();
+        }
+        let wanted = ["d-1", "d-2", "missing"].map(Into::into);
+        let mut found = repository.get_many_any_tenant(&wanted).await.unwrap();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(found, [document("d-1"), foreign]);
+        let nothing = repository.get_many_any_tenant(&[]).await.unwrap();
+        assert!(nothing.is_empty());
     }
 }
 
@@ -447,6 +491,72 @@ async fn membership_repository_contract() {
     }
 }
 
+/// The roles of one user on several places at once, for each table with roles.
+#[tokio::test]
+async fn roles_by_ids_contract() {
+    for adapters in Adapters::all().await {
+        adapters.workspaces.add(&workspace("ws-2")).await.unwrap();
+        for id in ["1", "2"] {
+            let documents = &adapters.documents;
+            documents.add(&document(&format!("d-{id}"))).await.unwrap();
+            let teamspace = teamspace(&format!("ts-{id}"));
+            adapters.teamspaces.add(&teamspace).await.unwrap();
+        }
+        let held = [
+            ("1", bob(), Role::Annotator),
+            ("1", carol(), Role::Viewer),
+            ("2", bob(), Role::Owner),
+        ];
+        for (id, user_id, role) in held {
+            let member = WorkspaceMembership {
+                workspace_id: format!("ws-{id}").into(),
+                user_id: user_id.clone(),
+                role,
+                granted_at: now(),
+            };
+            let teammate = TeamspaceMembership {
+                teamspace_id: format!("ts-{id}").into(),
+                user_id: user_id.clone(),
+                role,
+                granted_at: now(),
+            };
+            let grant = DocumentGrant {
+                document_id: format!("d-{id}").into(),
+                user_id,
+                role,
+                granted_at: now(),
+            };
+            let memberships = &adapters.memberships;
+            memberships.add_workspace_member(&member).await.unwrap();
+            adapters.teamspaces.add_member(&teammate).await.unwrap();
+            memberships.add_document_grant(&grant).await.unwrap();
+        }
+        let roles = async |ids: &[&str]| {
+            let id = |kind: &str, id: &&str| format!("{kind}-{id}");
+            let workspaces: Vec<_> = ids.iter().map(|i| id("ws", i).into()).collect();
+            let teamspaces: Vec<_> = ids.iter().map(|i| id("ts", i).into()).collect();
+            let documents: Vec<_> = ids.iter().map(|i| id("d", i).into()).collect();
+            let (memberships, bob) = (&adapters.memberships, bob());
+            let members = memberships.workspace_roles(&workspaces, &bob).await;
+            let teammates = adapters.teamspaces.member_roles(&teamspaces, &bob).await;
+            let grants = memberships.document_grants(&documents, &bob).await;
+            let mut roles = [
+                members.unwrap().iter().map(|m| m.role).collect::<Vec<_>>(),
+                teammates.unwrap().iter().map(|m| m.role).collect(),
+                grants.unwrap().iter().map(|grant| grant.role).collect(),
+            ];
+            roles.iter_mut().for_each(|roles| roles.sort());
+            roles
+        };
+        let both = vec![Role::Annotator, Role::Owner];
+        let expected = [both.clone(), both.clone(), both];
+        assert_eq!(roles(&["1", "2", "missing"]).await, expected);
+        let first = vec![Role::Annotator];
+        assert_eq!(roles(&["1"]).await, [first.clone(), first.clone(), first]);
+        assert_eq!(roles(&[]).await, [vec![], vec![], vec![]]);
+    }
+}
+
 #[tokio::test]
 async fn document_grant_listing_and_removal_contract() {
     for adapters in Adapters::all().await {
@@ -517,11 +627,22 @@ async fn share_link_opening_contract() {
             repository.add_opening(opening).await.unwrap();
         }
         let opened = async |document: &str, user: UserId| {
-            let opened = repository.opened_links(&document.into(), &user).await;
+            let opened = repository.opened_links(&[document.into()], &user).await;
             opened.unwrap()
         };
         assert_eq!(opened("d-1", bob()).await, std::slice::from_ref(&one));
         assert!(opened("d-1", carol()).await.is_empty());
+        let both = ["d-1", "d-2"].map(Into::into);
+        let mut links = repository.opened_links(&both, &bob()).await.unwrap();
+        links.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(links, [one.clone(), two.clone()]);
+        assert!(
+            repository
+                .opened_links(&[], &bob())
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let openings = repository.openings_for_user(&bob()).await.unwrap();
         assert_eq!(openings, [second.clone(), first.clone()]);
         let nobody = repository.openings_for_user(&carol()).await.unwrap();
@@ -819,4 +940,84 @@ async fn document_folder_id_roundtrips_and_cascades() {
             assert_eq!(adapters.document("d-1").await, Some(document("d-1")));
         }
     }
+}
+
+fn annotation(id: &str, minutes: i64) -> Annotation {
+    Annotation {
+        id: id.into(),
+        document_id: "d-1".into(),
+        author_id: bob(),
+        anchor: Anchor {
+            block_id: "b-1".into(),
+            start: 2,
+            end: 4,
+            quote: "e\u{301}".into(),
+            prefix: "🙂 ".into(),
+            suffix: " \"fim\"".into(),
+        },
+        colour: AnnotationColour::Yellow,
+        note: Some("Why? 🤔".into()),
+        created_at: minutes_later(minutes),
+        updated_at: minutes_later(minutes),
+    }
+}
+
+#[tokio::test]
+async fn annotation_repository_contract() {
+    for adapters in Adapters::all().await {
+        for id in ["d-1", "d-2"] {
+            adapters.documents.add(&document(id)).await.unwrap();
+        }
+        let repository = &adapters.annotations;
+        let (id, other) = ("d-1".into(), "d-2".into());
+        // The first two are equally old, so their ids order them.
+        for (name, minutes) in [("a-3", 1), ("a-2", 0), ("a-1", 0)] {
+            repository.add(&annotation(name, minutes)).await.unwrap();
+        }
+        let listed = repository.list_for_document(&id).await.unwrap();
+        let expected = [("a-1", 0), ("a-2", 0), ("a-3", 1)];
+        assert_eq!(listed, expected.map(|(name, at)| annotation(name, at)));
+        assert_eq!(repository.count(&id).await.unwrap(), 3);
+        assert_eq!(repository.count(&other).await.unwrap(), 0);
+        assert!(
+            repository
+                .list_for_document(&other)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        for colour in ["green", "blue", "pink"] {
+            let mut changed = annotation("a-1", 0);
+            changed.colour = AnnotationColour::parse(colour).unwrap();
+            changed.note = None;
+            changed.anchor.start = 7;
+            changed.updated_at = minutes_later(5);
+            repository.update(&changed).await.unwrap();
+            let found = repository.get(&id, "a-1").await.unwrap();
+            assert_eq!(found, Some(changed));
+        }
+        assert_eq!(repository.get(&other, "a-1").await.unwrap(), None);
+
+        repository.remove(&other, "a-1").await.unwrap();
+        assert!(repository.get(&id, "a-1").await.unwrap().is_some());
+        repository.remove(&id, "a-1").await.unwrap();
+        repository.update(&annotation("a-1", 0)).await.unwrap();
+        assert_eq!(repository.get(&id, "a-1").await.unwrap(), None);
+        assert_eq!(repository.count(&id).await.unwrap(), 2);
+    }
+}
+
+#[tokio::test]
+async fn purging_a_document_deletes_its_annotations() {
+    let Some(adapters) = Adapters::postgres().await else {
+        return;
+    };
+    adapters.workspaces.add(&workspace("ws-1")).await.unwrap();
+    adapters.documents.add(&document("d-1")).await.unwrap();
+    let repository = &adapters.annotations;
+    repository.add(&annotation("a-1", 0)).await.unwrap();
+    let id = "d-1".into();
+    adapters.documents.purge(&acme(), &id).await.unwrap();
+    assert_eq!(repository.count(&id).await.unwrap(), 0);
 }

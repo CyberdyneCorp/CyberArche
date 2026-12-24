@@ -2,14 +2,18 @@
 //!
 //! Binary frames start with their type: `0x00` is a document update, which is
 //! stored and broadcast, and `0x01` is presence, which is only broadcast. Text
-//! frames are JSON messages from the server. The first frame a client gets is the
-//! current document.
+//! frames are JSON messages from the server, and clients ignore those they do not
+//! know. A client first gets its role as `{"type":"access","role":"viewer"}`, then
+//! the current document. It gets its role again when that changes or an edit was
+//! refused, and `{"type":"annotations_changed"}` when it should read the
+//! annotations again.
 //!
 //! The token travels as a WebSocket subprotocol (`bearer, <token>`) and never in
 //! the URL, which ends up in logs (security audit F-012).
 //!
 //! Access is checked when a client joins, with every edit it sends, and again with
-//! every ping, so a client that has lost it is disconnected.
+//! every ping, so a client that has lost it is disconnected. The role that a client
+//! was told is only for display.
 //!
 //! Frames go through the bus, so clients of different replicas see each other. A
 //! client that may have missed a frame is disconnected: it connects again and
@@ -27,10 +31,13 @@ use axum::routing::any;
 use cyberarche_application::authn::authenticate;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::ports::bus::{PeerBus, SUBSCRIPTION_CAPACITY, Subscription};
-use cyberarche_application::use_cases::realtime::updates_channel;
+use cyberarche_application::use_cases::realtime::{
+    FRAME_CONTROL, ORIGIN_BYTES, peer_channel, updates_channel,
+};
 use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
 use cyberarche_domain::ids::DocumentId;
+use cyberarche_domain::memberships::Role;
 use parking_lot::Mutex;
 use serde_json::json;
 use std::collections::HashMap;
@@ -42,10 +49,7 @@ use uuid::Uuid;
 
 pub const FRAME_UPDATE: u8 = 0x00;
 pub const FRAME_AWARENESS: u8 = 0x01;
-/// JSON that clients get as a text frame. Only used between replicas.
-pub const FRAME_CONTROL: u8 = 0x02;
 
-const ORIGIN_BYTES: usize = 16;
 const SUBPROTOCOL: &str = "bearer";
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -63,10 +67,6 @@ const CLOSE_NOT_FOUND: u16 = 4404;
 
 pub fn routes() -> Router<ApiState> {
     Router::new().route("/api/v1/documents/{document_id}/sync", any(sync))
-}
-
-fn peer_channel(document: &DocumentId) -> String {
-    format!("cyberarche:doc:{document}")
 }
 
 fn tagged(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -288,12 +288,14 @@ async fn connect(
     let caller = authenticate(&*state.tokens, &token).await?;
     // Joined before the document is read, so that no edit falls in between.
     let peer = state.peers.join(document).await?;
-    let (_, current) = state.cases.realtime.join(&caller, document).await?;
+    let (role, current) = state.cases.realtime.join(&caller, document).await?;
     let connection = Connection {
         state: state.clone(),
         document: document.clone(),
         caller,
         peer,
+        role,
+        refused: false,
     };
     Ok((connection, current))
 }
@@ -303,14 +305,18 @@ struct Connection {
     document: DocumentId,
     caller: CallerContext,
     peer: Peer,
+    /// What the client was last told.
+    role: Role,
+    /// Whether an edit was refused since then. The client is read-only from there on
+    /// until it is told a role, even if that is the same as before.
+    refused: bool,
 }
 
 impl Connection {
     /// Runs until the connection ends, and returns the code to close it with if
     /// the client has not closed it.
     async fn run(&mut self, socket: &mut WebSocket, current: Vec<u8>) -> Option<u16> {
-        let current = Message::Binary(tagged(FRAME_UPDATE, &current).into());
-        send(socket, current).await.ok()?;
+        self.greet(socket, &current).await.ok()?;
         let mut pings = interval(self.state.ping_interval);
         pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_seen = Instant::now();
@@ -331,10 +337,10 @@ impl Connection {
                     if last_seen.elapsed() > SILENCE_LIMIT {
                         return None;
                     }
-                    if let Err(code) = self.check_access().await {
-                        return Some(code);
+                    match self.keep_alive(socket).await {
+                        Ok(ping) => Some(ping),
+                        Err(code) => return code,
                     }
-                    Some(Message::Ping(Bytes::new()))
                 }
             };
             if let Some(message) = outgoing {
@@ -343,24 +349,43 @@ impl Connection {
         }
     }
 
-    /// Fails with the code to close with. Access is not kept on an unknown answer:
-    /// the client connects again, which checks it anew.
-    async fn check_access(&self) -> Result<(), u16> {
+    async fn greet(&self, socket: &mut WebSocket, current: &[u8]) -> Result<(), Gone> {
+        send(socket, access_notice(self.role)).await?;
+        let current = Message::Binary(tagged(FRAME_UPDATE, current).into());
+        send(socket, current).await
+    }
+
+    /// Returns the ping to send after checking access. An error ends the connection
+    /// as `run` does.
+    async fn keep_alive(&mut self, socket: &mut WebSocket) -> Result<Message, Option<u16>> {
+        if let Some(notice) = self.check_access().await.map_err(Some)? {
+            send(socket, notice).await.map_err(|Gone| None)?;
+        }
+        Ok(Message::Ping(Bytes::new()))
+    }
+
+    /// Returns what to tell the client when its role has changed or an edit was
+    /// refused, and fails with the code to close with. Access is not kept on an
+    /// unknown answer: the client connects again, which checks it anew.
+    async fn check_access(&mut self) -> Result<Option<Message>, u16> {
         let realtime = &self.state.cases.realtime;
         let check = realtime.check_access(&self.caller, &self.document);
         let Ok(checked) = timeout(self.state.ping_interval, check).await else {
             tracing::warn!("checking the access of a realtime connection took too long");
             return Err(CLOSE_TRY_AGAIN);
         };
-        checked.map_err(|error| match close_code(&error) {
+        let role = checked.map_err(|error| match close_code(&error) {
             CLOSE_INTERNAL => CLOSE_TRY_AGAIN,
             code => code,
-        })
+        })?;
+        let refused = std::mem::take(&mut self.refused);
+        let told = std::mem::replace(&mut self.role, role);
+        Ok((refused || role != told).then(|| access_notice(role)))
     }
 
     /// Returns what to answer. Unknown frames are ignored, so that newer clients
     /// can send them.
-    async fn handle(&self, message: Message) -> AppResult<Option<Message>> {
+    async fn handle(&mut self, message: Message) -> AppResult<Option<Message>> {
         let Message::Binary(frame) = message else {
             return Ok(None);
         };
@@ -375,13 +400,17 @@ impl Connection {
         }
     }
 
-    /// The client gets its own update back over the bus, which does no harm.
-    async fn apply(&self, update: &[u8]) -> AppResult<Option<Message>> {
+    /// The client gets its own update back over the bus, which tells it that the
+    /// update was stored.
+    async fn apply(&mut self, update: &[u8]) -> AppResult<Option<Message>> {
         let realtime = &self.state.cases.realtime;
         let applied = realtime.apply(&self.caller, &self.document, update, None);
         let name = match applied.await {
             Ok(()) => return Ok(None),
-            Err(AppError::Domain(DomainError::NotAuthorized(_))) => "NotAuthorized",
+            Err(AppError::Domain(DomainError::NotAuthorized(_))) => {
+                self.refused = true;
+                "NotAuthorized"
+            }
             Err(AppError::Domain(DomainError::ValidationFailed(_))) => "ValidationFailed",
             Err(error) => return Err(error),
         };
@@ -400,6 +429,11 @@ impl Connection {
             tracing::warn!(%error, "could not announce that a user left");
         }
     }
+}
+
+fn access_notice(role: Role) -> Message {
+    let notice = json!({"type": "access", "role": role});
+    Message::Text(notice.to_string().into())
 }
 
 struct Gone;

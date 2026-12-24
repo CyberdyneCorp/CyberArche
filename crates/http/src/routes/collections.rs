@@ -15,7 +15,7 @@ use cyberarche_domain::collections::{
 };
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{CollectionId, DocumentId, WorkspaceId};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub fn routes() -> Router<ApiState> {
@@ -341,14 +341,10 @@ struct UpdateViewRequest {
     name: Option<String>,
     filters: Option<Vec<FilterDto>>,
     sorts: Option<Vec<SortDto>>,
-    #[serde(default, deserialize_with = "given")]
+    #[serde(default, deserialize_with = "lax::given")]
     group_by: Option<Option<String>>,
-    #[serde(default, deserialize_with = "given")]
+    #[serde(default, deserialize_with = "lax::given")]
     date_by: Option<Option<String>>,
-}
-
-fn given<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(input).map(Some)
 }
 
 async fn update_view(

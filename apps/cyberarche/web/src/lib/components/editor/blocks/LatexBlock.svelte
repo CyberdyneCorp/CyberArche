@@ -11,6 +11,10 @@
 	const source = $derived((block.data.source as string) ?? '');
 	let editing = $state(false);
 
+	function startEditing() {
+		if (!vm.readOnly) editing = true;
+	}
+
 	const rendered = $derived.by(() => {
 		if (!source) return { html: '', error: null as string | null };
 		try {
@@ -25,7 +29,7 @@
 </script>
 
 <div class="latex-block" data-testid="latex-block">
-	{#if editing || !source}
+	{#if editing || (!source && !vm.readOnly)}
 		<textarea
 			class="source"
 			value={source}
@@ -43,8 +47,8 @@
 			class="render"
 			role="button"
 			tabindex="0"
-			onclick={() => (editing = true)}
-			onkeydown={(event) => event.key === 'Enter' && (editing = true)}
+			onclick={startEditing}
+			onkeydown={(event) => event.key === 'Enter' && startEditing()}
 		>
 			{@html rendered.html}
 		</div>

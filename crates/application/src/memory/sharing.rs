@@ -54,11 +54,12 @@ impl ShareLinkRepository for MemoryShareLinks {
 
     async fn opened_links(
         &self,
-        document: &DocumentId,
+        documents: &[DocumentId],
         user: &UserId,
     ) -> AppResult<Vec<ShareLink>> {
-        let openings = self
-            .opened(|opening| opening.link.document_id == *document && opening.user_id == *user);
+        let openings = self.opened(|opening| {
+            documents.contains(&opening.link.document_id) && opening.user_id == *user
+        });
         Ok(openings.into_iter().map(|opening| opening.link).collect())
     }
 

@@ -28,6 +28,8 @@ pub trait DocumentRepository: Send + Sync {
     /// Ignores the tenant. Only for share links and grants, which decide access
     /// themselves.
     async fn get_any_tenant(&self, id: &DocumentId) -> AppResult<Option<Document>>;
+    /// `get_many` with the same exception as `get_any_tenant`.
+    async fn get_many_any_tenant(&self, ids: &[DocumentId]) -> AppResult<Vec<Document>>;
     /// Siblings by position. No parent means the workspace's root documents.
     async fn children(
         &self,
@@ -63,11 +65,12 @@ pub trait DocumentRepository: Send + Sync {
     ) -> AppResult<Vec<Document>>;
     async fn update(&self, document: &Document) -> AppResult<()>;
     async fn update_many(&self, documents: &[Document]) -> AppResult<()>;
-    /// Case-insensitive title match.
+    /// Case-insensitive title match, by title and id, after the first `offset`.
     async fn search_by_title(
         &self,
         tenant: &TenantId,
         query: &str,
+        offset: usize,
         limit: usize,
     ) -> AppResult<Vec<Document>>;
     /// Removes a document, its descendants and everything they own, and returns
@@ -101,6 +104,12 @@ pub trait MembershipRepository: Send + Sync {
         workspace: &WorkspaceId,
         user: &UserId,
     ) -> AppResult<Option<WorkspaceMembership>>;
+    /// The user's memberships among `workspaces`, in any order.
+    async fn workspace_roles(
+        &self,
+        workspaces: &[WorkspaceId],
+        user: &UserId,
+    ) -> AppResult<Vec<WorkspaceMembership>>;
     /// Oldest grant first.
     async fn list_workspace_members(
         &self,
@@ -117,6 +126,12 @@ pub trait MembershipRepository: Send + Sync {
         document: &DocumentId,
         user: &UserId,
     ) -> AppResult<Option<DocumentGrant>>;
+    /// The user's grants on `documents`, in any order.
+    async fn document_grants(
+        &self,
+        documents: &[DocumentId],
+        user: &UserId,
+    ) -> AppResult<Vec<DocumentGrant>>;
     /// Oldest first.
     async fn list_document_grants(&self, document: &DocumentId) -> AppResult<Vec<DocumentGrant>>;
     /// Returns whether there was a grant.

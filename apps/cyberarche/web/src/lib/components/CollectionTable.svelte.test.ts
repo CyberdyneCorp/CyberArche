@@ -406,8 +406,22 @@ describe('CollectionTable component', () => {
 		expect(target.querySelector('[data-testid="cell-readonly"]')).not.toBeNull();
 		expect(target.querySelector('[data-testid="cell-checkbox"]')).toBeNull();
 		expect(target.querySelector('[data-testid="cell-select"]')).toBeNull();
+		// Filters and sorts are saved in the view, so changing them is an edit.
+		expect(target.querySelector('[data-testid="collection-toolbar"]')).toBeNull();
 		// Rows can still be opened as pages.
 		expect(target.querySelector('[data-testid="open-row"]')).not.toBeNull();
+	});
+
+	it.each([
+		['board', 'board-groupby-select'],
+		['calendar', 'calendar-dateby-select']
+	])('readOnly locks what a %s groups by, which is saved in the view', (kind, control) => {
+		const due = { id: 'due', name: 'Due', type: 'date', options: [] };
+		const vm = fakeVm({ dateProperties: [due], dateByProperty: due });
+		Object.assign(vm, { currentView: { ...vm.currentView, kind } });
+		renderReadOnly(vm);
+		const select = target.querySelector<HTMLSelectElement>(`[data-testid="${control}"]`)!;
+		expect(select.disabled).toBe(true);
 	});
 
 	it('shows the bulk action bar only when rows are selected', () => {

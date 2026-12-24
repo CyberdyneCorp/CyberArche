@@ -48,6 +48,11 @@ pub fn text<'de, D: Deserializer<'de>, const MAX: usize>(input: D) -> Result<Str
     Ok(text)
 }
 
+/// Tells null from a field that is left out, together with `default`.
+pub fn given<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(input).map(Some)
+}
+
 fn read<'de, D: Deserializer<'de>, T>(
     input: D,
     expected: &str,

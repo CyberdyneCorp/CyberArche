@@ -7,6 +7,7 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::repositories::DocumentRepository;
 use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
+use crate::use_cases::documents::in_order;
 use crate::use_cases::org_directory::OrgDirectoryUseCases;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, TeamspaceId, UserId, WorkspaceId};
@@ -203,11 +204,10 @@ impl FavoriteUseCases {
 
     /// The caller's favorites that they can still see.
     pub async fn list(&self, caller: &CallerContext) -> AppResult<Vec<Document>> {
-        let mut documents = Vec::new();
-        for id in self.favorites.list_for_user(&caller.user_id).await? {
-            let document = self.documents.get(&caller.tenant_id, &id).await?;
-            documents.extend(document.filter(|document| !document.trashed));
-        }
-        self.access.visible(caller, documents, usize::MAX).await
+        let ids = self.favorites.list_for_user(&caller.user_id).await?;
+        let found = self.documents.get_many(&caller.tenant_id, &ids).await?;
+        let mut documents = in_order(&ids, found);
+        documents.retain(|document| !document.trashed);
+        self.access.visible(caller, documents).await
     }
 }

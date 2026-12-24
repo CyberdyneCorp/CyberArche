@@ -14,6 +14,11 @@ macro_rules! ids {
                 &self.0
             }
         }
+        impl AsRef<str> for $name {
+            fn as_ref(&self) -> &str {
+                &self.0
+            }
+        }
         impl From<&str> for $name {
             fn from(value: &str) -> Self {
                 Self(value.to_owned())
