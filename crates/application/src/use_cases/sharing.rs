@@ -6,7 +6,7 @@ use crate::kernel::CallerContext;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository};
 use crate::ports::sharing::{CommentRepository, ShareLinkRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
-use crate::use_cases::documents::{Ancestry, in_order};
+use crate::use_cases::documents::{Ancestry, in_order, reachable};
 use crate::use_cases::members::ensure_another_owner;
 use crate::use_cases::notifications::NotificationDispatcher;
 use crate::use_cases::org_directory::OrgDirectoryUseCases;
@@ -387,26 +387,12 @@ impl SharingUseCases {
         Ok(())
     }
 
-    /// A document of the caller's tenant, or of another tenant when the
-    /// caller has a role on it.
     async fn live_or_trashed(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
     ) -> AppResult<Document> {
-        let own = self.documents.get(&caller.tenant_id, id).await?;
-        match own {
-            Some(document) => Ok(document),
-            None => {
-                let document = self
-                    .documents
-                    .get_any_tenant(id)
-                    .await?
-                    .ok_or_else(not_found)?;
-                let role = self.access.document_role(caller, &document).await?;
-                role.map(|_| document).ok_or_else(not_found)
-            }
-        }
+        reachable(&*self.documents, &self.access, caller, id).await
     }
 
     async fn with_role(

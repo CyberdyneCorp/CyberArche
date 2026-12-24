@@ -4,7 +4,8 @@
 //! stored and broadcast, and `0x01` is presence, which is only broadcast. Text
 //! frames are JSON messages from the server, and clients ignore those they do not
 //! know. A client first gets its role as `{"type":"access","role":"viewer"}`, then
-//! the current document. It gets its role again when that changes.
+//! the current document. It gets its role again when that changes, and
+//! `{"type":"annotations_changed"}` when it should read the annotations again.
 //!
 //! The token travels as a WebSocket subprotocol (`bearer, <token>`) and never in
 //! the URL, which ends up in logs (security audit F-012).
@@ -29,7 +30,9 @@ use axum::routing::any;
 use cyberarche_application::authn::authenticate;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::ports::bus::{PeerBus, SUBSCRIPTION_CAPACITY, Subscription};
-use cyberarche_application::use_cases::realtime::updates_channel;
+use cyberarche_application::use_cases::realtime::{
+    FRAME_CONTROL, ORIGIN_BYTES, peer_channel, updates_channel,
+};
 use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
 use cyberarche_domain::ids::DocumentId;
@@ -45,10 +48,7 @@ use uuid::Uuid;
 
 pub const FRAME_UPDATE: u8 = 0x00;
 pub const FRAME_AWARENESS: u8 = 0x01;
-/// JSON that clients get as a text frame. Only used between replicas.
-pub const FRAME_CONTROL: u8 = 0x02;
 
-const ORIGIN_BYTES: usize = 16;
 const SUBPROTOCOL: &str = "bearer";
 const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -66,10 +66,6 @@ const CLOSE_NOT_FOUND: u16 = 4404;
 
 pub fn routes() -> Router<ApiState> {
     Router::new().route("/api/v1/documents/{document_id}/sync", any(sync))
-}
-
-fn peer_channel(document: &DocumentId) -> String {
-    format!("cyberarche:doc:{document}")
 }
 
 fn tagged(kind: u8, payload: &[u8]) -> Vec<u8> {

@@ -2,6 +2,7 @@
 //! by the `memory` backend.
 
 mod agent;
+mod annotations;
 mod collections;
 mod connectors;
 mod content;
@@ -21,6 +22,7 @@ pub use agent::{
     MemoryAgentMemories, MemoryAgentRuns, MemoryAgentSkills, MemoryCustomInstructions,
     MemoryScheduledAgents,
 };
+pub use annotations::MemoryAnnotations;
 pub use collections::{MemoryCollections, MemoryReminderState};
 pub use connectors::{McpCall, MemoryApiKeys, MemoryConnectors, NaiveSecretBox, ScriptedMcpClient};
 pub use content::{

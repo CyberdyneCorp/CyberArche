@@ -25,7 +25,7 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 ## 3. Pull request: owners, placement and moves (needs decision 2)
 
 - [ ] 3.1 Add a read-only SQL report: documents whose teamspace differs from their folder's, documents and folders inside another person's private folder, folders deeper than 10
-- [ ] 3.2 Migration 0024: `owner_id` on `documents` and `folders`, filled from `created_by`; `folder_id` of matching sub-documents
+- [ ] 3.2 Migration 0025: `owner_id` on `documents` and `folders`, filled from `created_by`; `folder_id` of matching sub-documents
 - [ ] 3.3 Judge private items by owner in documents and folders
 - [ ] 3.4 `relocate` for documents and folders in one transaction with the workspace lock, sub-documents, cycle and depth checks; port-contract tests including two concurrent moves
 - [ ] 3.5 Placement rules in one service used by create, `location` and `move`; regression tests for filing into a folder the caller cannot see, into another workspace, and below a parent the caller cannot see
@@ -62,7 +62,7 @@ Left:
 
 ## 6. Pull request: folder sharing in the backend (needs 2, 3, 4)
 
-- [ ] 6.1 Migration 0025: `folder_grants`; repository with contract tests
+- [ ] 6.1 Migration 0026: `folder_grants`; repository with contract tests
 - [ ] 6.2 Folder grants in the folders-above query and in `folder_roles`; the folder list uses the bulk form
 - [ ] 6.3 Grant endpoints, `access` for folders and documents, `GET /folders/{id}` with `role`, `GET /folders/{id}/folders`, `GET /shared/folders`
 - [ ] 6.4 Tests: nested folder and document, removal, tenant boundary, sub-document, moved item, trashed item, each level over HTTP, live connection and MCP
@@ -82,11 +82,11 @@ Left:
 
 ## 8. Pull request: annotations in the backend
 
-- [ ] 8.1 Migration 0026, domain type with anchor validation in code points, repository with contract tests
-- [ ] 8.2 Use cases and endpoints with permissions, limits and the quote check
-- [ ] 8.3 `annotations_changed` message
-- [ ] 8.4 Tests for each level, author and owner rules, emoji and combining characters, purge
-- [ ] 8.5 Test that creating an annotation adds nothing to the document's update log
+- [x] 8.1 Migration 0024, domain type with anchor validation in code points, repository with contract tests
+- [x] 8.2 Use cases and endpoints with permissions, limits and the quote check
+- [x] 8.3 `annotations_changed` message
+- [x] 8.4 Tests for each level, author and owner rules, emoji and combining characters, purge
+- [x] 8.5 Test that creating an annotation adds nothing to the document's update log
 
 ## 9. Pull request: annotations in the web app
 

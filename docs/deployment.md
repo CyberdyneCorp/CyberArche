@@ -185,6 +185,10 @@ stops. Nobody gains access this way, and the roles do not come back by themselve
 with the new version. The migration itself can stay: the older versions pass over
 its entry in `schema_migrations`, and the wider check does not affect them.
 
+Migration `0024` needs no step. It only adds the table `annotations`, which older
+versions do not read. The annotations are there again with the new version, except
+those of documents purged meanwhile.
+
 ## Going back to the Python backend
 
 The Python backend is no longer in the repository. Commit `ba683a9` is the last
@@ -206,8 +210,8 @@ follows from the code and has not been tested. Sharing changes, though:
   that access, and the Python version cannot list or remove grants. They show up
   in the list of grants after the return to the Rust backend.
 
-Migration `0023` needs the step of the section above first. This follows from the
-code and has not been tested either.
+Migration `0023` needs the step of the section above first, and `0024` none. This
+follows from the code and has not been tested either.
 
 This holds until a migration changes or removes something the Python code uses, or
 a stored format changes.

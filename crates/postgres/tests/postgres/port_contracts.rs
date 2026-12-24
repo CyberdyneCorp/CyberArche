@@ -2,6 +2,7 @@
 
 use crate::support::*;
 use cyberarche_application::memory::*;
+use cyberarche_application::ports::annotations::AnnotationRepository;
 use cyberarche_application::ports::api_keys::ApiKeyRepository;
 use cyberarche_application::ports::collections::CollectionRepository;
 use cyberarche_application::ports::crdt::UpdateLog;
@@ -10,6 +11,7 @@ use cyberarche_application::ports::mcp::ConnectorRepository;
 use cyberarche_application::ports::repositories::*;
 use cyberarche_application::ports::sharing::ShareLinkRepository;
 use cyberarche_application::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
+use cyberarche_domain::annotations::{Anchor, Annotation, AnnotationColour};
 use cyberarche_domain::api_keys::ApiKey;
 use cyberarche_domain::collections::{PropertyDef, PropertyType, View, ViewKind};
 use cyberarche_domain::connectors::Connector;
@@ -35,6 +37,7 @@ struct Adapters {
     share_links: Box<dyn ShareLinkRepository>,
     connectors: Box<dyn ConnectorRepository>,
     folders: Box<dyn FolderRepository>,
+    annotations: Box<dyn AnnotationRepository>,
     /// Kept so that the database outlives its adapters; absent in memory.
     database: Option<TestDatabase>,
 }
@@ -53,6 +56,7 @@ impl Adapters {
             share_links: Box::new(MemoryShareLinks::default()),
             connectors: Box::new(MemoryConnectors::default()),
             folders: Box::new(MemoryFolders::default()),
+            annotations: Box::new(MemoryAnnotations::default()),
             database: None,
         }
     }
@@ -71,6 +75,7 @@ impl Adapters {
             share_links: Box::new(PostgresShareLinks(db.clone())),
             connectors: Box::new(PostgresConnectors(db.clone())),
             folders: Box::new(PostgresFolders(db.clone())),
+            annotations: Box::new(PostgresAnnotations(db.clone())),
             database: Some(db),
         })
     }
@@ -935,4 +940,84 @@ async fn document_folder_id_roundtrips_and_cascades() {
             assert_eq!(adapters.document("d-1").await, Some(document("d-1")));
         }
     }
+}
+
+fn annotation(id: &str, minutes: i64) -> Annotation {
+    Annotation {
+        id: id.into(),
+        document_id: "d-1".into(),
+        author_id: bob(),
+        anchor: Anchor {
+            block_id: "b-1".into(),
+            start: 2,
+            end: 4,
+            quote: "e\u{301}".into(),
+            prefix: "🙂 ".into(),
+            suffix: " \"fim\"".into(),
+        },
+        colour: AnnotationColour::Yellow,
+        note: Some("Why? 🤔".into()),
+        created_at: minutes_later(minutes),
+        updated_at: minutes_later(minutes),
+    }
+}
+
+#[tokio::test]
+async fn annotation_repository_contract() {
+    for adapters in Adapters::all().await {
+        for id in ["d-1", "d-2"] {
+            adapters.documents.add(&document(id)).await.unwrap();
+        }
+        let repository = &adapters.annotations;
+        let (id, other) = ("d-1".into(), "d-2".into());
+        // The first two are equally old, so their ids order them.
+        for (name, minutes) in [("a-3", 1), ("a-2", 0), ("a-1", 0)] {
+            repository.add(&annotation(name, minutes)).await.unwrap();
+        }
+        let listed = repository.list_for_document(&id).await.unwrap();
+        let expected = [("a-1", 0), ("a-2", 0), ("a-3", 1)];
+        assert_eq!(listed, expected.map(|(name, at)| annotation(name, at)));
+        assert_eq!(repository.count(&id).await.unwrap(), 3);
+        assert_eq!(repository.count(&other).await.unwrap(), 0);
+        assert!(
+            repository
+                .list_for_document(&other)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        for colour in ["green", "blue", "pink"] {
+            let mut changed = annotation("a-1", 0);
+            changed.colour = AnnotationColour::parse(colour).unwrap();
+            changed.note = None;
+            changed.anchor.start = 7;
+            changed.updated_at = minutes_later(5);
+            repository.update(&changed).await.unwrap();
+            let found = repository.get(&id, "a-1").await.unwrap();
+            assert_eq!(found, Some(changed));
+        }
+        assert_eq!(repository.get(&other, "a-1").await.unwrap(), None);
+
+        repository.remove(&other, "a-1").await.unwrap();
+        assert!(repository.get(&id, "a-1").await.unwrap().is_some());
+        repository.remove(&id, "a-1").await.unwrap();
+        repository.update(&annotation("a-1", 0)).await.unwrap();
+        assert_eq!(repository.get(&id, "a-1").await.unwrap(), None);
+        assert_eq!(repository.count(&id).await.unwrap(), 2);
+    }
+}
+
+#[tokio::test]
+async fn purging_a_document_deletes_its_annotations() {
+    let Some(adapters) = Adapters::postgres().await else {
+        return;
+    };
+    adapters.workspaces.add(&workspace("ws-1")).await.unwrap();
+    adapters.documents.add(&document("d-1")).await.unwrap();
+    let repository = &adapters.annotations;
+    repository.add(&annotation("a-1", 0)).await.unwrap();
+    let id = "d-1".into();
+    adapters.documents.purge(&acme(), &id).await.unwrap();
+    assert_eq!(repository.count(&id).await.unwrap(), 0);
 }

@@ -105,6 +105,24 @@ impl Ancestry {
     }
 }
 
+/// A document of the caller's tenant, or of another tenant when the caller has a
+/// role on it. It may be in the trash.
+pub(crate) async fn reachable(
+    documents: &dyn DocumentRepository,
+    access: &AccessControl,
+    caller: &CallerContext,
+    id: &DocumentId,
+) -> AppResult<Document> {
+    if let Some(document) = documents.get(&caller.tenant_id, id).await? {
+        return Ok(document);
+    }
+    let not_found = || AppError::not_found("document not found");
+    let document = documents.get_any_tenant(id).await?;
+    let document = document.ok_or_else(not_found)?;
+    let role = access.document_role(caller, &document).await?;
+    role.map(|_| document).ok_or_else(not_found)
+}
+
 /// The documents found for `ids`, in the order of `ids`.
 pub(crate) fn in_order(ids: &[DocumentId], found: Vec<Document>) -> Vec<Document> {
     let mut found: HashMap<_, _> = found

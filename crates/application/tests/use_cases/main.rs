@@ -4,6 +4,7 @@
 mod agent;
 mod agent_persona;
 mod agent_skills;
+mod annotations;
 mod api_keys;
 mod broken_documents;
 mod collections;

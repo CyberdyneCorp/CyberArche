@@ -2,6 +2,7 @@
 
 mod agent;
 mod agent_skills;
+mod annotations;
 mod api_keys;
 mod auth;
 mod collections;
@@ -32,6 +33,7 @@ pub fn all() -> Router<ApiState> {
     let modules = [
         agent::routes(),
         agent_skills::routes(),
+        annotations::routes(),
         api_keys::routes(),
         auth::routes(),
         collections::routes(),

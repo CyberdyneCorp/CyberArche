@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod agent_memory;
+pub mod annotations;
 pub mod api_keys;
 pub mod bus;
 pub mod code_exec;

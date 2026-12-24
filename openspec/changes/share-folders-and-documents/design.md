@@ -99,7 +99,7 @@ Today "private" means `created_by = caller`. In a shared private folder that wou
 make whoever creates a document there its owner: the folder's owner could neither
 see it nor remove that person's access.
 
-Migration 0024 adds `documents.owner_id` and `folders.owner_id`, filled from
+Migration 0025 adds `documents.owner_id` and `folders.owner_id`, filled from
 `created_by`. The column is nullable and read as
 `COALESCE(owner_id, created_by)`, so the previous version can still insert rows.
 `owner_id` counts only while the item has no teamspace.
@@ -156,7 +156,7 @@ who had it through that scope, and can make the caller the owner.
   (`FolderRepository::relocate`, `DocumentRepository::relocate`); the port has no
   transactions of its own.
 
-**Existing rows.** Migration 0024 sets `folder_id` on a sub-document when it is
+**Existing rows.** Migration 0025 sets `folder_id` on a sub-document when it is
 null, the parent has a folder, and both have the same teamspace and owner. No
 folder grant exists yet, so nobody's access changes. All other mismatches
 (a document whose teamspace differs from its folder's, or that sits in the private
@@ -259,18 +259,19 @@ CREATE TABLE annotations (
     document_id TEXT NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
     author_id   TEXT NOT NULL,
     anchor      JSONB NOT NULL,
-    colour      TEXT NOT NULL,
+    colour      TEXT NOT NULL CHECK (colour IN ('yellow','green','blue','pink')),
     note        TEXT,
     created_at  TIMESTAMPTZ NOT NULL,
     updated_at  TIMESTAMPTZ NOT NULL
 );
-CREATE INDEX annotations_by_document ON annotations (document_id, created_at, id);
+CREATE INDEX annotations_document_idx ON annotations (document_id, created_at, id);
 ```
 
 An annotation is a highlight, with an optional note. Everyone who can read the
 document sees it, like comments. Annotators and above create; the author changes
-their own while still an annotator; the author or an owner deletes. Discussion
-stays in comments, so notes have no replies.
+their own while still an annotator; the author or an owner deletes. An author who
+can only read by now may still delete. Discussion stays in comments, so notes have
+no replies.
 
 **Anchor**
 
@@ -285,7 +286,14 @@ to 1,000 characters.
 
 On creation the server reads the block. The quote must be there: if it is not at
 `start` but occurs elsewhere in the block, the server stores the corrected
-offsets; if it does not occur, it answers 409 and the client selects again.
+offsets; if it does not occur, or the block is gone or has no text, it answers 409
+and the client selects again. Among several occurrences it takes the one whose
+surroundings match prefix and suffix best, then the nearest, then the first, as in
+step 2 below. Prefix and suffix may be left out of a request. The server stores the
+surroundings that the text has at that moment, not those that were sent. An `end`
+that is not `start` plus the length of the quote is 422, which catches clients that
+count UTF-16 units. Attaching an annotation to a new selection makes the same
+checks.
 
 **Finding the text again.** The client resolves anchors whenever blocks change:
 
@@ -315,11 +323,14 @@ read-only rendered block into source offsets, which today's selection menu canno
 
 **Live refresh.** After a change the use case publishes a control frame with
 `{"type":"annotations_changed"}` on the document's channel, without the note.
-Clients then fetch the list again. Older clients ignore unknown messages.
+Clients then fetch the list again, and also when they connect. Older clients ignore
+unknown messages. When the message cannot be published, the change is kept and the
+failure is logged: an error would make the client repeat a stored change.
 
 Limits: note 8 KiB, 1,000 annotations per document, colours `yellow`, `green`,
-`blue`, `pink`. Copies, templates and exports do not carry annotations; purging a
-document deletes them.
+`blue`, `pink`. A blank note is stored as none. The number is counted before the
+insert, so requests at the same moment can pass it by a few. Copies, templates and
+exports do not carry annotations; purging a document deletes them.
 
 ### D-10: One evaluation, for one or many
 
@@ -431,8 +442,8 @@ updated_at}`.
 
 ## Migration Plan
 
-1. `0023_annotator_role.sql`, `0024_item_owners.sql`, `0025_folder_grants.sql`,
-   `0026_annotations.sql`, each with the pull request that needs it. Renumber if
+1. `0023_annotator_role.sql`, `0024_annotations.sql`, `0025_item_owners.sql`,
+   `0026_folder_grants.sql`, each with the pull request that needs it. Renumber if
    others land first.
 2. Each step can be rolled back by deploying the previous version; columns and
    tables stay unused. Two exceptions: `annotator` rows (D-1), and the previous

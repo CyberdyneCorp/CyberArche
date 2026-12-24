@@ -424,6 +424,7 @@ fn in_postgres(database: &Database) -> Repositories {
         connectors: Arc::new(postgres::PostgresConnectors(db())),
         share_links: Arc::new(postgres::PostgresShareLinks(db())),
         comments: Arc::new(postgres::PostgresComments(db())),
+        annotations: Arc::new(postgres::PostgresAnnotations(db())),
         api_keys: Arc::new(postgres::PostgresApiKeys(db())),
         teamspaces: Arc::new(postgres::PostgresTeamspaces(db())),
         favorites: Arc::new(postgres::PostgresFavorites(db())),
