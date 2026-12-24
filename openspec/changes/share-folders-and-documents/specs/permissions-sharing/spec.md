@@ -12,8 +12,9 @@ the document has no teamspace and the user owns it; their grants on the folders
 that contain it, at any depth; `owner`, when a private folder that contains it is
 theirs; their document-level grant; and the usable share links they opened. No
 source SHALL lower the access that another gives. A document with no teamspace
-SHALL be private: a workspace role SHALL NOT grant access to it. For a document of
-another organization only the document-level grant SHALL count.
+SHALL be private: a workspace role SHALL NOT grant access to it. On a document
+of another organization a user SHALL have no role, whatever grant or link they
+hold.
 
 #### Scenario: Inherited access within a teamspace
 - **WHEN** a user has `editor` on a workspace and no document-level grant
@@ -102,8 +103,14 @@ including links that others opened before this rule.
 
 #### Scenario: A link opened outside the organization before
 - **GIVEN** a user of another organization who opened a link while that was possible
-- **WHEN** they access the document without a document-level grant
+- **WHEN** they access the document
 - **THEN** they SHALL have no access, on every surface
+
+#### Scenario: A grant held outside the organization
+- **GIVEN** a user of another organization who holds a document-level grant
+- **WHEN** they access the document, whatever the role of the grant
+- **THEN** the system SHALL answer as for a document that does not exist
+- **AND** an owner SHALL still see the grant and be able to remove it
 
 #### Scenario: Revoke a link
 - **WHEN** an owner revokes a share link
@@ -255,4 +262,5 @@ can offer only what the caller may do.
 ### Requirement: Invite collaborators
 **Reason**: It allowed any user id, also as a fallback when the directory failed. People
 outside the organization cannot be invited.
-**Migration**: Replaced by "Invite members of the organization". Existing access is kept.
+**Migration**: Replaced by "Invite members of the organization". Existing
+grants to them stay stored and give no access.

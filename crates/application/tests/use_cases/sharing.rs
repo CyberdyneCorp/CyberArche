@@ -721,22 +721,47 @@ async fn a_link_that_an_outsider_opened_before_gives_nothing() {
     assert!(edited.is_err());
     let shared = sharing.list_shared_with_me(&outsider()).await.unwrap();
     assert!(shared.is_empty());
+}
 
-    // Someone given access directly keeps that, and the link adds nothing to it.
-    let grant = DocumentGrant {
-        document_id: document.id.clone(),
-        user_id: outsider().user_id,
-        role: Role::Viewer,
-        granted_at: world.clock.now(),
-    };
-    let grants = &sharing.memberships;
-    grants.add_document_grant(&grant).await.unwrap();
-    let shared = sharing.list_shared_with_me(&outsider()).await.unwrap();
-    assert_eq!(ids(&shared), [&document.id]);
-    let comment = sharing
-        .add_comment(&outsider(), &document.id, "b1", "hi")
-        .await;
-    assert_fails!(comment, NotAuthorized);
+/// Regression: grants from before invitations were limited to the organization,
+/// among them those that opening a link used to store, still gave access.
+#[tokio::test]
+async fn a_grant_that_an_outsider_holds_gives_nothing() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    let sharing = &world.sharing;
+    let id = &document.id;
+    for role in [Role::Viewer, Role::Owner] {
+        let grant = DocumentGrant {
+            document_id: id.clone(),
+            user_id: outsider().user_id,
+            role,
+            granted_at: world.clock.now(),
+        };
+        let grants = &sharing.memberships;
+        grants.add_document_grant(&grant).await.unwrap();
+
+        let role = sharing.access.document_role(&outsider(), &document).await;
+        assert_eq!(role.unwrap(), None);
+        let comments = sharing.list_comments(&outsider(), id).await;
+        assert_fails!(comments, NotFound);
+        assert_fails!(world.edit(&outsider(), &document).await, NotFound);
+        let grants = sharing.list_document_grants(&outsider(), id).await;
+        assert_fails!(grants, NotFound);
+        let shared = sharing.list_shared_with_me(&outsider()).await.unwrap();
+        assert!(shared.is_empty());
+    }
+
+    // Owners still see the grant and can remove it.
+    let grants = sharing.list_document_grants(&alice(), id).await.unwrap();
+    assert!(
+        grants
+            .iter()
+            .any(|grant| grant.user_id == outsider().user_id)
+    );
+    let user = outsider().user_id;
+    let removed = sharing.remove_document_grant(&alice(), id, &user).await;
+    removed.unwrap();
 }
 
 /// Memberships from before someone changed organization stay stored.

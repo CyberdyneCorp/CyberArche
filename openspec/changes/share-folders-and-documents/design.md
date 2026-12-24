@@ -72,10 +72,10 @@ role = strongest of
   the caller's usable opened links
 ```
 
-A folder follows the same rule without the last two terms. For a document of
-another organization only the document grant counts: folder grants, inheritance
-and links never cross organizations. Openings that people outside stored before
-links were limited stay in the table and give nothing.
+A folder follows the same rule without the last two terms. No access
+crosses organizations: on a document of another one, a caller has no role. Grants
+and link openings that people outside stored earlier stay in the tables and give
+nothing.
 
 This ends document grants that lower a role. Reasons: with folder grants, "the
 document grant replaces" would let a Read share on one document take away the
@@ -278,10 +278,9 @@ is not touched.
 It covers folder and document grants, and also workspace invites and teamspace
 members: checking only the first two would leave the larger doors open.
 
-Existing grants to people outside the organization stay valid and visible to the
-owner. Someone who leaves the organization signs in with another tenant, so
-workspace, teamspace and folder access stop; a document grant stays until the
-owner removes it, as today.
+Existing grants to people outside the organization give nothing, and stay visible
+to the owner, who can remove them. Someone who leaves the organization signs in
+with another tenant, so all their access to its documents stops.
 
 ### D-8: The client knows the level before the first edit
 
@@ -588,8 +587,5 @@ Decided by the product owner on 2026-12-24:
 - Decision 2: only an owner of an item may move it out of a shared folder or a
   teamspace (the table of moves above).
 - Share links open only for people of the document's organization.
-
-Open:
-
-- Decision 3: what happens to people outside the organization who already hold a
-  direct grant, among them those who opened a link before migration 0022.
+- Decision 3: people outside the organization who already hold a direct grant,
+  among them those who opened a link before migration 0022, lose their access.
