@@ -360,14 +360,19 @@ checks.
 
 **Finding the text again.** The client resolves anchors whenever blocks change:
 
-1. The quote at the stored offsets.
-2. Otherwise the quote elsewhere in the block, choosing the occurrence whose
-   surroundings match prefix and suffix best, then the nearest.
+1. The quote at the stored offsets, with its surroundings as they were recorded.
+2. Otherwise the quote in the block, choosing the occurrence whose surroundings
+   match prefix and suffix best, then the nearest. The stored offsets do not win by
+   themselves: inserted text can bring another occurrence exactly there.
 3. Otherwise the text between prefix and suffix in that block, when both are there
    in order and the gap is at most twice the quote's length. Shown as "text
-   changed". This keeps a highlight when a word inside it is corrected.
-4. Otherwise the quote in another block, only when the surroundings match and it is
-   the single match. This covers splitting and joining paragraphs.
+   changed". This keeps a highlight when a word inside it is corrected. An empty
+   side stands for the edge of the block. When both are empty the whole block was
+   selected and any text would do, so its start and end must agree with at least
+   half of the quote.
+4. Otherwise the quote in another block, only when the surroundings match as far as
+   that block reaches and it is the single match. This covers splitting and joining
+   paragraphs.
 5. Otherwise the annotation is detached: listed in the side panel with its quote,
    and never deleted by the system. Its author can attach it to a new selection.
 
@@ -383,6 +388,10 @@ text to be `Y.Text`, which would mean converting every document.
 source offsets to rendered nodes, produced by the inline renderer. It is a
 display layer: no change to block data. The map also turns a selection in a
 read-only rendered block into source offsets, which today's selection menu cannot.
+The CSS Custom Highlight API paints it, so that no element is added to the editable
+text. A browser without that API (before Chrome 105, Safari 17.2 and Firefox 140)
+still lists the annotations in the side panel. A formula is highlighted as a whole.
+Only blocks with `data.text` can be annotated, so not code, tables or drawings.
 
 **Live refresh.** After a change the use case publishes a control frame with
 `{"type":"annotations_changed"}` on the document's channel, without the note.

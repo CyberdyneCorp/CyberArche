@@ -10,6 +10,7 @@
 
 	const ROLES: { value: ShareRole; label: string }[] = [
 		{ value: 'editor', label: 'Editor' },
+		{ value: 'annotator', label: 'Annotator' },
 		{ value: 'commenter', label: 'Commenter' },
 		{ value: 'viewer', label: 'Viewer' },
 		{ value: 'owner', label: 'Owner' }

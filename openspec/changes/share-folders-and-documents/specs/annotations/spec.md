@@ -54,10 +54,10 @@ text is elsewhere in that block, and refuse with a conflict when it is not there
 
 ### Requirement: Annotations stay attached when the text changes
 The client SHALL show an annotation at its text after edits: at the recorded
-position, else where the same text occurs in the block with the best matching
-surroundings, else on the changed text between the recorded surroundings, else in
-the only other block where text and surroundings match. When none applies, the
-annotation SHALL be shown as detached with its original text. The system SHALL NOT
+position with its recorded surroundings, else where the same text occurs in the
+block with the best matching surroundings, else on the changed text between the
+recorded surroundings, else in the only other block where text and surroundings
+match. When none applies, the annotation SHALL be shown as detached with its original text. The system SHALL NOT
 delete or rewrite an annotation because the text changed, and its author SHALL be
 able to attach it to a new selection.
 

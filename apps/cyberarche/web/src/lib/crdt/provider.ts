@@ -3,7 +3,8 @@
  * Frames (see backend adapters/inbound/http/realtime.py):
  *   binary 0x00 + update     CRDT update (server persists + fans out)
  *   binary 0x01 + payload    awareness/presence JSON (fanout only)
- *   text   JSON              control messages (access, errors, presence_left)
+ *   text   JSON              control messages (access, errors, presence_left,
+ *                            annotations_changed)
  *
  * Offline story: local edits keep applying to the Y.Doc. On (re)connect the
  * server sends the caller's role and its full state (merged in), and an editor
@@ -88,6 +89,8 @@ export class ArcheProvider {
 	onDenied: () => void = () => {};
 	/** The server told the caller's role: once per connection, and on a change. */
 	onAccess: (role: ShareRole) => void = () => {};
+	/** The highlights and notes of the document changed; they travel over HTTP. */
+	onAnnotationsChanged: () => void = () => {};
 	/** Whether the document holds edits that the server will not take. */
 	onUnsent: (unsent: boolean) => void = () => {};
 	/** Fires once per connection, after the server's state has been applied. */
@@ -303,6 +306,7 @@ export class ArcheProvider {
 			this.onAccess(message.role);
 			this.settle();
 		}
+		if (message.type === 'annotations_changed') this.onAnnotationsChanged();
 		if (message.type === 'presence_left' && message.user_id) {
 			this.peers.delete(message.user_id);
 			this.emitPeers();

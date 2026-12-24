@@ -11,4 +11,5 @@ function reaches(role: ShareRole | null, needed: ShareRole): boolean {
 }
 
 export const canEdit = (role: ShareRole | null) => reaches(role, 'editor');
+export const canAnnotate = (role: ShareRole | null) => reaches(role, 'annotator');
 export const canComment = (role: ShareRole | null) => reaches(role, 'commenter');

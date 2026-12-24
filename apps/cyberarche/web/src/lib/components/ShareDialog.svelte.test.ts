@@ -136,6 +136,27 @@ describe('ShareDialog', () => {
 		expect(sharing.grant).toHaveBeenCalledWith('u-ada', 'editor');
 	});
 
+	it('gives someone the level Annotate, now or later', () => {
+		orgUsersStub.current.users = [USER('u-ada')];
+		const grants = [{ user_id: 'u-bob', role: 'viewer', granted_at: '2026-01-01T00:00:00Z' }];
+		const sharing = sharingStub({ grants });
+		render(sharing);
+
+		type('ada');
+		find<HTMLButtonElement>('invite-user-option')!.click();
+		const choose = (testid: string) => {
+			const select = find<HTMLSelectElement>(testid)!;
+			select.value = 'annotator';
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+		};
+		choose('invite-role');
+		submitInvite();
+		expect(sharing.grant).toHaveBeenCalledWith('u-ada', 'annotator');
+		choose('grant-role');
+		expect(sharing.setRole).toHaveBeenCalledWith('u-bob', 'annotator');
+	});
+
 	it('selecting with the keyboard fills the invite target', () => {
 		orgUsersStub.current.users = [USER('u-ada'), USER('u-bob')];
 		const sharing = sharingStub();

@@ -76,7 +76,7 @@
 	let memberInviteTarget = $state<string | null>(null);
 	let memberInviteRole = $state<ShareRole>('editor');
 
-	const MEMBER_ROLES: ShareRole[] = ['owner', 'editor', 'commenter', 'viewer'];
+	const MEMBER_ROLES: ShareRole[] = ['owner', 'editor', 'annotator', 'commenter', 'viewer'];
 	const filteredMembers = $derived.by(() => {
 		const q = memberSearch.trim().toLowerCase();
 		const all = members?.members ?? [];

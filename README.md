@@ -48,8 +48,9 @@ Current behavior is spec-driven; each item below maps to a capability under
 - **Knowledge & search** — a per-workspace RAG knowledge base, full-text
   **search** (⌘K), and **workspace chat** (Q&A grounded in the workspace).
 - **Collaboration** — realtime CRDT editing, live cursors/presence, comments,
+  **highlights and notes** on selected text that stay apart from the content,
   **version history** with diff/restore, sharing & permissions (Owner/Editor/
-  Commenter/Viewer on workspaces, teamspaces, folders and documents + shareable links), teamspaces, folders, favorites, and a
+  Annotator/Commenter/Viewer on workspaces, teamspaces, folders and documents + shareable links), teamspaces, folders, favorites, and a
   **breadcrumb path** (workspace / teamspace / folder / parent documents) for
   navigating an open document's location.
 - **Notifications** — an in-app inbox with per-user preferences, delivery

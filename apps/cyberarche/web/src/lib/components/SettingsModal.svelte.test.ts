@@ -275,6 +275,16 @@ describe('SettingsModal', () => {
 		expect(memberStubs.members!.invite).toHaveBeenCalledWith('grace', 'editor');
 	});
 
+	it('offers the role annotator wherever a member gets one', () => {
+		memberStubs.members = membersStub(true, [MEMBER('ada', 'owner')]);
+		memberStubs.roster = stub({ users: [ORG_USER('grace')], total: 1, truncated: false });
+		openMembersTab();
+		for (const testid of ['member-invite-role', 'member-role', 'org-roster-add-role']) {
+			const select = target.querySelector<HTMLSelectElement>(`[data-testid="${testid}"]`)!;
+			expect([...select.options].map((option) => option.value), testid).toContain('annotator');
+		}
+	});
+
 	it('org roster lists every org user with email, status chip, and count', () => {
 		memberStubs.roster = stub({
 			users: [ORG_USER('ada'), ORG_USER('grace', 'grace@acme.dev', false), ORG_USER('anon', null)],

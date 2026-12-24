@@ -85,6 +85,7 @@
 			/>
 			<select class="input role" bind:value={inviteRole} data-testid="ts-invite-role">
 				<option value="editor">Editor</option>
+				<option value="annotator">Annotator</option>
 				<option value="viewer">Viewer</option>
 				<option value="owner">Owner</option>
 			</select>

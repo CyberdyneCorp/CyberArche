@@ -41,6 +41,16 @@
 	--blue: oklch(0.58 0.11 250);
 	--ok: oklch(0.6 0.13 150);
 
+	/* annotations: a tint behind the text and a line that stands out from the page */
+	--note-yellow: #fff0a8;
+	--note-yellow-line: #8f6b00;
+	--note-green: #d3f3d6;
+	--note-green-line: #2b7a3f;
+	--note-blue: #d6e9ff;
+	--note-blue-line: #2766a8;
+	--note-pink: #ffdfee;
+	--note-pink-line: #b03a77;
+
 	/* elevation */
 	--sh1: 0 1px 2px rgba(35, 28, 18, 0.06), 0 1px 6px rgba(35, 28, 18, 0.05);
 	--sh2: 0 4px 14px rgba(35, 28, 18, 0.1), 0 1px 3px rgba(35, 28, 18, 0.08);
@@ -84,6 +94,15 @@
 	--teal: oklch(0.72 0.09 190);
 	--blue: oklch(0.7 0.1 250);
 	--ok: oklch(0.72 0.12 150);
+
+	--note-yellow: #3b310b;
+	--note-yellow-line: #d9b63a;
+	--note-green: #1a3a23;
+	--note-green-line: #5fbf7c;
+	--note-blue: #1a344d;
+	--note-blue-line: #6fb0ee;
+	--note-pink: #4a2538;
+	--note-pink-line: #e884b4;
 
 	--sh1: 0 1px 2px rgba(0, 0, 0, 0.3);
 	--sh2: 0 4px 14px rgba(0, 0, 0, 0.4);
@@ -233,10 +252,99 @@ textarea {
 	text-underline-offset: 2px;
 }
 
+/* Annotations, painted over the text (see lib/editor/highlights.ts). */
+::highlight(annotation-yellow),
+::highlight(annotation-yellow-changed) {
+	background-color: var(--note-yellow);
+	text-decoration: underline 2px var(--note-yellow-line);
+}
+::highlight(annotation-green),
+::highlight(annotation-green-changed) {
+	background-color: var(--note-green);
+	text-decoration: underline 2px var(--note-green-line);
+}
+::highlight(annotation-blue),
+::highlight(annotation-blue-changed) {
+	background-color: var(--note-blue);
+	text-decoration: underline 2px var(--note-blue-line);
+}
+::highlight(annotation-pink),
+::highlight(annotation-pink-changed) {
+	background-color: var(--note-pink);
+	text-decoration: underline 2px var(--note-pink-line);
+}
+::highlight(annotation-yellow-changed),
+::highlight(annotation-green-changed),
+::highlight(annotation-blue-changed),
+::highlight(annotation-pink-changed) {
+	text-decoration-style: dashed;
+}
+::highlight(annotation-active),
+::highlight(annotation-draft) {
+	background-color: var(--accbg2);
+	color: var(--tx);
+}
+.annotation-swatch {
+	width: 24px;
+	height: 24px;
+	flex-shrink: 0;
+	border: 2px solid;
+	border-radius: 50%;
+	cursor: pointer;
+}
+.annotation-swatch[role='img'] {
+	cursor: default;
+}
+.annotation-swatch[data-colour='yellow'] {
+	background: var(--note-yellow);
+	border-color: var(--note-yellow-line);
+}
+.annotation-swatch[data-colour='green'] {
+	background: var(--note-green);
+	border-color: var(--note-green-line);
+}
+.annotation-swatch[data-colour='blue'] {
+	background: var(--note-blue);
+	border-color: var(--note-blue-line);
+}
+.annotation-swatch[data-colour='pink'] {
+	background: var(--note-pink);
+	border-color: var(--note-pink-line);
+}
+.annotation-popover {
+	position: absolute;
+	z-index: 40;
+	width: 280px;
+	padding: 10px 12px;
+	background: var(--bg1);
+	border: 1px solid var(--line2);
+	border-radius: var(--r-block);
+	box-shadow: var(--sh2);
+}
+.annotation-popover [role='alert'] {
+	margin: 0;
+	padding-left: 8px;
+	border-left: 3px solid var(--rose);
+}
+
 /* PDF export = browser print: show only the document canvas (title + blocks),
  * hiding the sidebar, top bar, agent panel, dialogs, and toasts. Math, mermaid,
  * and images print as rendered on screen. */
 @media print {
+	.annotation-popover {
+		display: none;
+	}
+	:root,
+	:root[data-theme='dark'] {
+		--note-yellow: transparent;
+		--note-yellow-line: transparent;
+		--note-green: transparent;
+		--note-green-line: transparent;
+		--note-blue: transparent;
+		--note-blue-line: transparent;
+		--note-pink: transparent;
+		--note-pink-line: transparent;
+	}
 	body * {
 		visibility: hidden;
 	}

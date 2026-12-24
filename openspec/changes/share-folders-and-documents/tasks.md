@@ -95,9 +95,9 @@ Left:
 
 ## 9. Pull request: annotations in the web app
 
-- [ ] 9.1 Pure anchor resolution with cases for typing before, inside and after, repeated text, split, join, block move, deletion, undo and version restore
-- [ ] 9.2 Map between source offsets and rendered nodes
-- [ ] 9.3 Highlight layer, selection menu for annotators, note popover, side panel with detached annotations and re-attaching
-- [ ] 9.4 Offer Annotate in the Share dialog and member settings
-- [ ] 9.5 Keyboard access and contrast of the four colours in light and dark
-- [ ] 9.6 Browser test: an annotator highlights without being able to type; an editor changes the paragraph; the highlight stays
+- [x] 9.1 Pure anchor resolution with cases for typing before, inside and after, repeated text, split, join, block move, deletion, undo and version restore
+- [x] 9.2 Map between source offsets and rendered nodes
+- [x] 9.3 Highlight layer, selection menu for annotators, note popover, side panel with detached annotations and re-attaching
+- [x] 9.4 Offer Annotate in the Share dialog and member settings
+- [x] 9.5 Keyboard access and contrast of the four colours in light and dark
+- [x] 9.6 Browser test: an annotator highlights without being able to type; an editor changes the paragraph; the highlight stays

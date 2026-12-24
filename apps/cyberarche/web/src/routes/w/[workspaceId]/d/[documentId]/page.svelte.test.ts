@@ -2,6 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
+import * as annotationsApi from '$lib/api/annotations';
 import * as documentsApi from '$lib/api/documents';
 import { ApiError } from '$lib/api/http';
 import type { ShareRole } from '$lib/api/sharing';
@@ -27,6 +28,10 @@ vi.mock('$lib/viewmodels/session.svelte', () => ({
 vi.mock('$lib/viewmodels/document-tree.svelte', () => ({ documentTree: { rename: vi.fn() } }));
 vi.mock('$lib/viewmodels/connectors.svelte', () => ({
 	createConnectors: () => ({ load: vi.fn(), items: [], tools: [] })
+}));
+vi.mock('$lib/api/annotations', async (original) => ({
+	...(await original<typeof annotationsApi>()),
+	listAnnotations: vi.fn(async () => [])
 }));
 vi.mock('$lib/viewmodels/sharing.svelte', () => ({
 	createSharing: () => ({ load: vi.fn(), commentsFor: () => [] })
@@ -192,6 +197,23 @@ describe('document page by level of access', () => {
 		expect(find('history-restore') === null).toBe(readOnly);
 		const panel = find('agent-panel')!;
 		expect(panel.querySelector('input[type="file"]') === null).toBe(readOnly);
+	});
+
+	it('reads the annotations at first, on each connection, and when they change', async () => {
+		await open('viewer');
+		const reads = () => vi.mocked(annotationsApi.listAnnotations).mock.calls.length;
+		expect(reads()).toBe(1);
+		FakeSocket.last.access('viewer');
+		FakeSocket.last.state('text');
+		expect(reads()).toBe(2);
+		FakeSocket.last.onmessage!({ data: JSON.stringify({ type: 'annotations_changed' }) });
+		flushSync();
+		expect(reads()).toBe(3);
+
+		expect(find('annotations-panel')).toBeNull();
+		find('annotations-toggle')!.click();
+		flushSync();
+		expect(find('annotations-panel')).not.toBeNull();
 	});
 
 	it('tells of edits that were not saved and copies the text', async () => {

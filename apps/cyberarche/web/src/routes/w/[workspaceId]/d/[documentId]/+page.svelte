@@ -10,6 +10,7 @@
 	import { ApiError } from '$lib/api/http';
 	import AgentPanel from '$lib/components/AgentPanel.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
+	import AnnotationsPanel from '$lib/components/annotations/AnnotationsPanel.svelte';
 	import BacklinksPanel from '$lib/components/BacklinksPanel.svelte';
 	import BlockEditor from '$lib/components/editor/BlockEditor.svelte';
 	import { registerBuiltinBlocks } from '$lib/editor/blocks';
@@ -19,6 +20,7 @@
 	import UnsentEditsNotice from '$lib/components/UnsentEditsNotice.svelte';
 	import { historyModal } from '$lib/viewmodels/historyModal.svelte';
 	import { createAgentPanel, type AgentPanelVM } from '$lib/viewmodels/agent.svelte';
+	import { createAnnotations, type AnnotationsVM } from '$lib/viewmodels/annotations.svelte';
 	import { createConnectors, type ConnectorsVM } from '$lib/viewmodels/connectors.svelte';
 	import { documentTree } from '$lib/viewmodels/document-tree.svelte';
 	import { colorFor, createEditor, type EditorVM } from '$lib/viewmodels/editor.svelte';
@@ -70,6 +72,8 @@
 	let editor = $state<EditorVM | null>(null);
 	let agent = $state<AgentPanelVM | null>(null);
 	let agentOpen = $state(false);
+	let annotations = $state<AnnotationsVM | null>(null);
+	let annotationsOpen = $state(false);
 	let sharing = $state<SharingVM | null>(null);
 	let shareOpen = $state(false);
 	let exportOpen = $state(false);
@@ -121,6 +125,7 @@
 				// long after a 15-minute access token has expired.
 				instance = createEditor(id, session, session.userId ?? 'me', loaded.role ?? null);
 				editor = instance;
+				annotations = createAnnotations(instance);
 			}
 		});
 
@@ -128,7 +133,14 @@
 			cancelled = true;
 			instance?.destroy();
 			editor = null;
+			annotations = null;
 		};
+	});
+
+	// Again on each connection, and when the server tells of a change.
+	$effect(() => {
+		void editor?.annotationsRevision;
+		void annotations?.load();
 	});
 
 	const readOnly = $derived(editor?.readOnly ?? true);
@@ -181,6 +193,16 @@
 					class:chip-accent={editor?.status === 'connected'}
 					data-testid="sync-status">{statusLabel}</span
 				>
+				{#if annotations}
+					<button
+						class="btn btn-secondary export"
+						data-testid="annotations-toggle"
+						title="Highlights and notes"
+						aria-expanded={annotationsOpen}
+						onclick={() => (annotationsOpen = !annotationsOpen)}
+						>Notes{annotations.count ? ` (${annotations.count})` : ''}</button
+					>
+				{/if}
 				<button
 					class="btn btn-secondary export"
 					data-testid="save-template"
@@ -228,11 +250,20 @@
 				data-testid="doc-title"
 			/>
 			{#if editor}
-				<BlockEditor {editor} {sharing} />
+				<BlockEditor {editor} {sharing} {annotations} />
 			{/if}
 			<BacklinksPanel documentId={doc.id} />
 		</div>
 	</article>
+	{#if annotations && (annotationsOpen || annotations.attaching)}
+		<AnnotationsPanel
+			{annotations}
+			onclose={() => {
+				annotationsOpen = false;
+				annotations?.stopAttaching();
+			}}
+		/>
+	{/if}
 	{#if agentOpen && agent}
 		<AgentPanel
 			{agent}
