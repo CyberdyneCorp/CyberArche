@@ -81,7 +81,6 @@ export function createEditor(
 	let denied = $state(false);
 	const readOnly = $derived(denied || !canEdit(role));
 	let unsentEdits = $state(false);
-	let synced = false;
 	let replica: Replica | null = null; // what blocks write to while read-only
 	let slashFor = $state<string | null>(null); // block id with an open slash menu
 	let slashQuery = $state('');
@@ -134,11 +133,10 @@ export function createEditor(
 		role = next;
 		denied = false;
 		if (readOnly) closeEditing();
-		else if (synced) vm.ensureNotEmpty();
+		else if (provider.synced) vm.ensureNotEmpty();
 	};
 	provider.onSynced = () => {
 		// Seed an empty document only once the server state is known.
-		synced = true;
 		vm.ensureNotEmpty();
 	};
 

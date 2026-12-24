@@ -59,6 +59,7 @@ Left:
 - [x] 5.3 Provider: wait for the level before sending; keep offline edits of a person who lost Write
 - [x] 5.4 Editor: title, text, gutter, tail, paste, drag, menus and every block honour read-only; no paragraph added to an empty document
 - [x] 5.5 Regression tests: a viewer sends no update frame; a viewer cannot type in the title or a block; browser test with two people and a change of role
+- [x] 5.6 After review: the role after a refused edit, unsaved edits when all access ends, reconnecting to an empty document, a title that could not be saved, token expiry while offline; tests that blocks and panels follow the role
 
 ## 6. Pull request: folder sharing in the backend (needs 2, 3, 4)
 

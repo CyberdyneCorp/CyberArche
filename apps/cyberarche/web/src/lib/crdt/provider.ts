@@ -9,7 +9,9 @@
  * server sends the caller's role and its full state (merged in), and an editor
  * pushes the full local state back — CRDT semantics make the exchange convergent
  * and idempotent; the server's compaction keeps the log bounded. Someone who may
- * not edit sends no update; edits they still hold are reported as unsent.
+ * not edit sends no update; edits they still hold are reported as unsent. The
+ * server sends every update it stored to all clients, including the one it came
+ * from, which is how the provider knows that an edit arrived.
  */
 
 import * as Y from 'yjs';
@@ -42,6 +44,7 @@ export type ProviderStatus = 'connecting' | 'connected' | 'offline';
  * once when the server rejects it. */
 export interface TokenSource {
 	getAccessToken(): string | null;
+	/** False when the session has ended. Rejects when that could not be found out. */
 	tryRefresh(): Promise<boolean>;
 }
 
@@ -87,9 +90,10 @@ export class ArcheProvider {
 	onAccess: (role: ShareRole) => void = () => {};
 	/** Whether the document holds edits that the server will not take. */
 	onUnsent: (unsent: boolean) => void = () => {};
-	/** Fires once, after the server's initial state has been applied. */
+	/** Fires once per connection, after the server's state has been applied. */
 	onSynced: () => void = () => {};
-	private synced = false;
+	/** Whether any connection has sent the server's state. */
+	private everSynced = false;
 	/** Whether the role on this connection is settled, by an `access` message or,
 	 * from a server without them, by the first state. */
 	private settled = false;
@@ -99,6 +103,9 @@ export class ArcheProvider {
 	private writable = false;
 	/** Local edits were made that no connection has taken. */
 	private unsent = false;
+	/** The last update with local edits that was written to a connection and has not
+	 * come back. Updates are stored in order, so the earlier ones need no record. */
+	private unconfirmed: Uint8Array | null = null;
 
 	private socket: WebSocket | null = null;
 	private closed = false;
@@ -125,6 +132,11 @@ export class ArcheProvider {
 		this.doc = doc ?? new Y.Doc();
 		this.doc.on('update', this.handleLocalUpdate);
 		this.connect();
+	}
+
+	/** Whether the document includes the state that this connection started with. */
+	get synced(): boolean {
+		return this.stateReceived;
 	}
 
 	private wsUrl(): string {
@@ -237,10 +249,11 @@ export class ArcheProvider {
 				this.deny();
 			})
 			.catch(() => {
+				// The session may still be good: the server could not be asked.
 				this.refreshing = false;
-				if (!this.closed) {
-					this.reconnectTimer = setTimeout(() => this.connect(), RECONNECT_DELAY_MS);
-				}
+				if (this.closed) return;
+				this.setStatus('offline');
+				this.scheduleReconnect();
 			});
 	}
 
@@ -268,16 +281,18 @@ export class ArcheProvider {
 	private handleUpdate(update: Uint8Array): void {
 		if (!this.settled) this.settle(); // no `access` message: an older server
 		const isFullState = !this.stateReceived;
-		const hadContent = this.synced || this.unsent;
+		const hadContent = this.everSynced || this.unsent;
 		this.stateReceived = true;
+		if (this.unconfirmed && equalBytes(this.unconfirmed, update)) this.unconfirmed = null;
 		Y.applyUpdate(this.doc, update, 'remote');
 		// Compared with what the server holds, since edits written to a connection
 		// that was already dead look sent.
 		if (isFullState && hadContent && !this.writable) {
+			this.unconfirmed = null;
 			this.setUnsent(holdsMoreThan(this.doc, update));
 		}
-		if (!this.synced) {
-			this.synced = true;
+		if (isFullState) {
+			this.everSynced = true;
 			this.onSynced();
 		}
 	}
@@ -305,14 +320,16 @@ export class ArcheProvider {
 		const wasWritable = this.writable;
 		this.writable = canEdit(this.role);
 		if (!this.writable || wasWritable) return;
-		this.sendUpdate(Y.encodeStateAsUpdate(this.doc));
+		const state = Y.encodeStateAsUpdate(this.doc);
+		this.sendUpdate(state);
+		if (this.unsent || this.unconfirmed) this.unconfirmed = state;
 		this.setUnsent(false);
 	}
 
 	private deny(): void {
 		this.writable = false;
 		this.onDenied();
-		this.setUnsent(this.unsent);
+		this.setUnsent(this.unsent || this.unconfirmed !== null);
 	}
 
 	private setUnsent(unsent: boolean): void {
@@ -332,6 +349,7 @@ export class ArcheProvider {
 		if (origin === 'remote') return; // don't echo server frames back
 		if (this.writable && this.socket?.readyState === WebSocket.OPEN) {
 			this.sendUpdate(update);
+			this.unconfirmed = update;
 			return;
 		}
 		// An editor's full state syncs on reconnect; for anyone else it stays here.
@@ -373,6 +391,10 @@ function concat(kind: number, payload: Uint8Array): Uint8Array {
 	frame[0] = kind;
 	frame.set(payload, 1);
 	return frame;
+}
+
+function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+	return a.length === b.length && a.every((byte, index) => byte === b[index]);
 }
 
 /** Whether `doc`, which `state` was applied to, has edits or deletions that are

@@ -4,8 +4,9 @@
 //! stored and broadcast, and `0x01` is presence, which is only broadcast. Text
 //! frames are JSON messages from the server, and clients ignore those they do not
 //! know. A client first gets its role as `{"type":"access","role":"viewer"}`, then
-//! the current document. It gets its role again when that changes, and
-//! `{"type":"annotations_changed"}` when it should read the annotations again.
+//! the current document. It gets its role again when that changes or an edit was
+//! refused, and `{"type":"annotations_changed"}` when it should read the
+//! annotations again.
 //!
 //! The token travels as a WebSocket subprotocol (`bearer, <token>`) and never in
 //! the URL, which ends up in logs (security audit F-012).
@@ -294,6 +295,7 @@ async fn connect(
         caller,
         peer,
         role,
+        refused: false,
     };
     Ok((connection, current))
 }
@@ -305,6 +307,9 @@ struct Connection {
     peer: Peer,
     /// What the client was last told.
     role: Role,
+    /// Whether an edit was refused since then. The client is read-only from there on
+    /// until it is told a role, even if that is the same as before.
+    refused: bool,
 }
 
 impl Connection {
@@ -359,9 +364,9 @@ impl Connection {
         Ok(Message::Ping(Bytes::new()))
     }
 
-    /// Returns what to tell the client when its role has changed, and fails with the
-    /// code to close with. Access is not kept on an unknown answer: the client
-    /// connects again, which checks it anew.
+    /// Returns what to tell the client when its role has changed or an edit was
+    /// refused, and fails with the code to close with. Access is not kept on an
+    /// unknown answer: the client connects again, which checks it anew.
     async fn check_access(&mut self) -> Result<Option<Message>, u16> {
         let realtime = &self.state.cases.realtime;
         let check = realtime.check_access(&self.caller, &self.document);
@@ -373,13 +378,14 @@ impl Connection {
             CLOSE_INTERNAL => CLOSE_TRY_AGAIN,
             code => code,
         })?;
+        let refused = std::mem::take(&mut self.refused);
         let told = std::mem::replace(&mut self.role, role);
-        Ok((role != told).then(|| access_notice(role)))
+        Ok((refused || role != told).then(|| access_notice(role)))
     }
 
     /// Returns what to answer. Unknown frames are ignored, so that newer clients
     /// can send them.
-    async fn handle(&self, message: Message) -> AppResult<Option<Message>> {
+    async fn handle(&mut self, message: Message) -> AppResult<Option<Message>> {
         let Message::Binary(frame) = message else {
             return Ok(None);
         };
@@ -394,13 +400,17 @@ impl Connection {
         }
     }
 
-    /// The client gets its own update back over the bus, which does no harm.
-    async fn apply(&self, update: &[u8]) -> AppResult<Option<Message>> {
+    /// The client gets its own update back over the bus, which tells it that the
+    /// update was stored.
+    async fn apply(&mut self, update: &[u8]) -> AppResult<Option<Message>> {
         let realtime = &self.state.cases.realtime;
         let applied = realtime.apply(&self.caller, &self.document, update, None);
         let name = match applied.await {
             Ok(()) => return Ok(None),
-            Err(AppError::Domain(DomainError::NotAuthorized(_))) => "NotAuthorized",
+            Err(AppError::Domain(DomainError::NotAuthorized(_))) => {
+                self.refused = true;
+                "NotAuthorized"
+            }
             Err(AppError::Domain(DomainError::ValidationFailed(_))) => "ValidationFailed",
             Err(error) => return Err(error),
         };

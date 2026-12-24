@@ -620,6 +620,67 @@ describe('ArcheProvider access', () => {
 		provider.destroy();
 	});
 
+	it('reports edits over a dead connection when all access was taken away', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { unsent } = open(provider);
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		socket.state(docWith('content'));
+		type(provider, 'stored ');
+		type(provider, 'lost '); // written to the socket, never received
+		socket.message(socket.updates[1].slice().buffer); // only the first came back
+
+		reconnect(socket).serverClose(4403);
+
+		expect(unsent).toHaveBeenLastCalledWith(true);
+		provider.destroy();
+	});
+
+	it('reports nothing when access ends after every edit was stored', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { unsent } = open(provider);
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		socket.state(docWith('content'));
+		type(provider, 'two ');
+		type(provider, 'edits ');
+		socket.message(socket.updates[2].slice().buffer); // stored in order
+
+		socket.serverClose(4403);
+
+		expect(unsent).toHaveBeenLastCalledWith(false);
+		provider.destroy();
+	});
+
+	it('reports nothing to an editor who changed nothing and lost all access', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { unsent } = open(provider);
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		socket.state(docWith('content'));
+		socket.serverClose(4403); // before the state it pushed came back
+		expect(unsent).toHaveBeenLastCalledWith(false);
+		provider.destroy();
+	});
+
+	it('offline edits count as stored once the pushed state came back', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens(), undefined, 'editor');
+		const { unsent } = open(provider);
+		type(provider, 'offline');
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		const next = reconnect(socket); // the push was lost with the connection
+		next.access('editor');
+		next.message(next.updates[0].slice().buffer);
+		next.serverClose(4403);
+		expect(unsent).toHaveBeenLastCalledWith(false);
+		provider.destroy();
+	});
+
 	it('reports edits refused before the change of role was told', () => {
 		const provider = new ArcheProvider('doc-1', liveTokens());
 		const { unsent } = open(provider);
@@ -652,7 +713,7 @@ describe('ArcheProvider access', () => {
 describe('ArcheProvider teardown', () => {
 	afterEach(() => vi.useRealTimers());
 
-	it('a refresh network failure retries after the base delay', async () => {
+	it('a refresh network failure backs off, without denying access', async () => {
 		vi.useFakeTimers();
 		const tokens = {
 			getAccessToken: () => SPENT,
@@ -661,12 +722,47 @@ describe('ArcheProvider teardown', () => {
 			})
 		};
 		const provider = new ArcheProvider('doc-1', tokens);
+		const denied = vi.fn();
+		provider.onDenied = denied;
 		await vi.advanceTimersByTimeAsync(0); // flush the rejection
+		expect(provider.status).toBe('offline');
 		expect(tokens.tryRefresh).toHaveBeenCalledTimes(1);
 		expect(FakeSocket.instances).toHaveLength(0); // never dialed a dead token
 
 		await vi.advanceTimersByTimeAsync(1500);
 		expect(tokens.tryRefresh).toHaveBeenCalledTimes(2); // kept trying
+		await vi.advanceTimersByTimeAsync(1500);
+		expect(tokens.tryRefresh).toHaveBeenCalledTimes(2); // the delay doubled
+		expect(denied).not.toHaveBeenCalled();
+		provider.destroy();
+	});
+
+	it('sends what was typed offline once the token can be refreshed again', async () => {
+		vi.useFakeTimers();
+		let token = LIVE;
+		let online = false;
+		const tokens = {
+			getAccessToken: () => token,
+			tryRefresh: vi.fn(async () => {
+				if (!online) throw new Error('network down');
+				token = jwt(7200);
+				return true;
+			})
+		};
+		const provider = new ArcheProvider('doc-1', tokens, undefined, 'editor');
+		token = SPENT;
+		FakeSocket.instances[0].handshakeFailed();
+		provider.doc.getText('t').insert(0, 'typed offline');
+		await vi.advanceTimersByTimeAsync(60_000);
+
+		online = true;
+		await vi.advanceTimersByTimeAsync(20_000);
+		const socket = FakeSocket.instances[1];
+		socket.open();
+		socket.access('editor');
+		const server = new Y.Doc();
+		Y.applyUpdate(server, socket.updates[0].slice(1));
+		expect(server.getText('t').toString()).toBe('typed offline');
 		provider.destroy();
 	});
 

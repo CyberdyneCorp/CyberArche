@@ -484,6 +484,36 @@ describe('editor ViewModel — access', () => {
 		expect(vm.blocks.map((b) => b.type)).toEqual(['paragraph']);
 	});
 
+	it('after a reconnect, waits for the new content before adding a paragraph', () => {
+		vi.useFakeTimers();
+		const vm = editor(null);
+		const reconnect = () => {
+			lastSocket().onclose!({ code: 1006 } as CloseEvent);
+			vi.advanceTimersByTime(1500);
+		};
+		lastSocket().onmessage!(access('viewer'));
+		lastSocket().onmessage!(syncFrame());
+
+		// Meanwhile the owner wrote the content and gave Write.
+		reconnect();
+		lastSocket().onmessage!(access('editor'));
+		expect(vm.blocks).toHaveLength(0);
+		lastSocket().onmessage!(contentFrame('written by the owner'));
+		expect(vm.blocks.map((b) => b.data.text)).toEqual(['written by the owner']);
+		vm.destroy();
+
+		// Still empty: the paragraph comes with the content of the new connection.
+		const empty = editor(null);
+		lastSocket().onmessage!(access('viewer'));
+		lastSocket().onmessage!(syncFrame());
+		reconnect();
+		lastSocket().onmessage!(access('editor'));
+		lastSocket().onmessage!(syncFrame());
+		expect(empty.blocks.map((b) => b.type)).toEqual(['paragraph']);
+		empty.destroy();
+		vi.useRealTimers();
+	});
+
 	it('no command changes the document of a reader', () => {
 		const vm = editor('viewer');
 		lastSocket().onmessage!(contentFrame('kept'));

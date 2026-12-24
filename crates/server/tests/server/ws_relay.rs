@@ -34,8 +34,11 @@ async fn update_is_broadcast_to_other_peer() {
     first.update().await;
     second.update().await;
 
-    first.send_update(&edit("b1", "hello from first")).await;
+    let sent = edit("b1", "hello from first");
+    first.send_update(&sent).await;
     let update = second.update().await;
+    // The sender takes its own bytes coming back as the sign that they were stored.
+    assert_eq!(first.update().await, sent);
     let expected = [("b1".to_owned(), "hello from first".to_owned())];
     assert_eq!(blocks_after(&[&update]), expected);
 }
@@ -253,6 +256,30 @@ async fn a_changed_role_is_told_once_on_the_open_connection() {
     alice.delete(&format!("{grants}/carol")).await;
     assert_eq!(carol.notice().await, access("viewer"));
     carol.send_update(&edit("b2", "too late")).await;
+    assert_eq!(carol.notice().await["error"], "NotAuthorized");
+}
+
+/// Regression: when Write was given back before the next check, the role looked
+/// unchanged and the client was never told that it may edit again.
+#[tokio::test]
+async fn the_role_is_told_again_after_a_refused_edit() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, document) = live_document(&alice).await;
+    let url = attentive(&service, service.container.cases.clone()).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    let mut carol = connect(&url, &document, "carol").await;
+
+    // The role stays the same, as it does for a check that missed both changes.
+    for _ in 0..2 {
+        carol.send_update(&edit("b1", "refused")).await;
+        assert_eq!(carol.notice().await["error"], "NotAuthorized");
+        let viewer = json!({"type": "access", "role": "viewer"});
+        assert_eq!(carol.notice().await, viewer);
+    }
+    // Once is enough: after more checks, the next message is the answer to this.
+    tokio::time::sleep(SOON * 3).await;
+    carol.send_update(&edit("b1", "refused")).await;
     assert_eq!(carol.notice().await["error"], "NotAuthorized");
 }
 

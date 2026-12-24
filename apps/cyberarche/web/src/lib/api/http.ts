@@ -14,7 +14,8 @@ export class ApiError extends Error {
 
 interface AuthHooks {
 	getAccessToken(): string | null;
-	/** Attempt a token refresh; true if a new access token is available. */
+	/** Attempt a token refresh; true if a new access token is available. Rejects when
+	 * the server could not be asked. */
 	tryRefresh(): Promise<boolean>;
 }
 

@@ -7,6 +7,7 @@
 		type DocumentWithRole,
 		type PathCrumb
 	} from '$lib/api/documents';
+	import { ApiError } from '$lib/api/http';
 	import AgentPanel from '$lib/components/AgentPanel.svelte';
 	import Breadcrumb from '$lib/components/Breadcrumb.svelte';
 	import BacklinksPanel from '$lib/components/BacklinksPanel.svelte';
@@ -65,6 +66,7 @@
 		}
 	}
 	let titleDraft = $state('');
+	const savedTitle = $derived(!doc || doc.title === 'Untitled' ? '' : doc.title);
 	let editor = $state<EditorVM | null>(null);
 	let agent = $state<AgentPanelVM | null>(null);
 	let agentOpen = $state(false);
@@ -113,7 +115,7 @@
 		getDocument(id).then((loaded) => {
 			if (cancelled) return;
 			doc = loaded;
-			titleDraft = loaded.title === 'Untitled' ? '' : loaded.title;
+			titleDraft = savedTitle;
 			if (session.getAccessToken()) {
 				// Pass the session itself, not a token snapshot: the WS reconnects
 				// long after a 15-minute access token has expired.
@@ -142,7 +144,9 @@
 			if (doc?.id === id) doc = { ...doc, title: next };
 		} catch (error) {
 			toasts.error((error as Error).message || "Couldn't rename the document");
-			if (doc?.id === id) titleDraft = title === 'Untitled' ? '' : title;
+			// After any other failure it stays, and leaving the field tries again.
+			const refused = readOnly || (error instanceof ApiError && error.status === 403);
+			if (refused && doc?.id === id) titleDraft = savedTitle;
 		}
 	}
 
@@ -218,7 +222,7 @@
 				class="title"
 				placeholder="Untitled"
 				readonly={readOnly}
-				bind:value={titleDraft}
+				bind:value={() => (readOnly ? savedTitle : titleDraft), (next) => (titleDraft = next)}
 				onblur={commitTitle}
 				onkeydown={(event) => event.key === 'Enter' && (event.target as HTMLInputElement).blur()}
 				data-testid="doc-title"

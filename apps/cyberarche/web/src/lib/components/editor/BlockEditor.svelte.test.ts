@@ -6,6 +6,8 @@ import type { ShareRole } from '$lib/api/sharing';
 import { registerBuiltinBlocks } from '$lib/editor/blocks';
 import { allBlockDefinitions } from '$lib/editor/registry';
 import { createEditor, type EditorVM } from '$lib/viewmodels/editor.svelte';
+import { documentTree } from '$lib/viewmodels/document-tree.svelte';
+import { linkIndex } from '$lib/viewmodels/link-index.svelte';
 import type { SharingVM } from '$lib/viewmodels/sharing.svelte';
 import BlockEditor from './BlockEditor.svelte';
 
@@ -229,6 +231,48 @@ describe('BlockEditor by level of access', () => {
 		expect(target.textContent).toContain('typed');
 		expect(FakeSocket.last.updates).toHaveLength(sent);
 		expect(editor.unsentEdits).toBe(false);
+	});
+
+	it('a block that keeps its content apart sends it once its reader may edit', () => {
+		open('viewer');
+		FakeSocket.last.access('editor');
+		const server = new Y.Doc();
+		const received = () => {
+			for (const sent of FakeSocket.last.updates) Y.applyUpdate(server, sent.slice(1));
+			return server;
+		};
+		expect(received().getMap('excalidraw:excalidraw').has('seed')).toBe(true);
+
+		const rows = find('database-block')[0].querySelectorAll('.cell').length;
+		find('db-add-row')[0].click();
+		flushSync();
+		expect(find('database-block')[0].querySelectorAll('.cell')).toHaveLength(rows + 1);
+		find('wb-tool-rect')[0].click();
+		flushSync();
+		const at = { bubbles: true, clientX: 200, clientY: 200 };
+		find('wb-canvas')[0].dispatchEvent(new MouseEvent('pointerdown', at));
+		flushSync();
+		expect(find('wb-shape')).toHaveLength(2);
+
+		const shapes = [...received().getMap<{ kind: string }>('wb:whiteboard').values()];
+		expect(shapes.map((shape) => shape.kind)).toEqual(['rect', 'rect']);
+		const stored = [...server.getMap<object>('db:database').values()];
+		expect(stored.filter((entry) => 'order' in entry)).toHaveLength(2); // the rows
+	});
+
+	it('a link to a missing page creates it, but not for a viewer', async () => {
+		const created = { id: 'new', workspace_id: 'ws-1' };
+		const create = vi.spyOn(documentTree, 'create').mockResolvedValue(created as never);
+		vi.spyOn(linkIndex, 'refresh').mockResolvedValue(undefined as never);
+		const link = { id: 'p', type: 'paragraph', data: { text: 'see [[Missing page]]' } };
+		open('viewer', [link]);
+
+		target.querySelector<HTMLElement>('.wikilink')!.click();
+		expect(create).not.toHaveBeenCalled();
+
+		FakeSocket.last.access('editor');
+		target.querySelector<HTMLElement>('.wikilink')!.click();
+		expect(create).toHaveBeenCalledWith('Missing page');
 	});
 
 	it('a viewer reads comments, and a commenter also writes them', () => {

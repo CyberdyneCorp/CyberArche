@@ -17,6 +17,15 @@ comments and annotations SHALL be offered from `commenter` and `annotator`.
 - **WHEN** an empty document is opened and the role has not arrived
 - **THEN** the editor SHALL NOT add a paragraph or send an update
 
+#### Scenario: Write is given while the reader is offline
+- **GIVEN** an empty document that got content meanwhile
+- **WHEN** the reader reconnects as an editor
+- **THEN** the editor SHALL NOT add a paragraph before it has that content
+
+#### Scenario: The title cannot be saved
+- **WHEN** saving a title fails for another reason than a refusal
+- **THEN** the typed title SHALL stay in the field
+
 #### Scenario: A block that prepares its content
 - **WHEN** a user with `viewer` opens a document with a whiteboard, a drawing or a
   database

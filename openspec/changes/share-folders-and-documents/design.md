@@ -238,8 +238,10 @@ owner removes it, as today.
   moves the document.
 - The live connection sends a text message `{"type":"access","role":"viewer"}`
   before the first document state, and again when the periodic check finds another
-  role. Losing Read closes the connection as today. Clients ignore text messages
-  they do not know, so a client from before this change keeps working.
+  role. The check also sends it after a refused edit, even if the role is the one
+  from before, because the client is read-only until it is told a role. Losing
+  Read closes the connection as today. Clients ignore text messages they do not
+  know, so a client from before this change keeps working.
 - The page starts with the role of the document response, and the `access` messages
   replace it. The web provider sends local state only after an `access` message of
   `editor` or above. If none came before the first state, the document's role
@@ -258,6 +260,16 @@ owner removes it, as today.
   because edits written to a connection that was already dead look sent. The same
   notice covers edits refused before the new role was told. If Write comes back
   while the page is still open, the edits are sent.
+- Someone who lost all access gets no state to compare with. The server sends every
+  stored update to all clients, also to the one it came from, so the provider keeps
+  the last local update until it comes back. If access ends before that, the notice
+  is shown.
+- An empty document gets its paragraph after the first state of the current
+  connection, because after a reconnect the local copy may be old.
+- A title that could not be saved stays in the field, and leaving the field tries
+  again. Only a refusal puts the old title back.
+- When the token cannot be refreshed because the server cannot be reached, the
+  session is kept and the connection is tried again. Only a refused refresh ends it.
 
 The server check on every update stays. The client state is only for display.
 
