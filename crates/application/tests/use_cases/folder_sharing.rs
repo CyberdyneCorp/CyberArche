@@ -388,7 +388,19 @@ async fn children_of_a_folder_are_listed_for_its_readers() {
     let shared = Shared::with(Role::Viewer).await;
     let folders = &shared.world.folders;
     let children = folders.children(&bob(), &shared.outer.id).await.unwrap();
-    assert_eq!(children, std::slice::from_ref(&shared.inner));
+    assert_eq!(children, [(shared.inner.clone(), Role::Viewer)]);
+    // Regression: nothing told clients about a stronger share further inside.
+    shared
+        .share(&shared.inner, &bob(), Role::Editor)
+        .await
+        .unwrap();
+    let children = folders.children(&bob(), &shared.outer.id).await.unwrap();
+    assert_eq!(children, [(shared.inner.clone(), Role::Editor)]);
+    let workspace = &shared.workspace.id;
+    let listed = folders.list_for_workspace(&bob(), workspace).await.unwrap();
+    let role = |id| listed.iter().find(|(folder, _)| folder.id == id).unwrap().1;
+    assert_eq!(role(shared.outer.id.clone()), Role::Viewer);
+    assert_eq!(role(shared.inner.id.clone()), Role::Editor);
     let hidden = folders.children(&carol(), &shared.outer.id).await;
     assert_fails!(hidden, NotFound);
 }

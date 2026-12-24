@@ -82,13 +82,13 @@ impl FolderUseCases {
         self.folders.relocate(&FolderMove { folder, to }).await
     }
 
-    /// The folders that the caller can access: those of their teamspaces, their own
-    /// private ones and those shared with them.
+    /// The folders that the caller can access, with their role: those of their
+    /// teamspaces, their own private ones and those shared with them.
     pub async fn list_for_workspace(
         &self,
         caller: &CallerContext,
         workspace: &WorkspaceId,
-    ) -> AppResult<Vec<Folder>> {
+    ) -> AppResult<Vec<(Folder, Role)>> {
         let folders = self
             .folders
             .list_for_workspace(&caller.tenant_id, workspace);
@@ -130,8 +130,12 @@ impl FolderUseCases {
         self.folders.delete_with_documents(&root, now).await
     }
 
-    /// The folders directly inside one that the caller may view.
-    pub async fn children(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Vec<Folder>> {
+    /// The folders directly inside one that the caller may view, with their role.
+    pub async fn children(
+        &self,
+        caller: &CallerContext,
+        id: &FolderId,
+    ) -> AppResult<Vec<(Folder, Role)>> {
         let (parent, _) = self.placement.visible_folder(caller, id).await?;
         let mut folders = self
             .folders

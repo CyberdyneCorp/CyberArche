@@ -76,6 +76,7 @@ Left:
 - [x] 6.6 Breadcrumb limited to what the caller can read
 - [x] 6.7 Mentions notify anyone who can read the document
 - [x] 6.8 Measure `document_roles` for 1 and 500 documents, with folders 10 deep; record the numbers in the pull request
+- [x] 6.9 After review: `role` in the lists of folders
 
 ## 7. Pull request: folder sharing in the web app
 

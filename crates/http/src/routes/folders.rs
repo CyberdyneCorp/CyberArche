@@ -95,7 +95,10 @@ async fn create(
     created(folder.await?)
 }
 
-async fn list_folders(session: Session, Path(id): Path<WorkspaceId>) -> Reply<Vec<FolderResponse>> {
+async fn list_folders(
+    session: Session,
+    Path(id): Path<WorkspaceId>,
+) -> Reply<Vec<FolderWithRoleResponse>> {
     let folders = &session.cases.folders;
     list(folders.list_for_workspace(&session.caller, &id).await?)
 }
@@ -105,7 +108,10 @@ async fn read(session: Session, Path(id): Path<FolderId>) -> Reply<FolderWithRol
     reply(folders.get_with_role(&session.caller, &id).await?)
 }
 
-async fn children(session: Session, Path(id): Path<FolderId>) -> Reply<Vec<FolderResponse>> {
+async fn children(
+    session: Session,
+    Path(id): Path<FolderId>,
+) -> Reply<Vec<FolderWithRoleResponse>> {
     let folders = &session.cases.folders;
     list(folders.children(&session.caller, &id).await?)
 }

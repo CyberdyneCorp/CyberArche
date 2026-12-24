@@ -513,7 +513,8 @@ documents. `role` is one of `viewer`, `commenter`, `annotator`, `editor`, `owner
 | Request | Needs | Answer |
 | --- | --- | --- |
 | `GET /folders/{id}` | Read | 200 folder with `role`, `owner_id` |
-| `GET /folders/{id}/folders` | Read | 200 `[folder]`, direct children |
+| `GET /folders/{id}/folders` | Read | 200 `[folder with role]`, direct children |
+| `GET /workspaces/{id}/folders` | signed in | as today, with `role` |
 | `GET /folders/{id}/documents` | Read | as today |
 | `GET /folders/{id}/grants` | Owner | 200 `[{user_id, role, granted_by, granted_at}]`, oldest first |
 | `POST /folders/{id}/grants` `{user_id, role}` | Owner | 201 grant; repeating changes the role; 422 not a member; 503 directory |
@@ -535,8 +536,9 @@ documents. `role` is one of `viewer`, `commenter`, `annotator`, `editor`, `owner
 `sources.kind` is `workspace`, `teamspace`, `folder`, `document`, `private_owner`
 or `link`. `name` is null when the caller cannot read that source. The folder
 object is today's plus `owner_id`, and `role` where stated. Every document and
-folder answer has `owner_id`, null for items in a teamspace. List responses other
-than shared folders do not carry `role`.
+folder answer has `owner_id`, null for items in a teamspace. Lists of folders carry
+`role`, because a folder inside a shared one can have a stronger share of its own.
+Lists of documents do not.
 
 An annotation is `{id, document_id, author_id, anchor, colour, note, created_at,
 updated_at}`.

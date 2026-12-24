@@ -228,16 +228,17 @@ impl AccessControl {
         Ok(roles.collect())
     }
 
-    /// The folders that the caller may at least view, in their order.
+    /// The folders that the caller may at least view, in their order, with their role.
     pub async fn visible_folders(
         &self,
         caller: &CallerContext,
         folders: Vec<Folder>,
-    ) -> AppResult<Vec<Folder>> {
+    ) -> AppResult<Vec<(Folder, Role)>> {
         let roles = self.folder_roles(caller, &folders).await?;
         let visible = folders.into_iter().zip(roles);
-        let visible = visible.filter(|(_, role)| role.is_some());
-        Ok(visible.map(|(folder, _)| folder).collect())
+        Ok(visible
+            .filter_map(|(folder, role)| Some((folder, role?)))
+            .collect())
     }
 
     /// Only folders of the caller's organization are found, so folder grants never

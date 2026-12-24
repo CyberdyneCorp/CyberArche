@@ -281,7 +281,8 @@ impl DocumentUseCases {
         let chain = above.chain(folder).take(MAX_CHAIN);
         let mut chain: Vec<_> = chain.map(|item| item.folder.clone()).collect();
         chain.reverse();
-        self.access.visible_folders(caller, chain).await
+        let visible = self.access.visible_folders(caller, chain).await?;
+        Ok(visible.into_iter().map(|(folder, _)| folder).collect())
     }
 
     /// The children that the caller may view.
