@@ -156,6 +156,24 @@ See the vault note *Infrastructure/Coolify/Coolify Deploy MCP Servers
   `tools/list` works, but every tool call reports "missing bearer token".
 - **The image has uid 1000.** Files in the existing blob volume belong to it.
 
+## Before releasing "the strongest access wins"
+
+A grant on a document used to replace what its user inherits, and could lower it.
+It now only adds, so some people gain access with that release. List them first,
+with ids and roles only:
+
+```bash
+docker exec -i <postgres container> \
+  sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < db/reports/grants_below_inherited_role.sql
+```
+
+The product owner looks at the result before the release. For a deliberate
+restriction, the owner of the document moves it out of the teamspace first. A row
+with `inherited_from = creator` gives a creator their own document back, and one
+with `may_be_link = t` may only be a leftover of an opened link. The report changes
+nothing and the release needs no migration, so going back needs no step: the grants
+are still stored and lower access again.
+
 ## Going back past migration `0023`
 
 Migration `0023` allows the role `annotator`. Versions from before it answer with

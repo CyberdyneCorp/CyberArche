@@ -81,14 +81,14 @@ async fn effective_role_is_the_strongest_of_workspace_and_teamspace() {
 }
 
 #[tokio::test]
-async fn document_grant_still_overrides_a_stronger_teamspace_role() {
+async fn a_document_grant_does_not_lower_a_stronger_teamspace_role() {
     let world = World::default();
     let workspace = world.workspace("WS").await;
     let team = world.teamspace(&workspace, "T").await;
     let document = world.team_document(&team, "Doc").await;
     add_member(&world, &team, &bob(), Role::Editor).await;
     world.grant(&document, &bob(), Role::Viewer).await;
-    assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+    world.edit(&bob(), &document).await.unwrap();
 }
 
 #[tokio::test]

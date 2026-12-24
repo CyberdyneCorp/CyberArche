@@ -17,9 +17,9 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 
 ## 2. Pull request: the strongest access wins (decision 1: yes)
 
-- [ ] 2.1 Add a read-only SQL report of document grants lower than the inherited role, with workspace, document and user ids; the operator runs it and the product owner sees the result before release
-- [ ] 2.2 Change the combination function; replace the tests of the override
-- [ ] 2.3 Regression test: a creator who holds a viewer grant on their own private document is its owner
+- [x] 2.1 Add a read-only SQL report of document grants lower than the inherited role, with workspace, document and user ids; the operator runs it and the product owner sees the result before release
+- [x] 2.2 Change the combination function; replace the tests of the override
+- [x] 2.3 Regression test: a creator who holds a viewer grant on their own private document is its owner
 - [ ] 2.4 Share dialog: explain that a lower role here does not reduce access from elsewhere
 
 ## 3. Pull request: owners, placement and moves (decision 2: only an owner)

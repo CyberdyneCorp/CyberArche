@@ -77,8 +77,9 @@ impl SharingUseCases {
         Ok(membership)
     }
 
-    /// Overrides a user's inherited role on one document. Owners cannot lower
-    /// their own role, so a document never loses its last owner this way.
+    /// Gives a user a role on one document. It adds to what they inherit and never
+    /// lowers it. Owners cannot give themselves a lower role, so a document never
+    /// loses its last owner this way.
     pub async fn grant_on_document(
         &self,
         caller: &CallerContext,
@@ -346,6 +347,7 @@ impl SharingUseCases {
         let visible = self.access.visible(caller, above).await?;
         let visible: HashSet<_> = visible.iter().map(|document| &document.id).collect();
         let is_listed = |document: &&Document| match spaces.place(caller, document) {
+            Place::Elsewhere => false,
             place @ Place::Teamspace { .. } => place.role().is_some(),
             Place::Private { is_owner } => {
                 let mut ancestors = ancestry.of(document).into_iter();

@@ -47,7 +47,7 @@ pub struct WorkspaceMembership {
     pub granted_at: DateTime<Utc>,
 }
 
-/// Document-level override of the inherited role.
+/// A role on one document, on top of what the user inherits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentGrant {
     pub document_id: DocumentId,
@@ -66,6 +66,8 @@ pub enum Place {
     },
     /// Outside any teamspace, where a workspace role gives nothing.
     Private { is_owner: bool },
+    /// In another organization, where only a grant on the document counts.
+    Elsewhere,
 }
 
 impl Place {
@@ -77,6 +79,7 @@ impl Place {
                 teamspace,
             } => workspace.max(teamspace),
             Self::Private { is_owner } => is_owner.then_some(Role::Owner),
+            Self::Elsewhere => None,
         }
     }
 }
@@ -91,9 +94,8 @@ pub struct DocumentAccess {
 }
 
 impl DocumentAccess {
-    /// A grant replaces the role from the place and may deliberately lower it. A
-    /// link only ever adds.
+    /// The strongest one counts: no source lowers what another gives.
     pub fn role(self) -> Option<Role> {
-        self.grant.or(self.place.role()).max(self.link)
+        self.place.role().max(self.grant).max(self.link)
     }
 }

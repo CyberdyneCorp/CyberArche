@@ -48,6 +48,9 @@ impl SpaceRoles {
     }
 
     pub(crate) fn place(&self, caller: &CallerContext, document: &Document) -> Place {
+        if document.tenant_id != caller.tenant_id {
+            return Place::Elsewhere;
+        }
         match &document.teamspace_id {
             Some(teamspace) => Place::Teamspace {
                 workspace: self.workspace(&document.workspace_id),

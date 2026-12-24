@@ -46,9 +46,9 @@ fn a_single_source_gives_its_role() {
     }
 }
 
-/// Every pair of sources, with every pair of roles.
+/// Every pair of sources, with every pair of roles: the order never matters.
 #[test]
-fn two_sources_combine() {
+fn the_stronger_of_two_sources_counts() {
     let none = team(None, None);
     let owned = Place::Private { is_owner: true };
     for one in ROLES {
@@ -61,12 +61,20 @@ fn two_sources_combine() {
                     access(team(a, b), None, None),
                     strongest,
                 ),
-                ("workspace, grant", access(team(a, None), b, None), b),
+                (
+                    "workspace, grant",
+                    access(team(a, None), b, None),
+                    strongest,
+                ),
                 ("workspace, link", access(team(a, None), None, b), strongest),
-                ("teamspace, grant", access(team(None, a), b, None), b),
+                (
+                    "teamspace, grant",
+                    access(team(None, a), b, None),
+                    strongest,
+                ),
                 ("teamspace, link", access(team(None, a), None, b), strongest),
                 ("grant, link", access(none, a, b), strongest),
-                ("owner, grant", access(owned, b, None), b),
+                ("owner, grant", access(owned, b, None), Some(Role::Owner)),
                 ("owner, link", access(owned, None, b), Some(Role::Owner)),
             ];
             for (sources, role, expected) in cases {
@@ -77,8 +85,9 @@ fn two_sources_combine() {
 }
 
 #[test]
-fn a_link_adds_to_a_grant_that_lowers_the_place() {
-    let place = team(Some(Role::Owner), Some(Role::Editor));
-    let lowered = access(place, Some(Role::Viewer), Some(Role::Commenter));
-    assert_eq!(lowered, Some(Role::Commenter));
+fn a_document_of_another_organization_gives_nothing_by_its_place() {
+    assert_eq!(access(Place::Elsewhere, None, None), None);
+    for role in ROLES.map(Some) {
+        assert_eq!(access(Place::Elsewhere, role, None), role);
+    }
 }

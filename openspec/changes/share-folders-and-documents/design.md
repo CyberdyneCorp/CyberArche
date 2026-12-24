@@ -88,7 +88,8 @@ later, as a document with no container and only direct grants, which is what a
 private document already is.
 
 **Effect on existing data.** Some people gain access on release. Before it, an
-operator runs the read-only report of task 2.1 that lists each grant lower than
+operator runs the read-only report of task 2.1
+(`db/reports/grants_below_inherited_role.sql`) that lists each grant lower than
 the inherited role. Rows of two kinds are expected: deliberate restrictions, whose
 owner should move the document to a private folder, and leftovers of links opened
 before 0022, which are harmless. Creators who became viewers of their own private

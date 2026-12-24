@@ -65,18 +65,39 @@ async fn invited_commenter_can_comment_but_not_edit() {
 }
 
 #[tokio::test]
-async fn document_grant_overrides_inherited_workspace_role() {
+async fn a_document_grant_adds_to_the_workspace_role_and_never_lowers_it() {
     let world = World::default();
     let (workspace, document) = setup(&world).await;
     world.invite(&workspace, &bob(), Role::Editor).await;
-    let teamspace = document.teamspace_id.clone();
-    let other = world
-        .document_in(&workspace.id, "Other", None, teamspace)
-        .await
-        .unwrap();
-    world.edit(&bob(), &other).await.unwrap();
     world.grant(&document, &bob(), Role::Viewer).await;
-    assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+    world.edit(&bob(), &document).await.unwrap();
+
+    world.invite(&workspace, &carol(), Role::Viewer).await;
+    assert_fails!(world.edit(&carol(), &document).await, NotAuthorized);
+    world.grant(&document, &carol(), Role::Editor).await;
+    world.edit(&carol(), &document).await.unwrap();
+}
+
+/// Regression: opening a link to one's own private document left a viewer grant,
+/// which replaced the ownership.
+#[tokio::test]
+async fn a_creator_with_a_viewer_grant_still_owns_their_private_document() {
+    let world = World::default();
+    let workspace = world.workspace("WS").await;
+    let document = world.document(&workspace, "Private").await;
+    let grant = DocumentGrant {
+        document_id: document.id.clone(),
+        user_id: alice().user_id,
+        role: Role::Viewer,
+        granted_at: world.clock.now(),
+    };
+    world.memberships.add_document_grant(&grant).await.unwrap();
+    let access = &world.sharing.access;
+    let role = access.document_role(&alice(), &document).await.unwrap();
+    assert_eq!(role, Some(Role::Owner));
+    world.edit(&alice(), &document).await.unwrap();
+    // Only an owner may do this.
+    link(&world, &document, SharePermission::View).await;
 }
 
 #[tokio::test]
@@ -479,17 +500,17 @@ async fn the_strongest_usable_link_counts() {
 }
 
 #[tokio::test]
-async fn a_link_adds_to_a_grant_that_lowers_the_inherited_role() {
+async fn the_grant_applies_again_when_a_stronger_link_ends() {
     let world = World::default();
     let (workspace, document) = setup(&world).await;
-    world.invite(&workspace, &bob(), Role::Editor).await;
-    world.grant(&document, &bob(), Role::Viewer).await;
+    world.invite(&workspace, &bob(), Role::Viewer).await;
+    world.grant(&document, &bob(), Role::Commenter).await;
     let edit = link(&world, &document, SharePermission::Edit).await;
     open(&world, &bob(), &edit).await;
     world.edit(&bob(), &document).await.unwrap();
     revoke(&world, &edit).await;
-    // The grant applies again, not the workspace role.
     assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
+    comment(&world, &bob(), &document, "still allowed").await;
 }
 
 #[tokio::test]
@@ -715,6 +736,31 @@ async fn a_link_that_an_outsider_opened_before_gives_nothing() {
     assert_fails!(comment, NotAuthorized);
 }
 
+/// Memberships from before someone changed organization stay stored.
+#[tokio::test]
+async fn only_a_document_grant_counts_in_another_organization() {
+    let world = World::default();
+    let (workspace, document) = setup(&world).await;
+    let private = world.document(&workspace, "Private").await;
+    world.join(&workspace, &outsider(), Role::Owner).await;
+    let access = &world.sharing.access;
+    let role = async |caller, document| access.document_role(&caller, document).await.unwrap();
+    assert_eq!(role(outsider(), &document).await, None);
+    let alice_elsewhere = caller("alice", "globex");
+    assert_eq!(role(alice_elsewhere, &private).await, None);
+
+    let grant = DocumentGrant {
+        document_id: document.id.clone(),
+        user_id: outsider().user_id,
+        role: Role::Commenter,
+        granted_at: world.clock.now(),
+    };
+    world.memberships.add_document_grant(&grant).await.unwrap();
+    assert_eq!(role(outsider(), &document).await, Some(Role::Commenter));
+    let shared = world.sharing.list_shared_with_me(&outsider()).await;
+    assert_eq!(ids(&shared.unwrap()), [&document.id]);
+}
+
 struct UnreachableDirectory;
 
 #[async_trait::async_trait]
@@ -805,24 +851,24 @@ async fn roles_on_many_documents_keep_their_order() {
     let teamspace = world.teamspace(&workspace, "Team").await;
     let private = world.document(&workspace, "Private").await;
     let team = world.team_document(&teamspace, "Team").await;
-    let lowered = world.team_document(&teamspace, "Lowered").await;
+    let raised = world.team_document(&teamspace, "Raised").await;
     let linked = world.document(&workspace, "Linked").await;
     let own = world.document(&workspace, "Own").await;
     world.invite(&workspace, &bob(), Role::Editor).await;
-    world.grant(&lowered, &bob(), Role::Viewer).await;
+    world.grant(&raised, &bob(), Role::Owner).await;
     let edit = link(&world, &linked, SharePermission::Edit).await;
     open(&world, &bob(), &edit).await;
     let own = Document {
         created_by: bob().user_id,
         ..own
     };
-    let documents = [private, team.clone(), lowered, linked, own, team];
+    let documents = [private, team.clone(), raised, linked, own, team];
     let access = &world.sharing.access;
     let roles = access.document_roles(&bob(), &documents).await.unwrap();
     let expected = [
         None,
         Some(Role::Editor),
-        Some(Role::Viewer),
+        Some(Role::Owner),
         Some(Role::Editor),
         Some(Role::Owner),
         Some(Role::Editor),
