@@ -17,6 +17,16 @@ comments and annotations SHALL be offered from `commenter` and `annotator`.
 - **WHEN** an empty document is opened and the role has not arrived
 - **THEN** the editor SHALL NOT add a paragraph or send an update
 
+#### Scenario: A block that prepares its content
+- **WHEN** a user with `viewer` opens a document with a whiteboard, a drawing or a
+  database
+- **THEN** its content SHALL be shown
+- **AND** nothing SHALL be written to the shared document
+
+#### Scenario: Write is taken away while editing
+- **WHEN** the role of someone editing drops below `editor`
+- **THEN** open inputs and menus SHALL close and the document SHALL be read-only
+
 #### Scenario: An annotator selects text
 - **WHEN** a user with `annotator` selects text in a block
 - **THEN** the menu SHALL offer highlight and note, and no formatting

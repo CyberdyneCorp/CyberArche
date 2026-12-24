@@ -9,6 +9,7 @@
 		value = '',
 		placeholder = '',
 		focused = false,
+		readonly = false,
 		menuOpen = false,
 		rich = false,
 		syncSignal = 0,
@@ -26,6 +27,7 @@
 		value?: string;
 		placeholder?: string;
 		focused?: boolean;
+		readonly?: boolean;
 		/** While a menu (slash) owns navigation keys, yield them. */
 		menuOpen?: boolean;
 		/** Render inline math/emphasis when unfocused (display only). */
@@ -110,7 +112,7 @@
 	});
 
 	$effect(() => {
-		if (focused && element && document.activeElement !== element) {
+		if (focused && !readonly && element && document.activeElement !== element) {
 			element.focus();
 			// Caret to end.
 			const range = document.createRange();
@@ -195,10 +197,11 @@
 	bind:this={element}
 	class="editable"
 	class:has-ghost={!!ghost}
-	contenteditable="true"
+	contenteditable={readonly ? 'false' : 'true'}
 	role="textbox"
-	tabindex="0"
-	data-placeholder={placeholder}
+	aria-readonly={readonly}
+	tabindex={readonly ? undefined : 0}
+	data-placeholder={readonly ? '' : placeholder}
 	oninput={() => {
 		const text = element?.textContent ?? '';
 		onchange(text);

@@ -185,6 +185,9 @@ stops. Nobody gains access this way, and the roles do not come back by themselve
 with the new version. The migration itself can stay: the older versions pass over
 its entry in `schema_migrations`, and the wider check does not affect them.
 
+Go back with the api and the web app together. The web app keeps documents
+read-only until the api tells it the role, which versions from before `0023` do not.
+
 Migration `0024` needs no step. It only adds the table `annotations`, which older
 versions do not read. The annotations are there again with the new version, except
 those of documents purged meanwhile.

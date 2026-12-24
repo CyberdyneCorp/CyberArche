@@ -1,4 +1,5 @@
 import { del, get, patch, post } from './http';
+import type { ShareRole } from './sharing';
 
 export interface Document {
 	id: string;
@@ -14,6 +15,12 @@ export interface Document {
 	folder_id?: string | null;
 }
 
+/** One document as read by id: the only answer that carries the caller's role.
+ * It is missing from servers older than the field. */
+export interface DocumentWithRole extends Document {
+	role?: ShareRole;
+}
+
 export const createDocument = (
 	workspaceId: string,
 	title = '',
@@ -27,7 +34,7 @@ export const createDocument = (
 		teamspace_id: teamspaceId ?? null
 	});
 
-export const getDocument = (id: string) => get<Document>(`/api/v1/documents/${id}`);
+export const getDocument = (id: string) => get<DocumentWithRole>(`/api/v1/documents/${id}`);
 
 /** One crumb of a document's breadcrumb path. */
 export interface PathCrumb {

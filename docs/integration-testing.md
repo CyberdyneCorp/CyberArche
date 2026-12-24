@@ -70,6 +70,13 @@ What it verifies:
 - The full `KnowledgeUseCases` flow (provision → ingest → track → query →
   delete) over the live service, exactly as the API runs it
 
+## Browser test with two people
+
+`apps/cyberarche/web/e2e/09-access-levels.spec.ts` changes what one person may do
+while both have a document open. It needs a second account in the same
+organization, in `CYBERARCHE_IT_OTHER_EMAIL` and `CYBERARCHE_IT_OTHER_PASSWORD`, and
+is skipped without it.
+
 ## Known limitations
 
 - RLS policies exist in the schema but the app connects as the table

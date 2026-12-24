@@ -9,7 +9,10 @@ class FakeSocket {
 	onopen: (() => void) | null = null;
 	binaryType = '';
 	readyState = 0;
-	send() {}
+	sent: Uint8Array[] = [];
+	send(data: Uint8Array) {
+		this.sent.push(data);
+	}
 	close() {}
 	onmessage: ((event: MessageEvent) => void) | null = null;
 	onclose: ((event: CloseEvent) => void) | null = null;
@@ -21,6 +24,7 @@ class FakeSocket {
 
 import * as Y from 'yjs';
 
+import type { ShareRole } from '$lib/api/sharing';
 import { registerBuiltinBlocks } from '$lib/editor/blocks';
 import { allBlockDefinitions, newBlock, registerBlock } from '$lib/editor/registry';
 import { colorFor, createEditor, spliceText } from './editor.svelte';
@@ -38,11 +42,12 @@ beforeAll(() => {
 	registerBuiltinBlocks();
 });
 
-function editor() {
+function editor(role: ShareRole | null = 'editor') {
 	return createEditor(
 		'doc-1',
 		{ getAccessToken: () => 'token', tryRefresh: async () => false },
-		'alice'
+		'alice',
+		role
 	);
 }
 
@@ -60,6 +65,10 @@ function binaryFrame(kind: 0x00 | 0x01, payload: Uint8Array): MessageEvent {
 
 function syncFrame(): MessageEvent {
 	return binaryFrame(0x00, Y.encodeStateAsUpdate(new Y.Doc()));
+}
+
+function control(message: Record<string, unknown>): MessageEvent {
+	return new MessageEvent('message', { data: JSON.stringify(message) });
 }
 
 function presenceFrame(peer: { user_id: string; block_id: string | null; color: string }) {
@@ -431,6 +440,134 @@ describe('editor ViewModel — provider wiring', () => {
 		const vm = editor();
 		expect(vm.userId).toBe('alice');
 		expect(vm.doc).toBeInstanceOf(Y.Doc);
+	});
+});
+
+describe('editor ViewModel — access', () => {
+	const access = (role: ShareRole) => control({ type: 'access', role });
+
+	/** The state of a document with one paragraph. */
+	function contentFrame(text: string): MessageEvent {
+		const doc = new Y.Doc();
+		const block = new Y.Map<unknown>();
+		block.set('id', 'b1');
+		block.set('type', 'paragraph');
+		block.set('data', { text });
+		doc.getArray('blocks').insert(0, [block]);
+		return binaryFrame(0x00, Y.encodeStateAsUpdate(doc));
+	}
+
+	it('is read-only until the role is known, and below editor', () => {
+		const vm = editor(null);
+		expect([vm.readOnly, vm.canComment]).toEqual([true, false]);
+
+		const expected: [ShareRole, boolean, boolean][] = [
+			['viewer', true, false],
+			['commenter', true, true],
+			['annotator', true, true],
+			['editor', false, true],
+			['owner', false, true]
+		];
+		for (const [role, readOnly, canComment] of expected) {
+			lastSocket().onmessage!(access(role));
+			expect([role, vm.readOnly, vm.canComment]).toEqual([role, readOnly, canComment]);
+		}
+	});
+
+	it('adds no paragraph to an empty document for a reader, but does once they may edit', () => {
+		const vm = editor(null);
+		lastSocket().onmessage!(access('viewer'));
+		lastSocket().onmessage!(syncFrame());
+		expect(vm.blocks).toHaveLength(0);
+
+		lastSocket().onmessage!(access('editor'));
+		expect(vm.blocks.map((b) => b.type)).toEqual(['paragraph']);
+	});
+
+	it('no command changes the document of a reader', () => {
+		const vm = editor('viewer');
+		lastSocket().onmessage!(contentFrame('kept'));
+		const before = Y.encodeStateAsUpdate(vm.doc);
+
+		vm.insertAfter('b1', 'paragraph');
+		vm.insertBlocks([newBlock('quote')]);
+		vm.handleTextInput('b1', 'changed');
+		vm.handleTextInput('b1', '# changed');
+		vm.updateData('b1', { text: 'changed' });
+		vm.setHeadingLevel('b1', 2);
+		vm.turnInto('b1', 'quote');
+		vm.toggleMark('b1', '**', 0, 2);
+		vm.splitText('b1', 'ke', 'pt');
+		vm.duplicate('b1');
+		vm.move('b1', 1);
+		vm.remove('b1');
+		vm.undo();
+		vm.redo();
+		vm.ensureNotEmpty();
+
+		expect(vm.blocks).toEqual([{ id: 'b1', type: 'paragraph', data: { text: 'kept' } }]);
+		expect(Y.encodeStateAsUpdate(vm.doc)).toEqual(before);
+		expect(lastSocket().sent).toHaveLength(0);
+	});
+
+	it('what blocks write as they open stays out of the document of a reader', () => {
+		const vm = editor('viewer');
+		lastSocket().onmessage!(contentFrame('kept'));
+		const readerDoc = vm.doc;
+		readerDoc.getMap('wb:b2').set('shape', 1);
+		expect(vm.doc).toBe(readerDoc);
+		expect(vm.unsentEdits).toBe(false);
+
+		lastSocket().onmessage!(access('editor'));
+		expect(vm.doc).not.toBe(readerDoc);
+		expect(vm.doc.getMap('wb:b2').size).toBe(0);
+		vm.destroy();
+	});
+
+	it('closes the open menus and suggestions when Write is taken away', () => {
+		const vm = editor();
+		const id = vm.insertAfter(null, 'paragraph');
+		vm.handleTextInput(id, '/co');
+		expect(vm.slashFor).toBe(id);
+
+		lastSocket().onmessage!(access('viewer'));
+
+		expect(vm.slashFor).toBeNull();
+		expect(vm.focusedId).toBeNull();
+	});
+
+	it('undo is available again when Write comes back', () => {
+		const vm = editor();
+		const id = vm.insertAfter(null, 'paragraph');
+		lastSocket().onmessage!(access('viewer'));
+		vm.undo();
+		expect(vm.blocks.map((b) => b.id)).toEqual([id]);
+
+		lastSocket().onmessage!(access('editor'));
+		vm.undo();
+		expect(vm.blocks).toHaveLength(0);
+	});
+
+	it('tells of edits that will not be saved, and keeps them on screen', () => {
+		const vm = editor();
+		const id = vm.insertAfter(null, 'paragraph');
+		vm.updateData(id, { text: 'typed offline' });
+		expect(vm.unsentEdits).toBe(false); // offline, but they will sync
+
+		lastSocket().onmessage!(access('viewer'));
+		lastSocket().onmessage!(syncFrame());
+
+		expect(vm.unsentEdits).toBe(true);
+		expect(vm.blocks[0].data.text).toBe('typed offline');
+	});
+
+	it('a refused edit makes it read-only until the server tells a role', () => {
+		const vm = editor();
+		lastSocket().onmessage!(control({ type: 'error', error: 'NotAuthorized' }));
+		expect([vm.readOnly, vm.unsentEdits]).toEqual([true, true]);
+
+		lastSocket().onmessage!(access('editor'));
+		expect(vm.readOnly).toBe(false);
 	});
 });
 

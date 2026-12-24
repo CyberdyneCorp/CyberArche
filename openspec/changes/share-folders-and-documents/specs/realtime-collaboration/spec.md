@@ -30,3 +30,8 @@ role is `editor` or `owner`. The server SHALL still check every edit.
 - **WHEN** they reconnect as a reader
 - **THEN** the client SHALL NOT send those edits
 - **AND** SHALL tell the user and let them copy the text
+
+#### Scenario: A reader reconnects
+- **GIVEN** a reader who changed nothing
+- **WHEN** the connection drops and comes back
+- **THEN** the client SHALL NOT tell of unsaved edits

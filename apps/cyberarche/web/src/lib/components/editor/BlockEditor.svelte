@@ -178,10 +178,18 @@
 			return;
 		}
 		const title = el.getAttribute('data-wikilink');
-		if (!title) return;
+		if (!title || editor.readOnly) return;
 		const created = await documentTree.create(title);
 		await linkIndex.refresh();
 		goto(`/w/${created.workspace_id}/d/${created.id}`);
+	}
+
+	function hasComments(blockId: string): boolean {
+		return (sharing?.commentsFor(blockId).length ?? 0) > 0;
+	}
+	/** Someone who may not comment can still read the comments there are. */
+	function showsComments(blockId: string): boolean {
+		return sharing !== null && (editor.canComment || hasComments(blockId));
 	}
 
 	function peerOn(blockId: string) {
@@ -190,7 +198,7 @@
 
 	function onKeydown(event: KeyboardEvent) {
 		const meta = event.metaKey || event.ctrlKey;
-		if (!meta) return;
+		if (!meta || editor.readOnly) return;
 		const key = event.key.toLowerCase();
 		// Cmd/Ctrl+Z = undo; Cmd/Ctrl+Shift+Z or Ctrl+Y = redo.
 		const isRedo = (key === 'z' && event.shiftKey) || key === 'y';
@@ -217,28 +225,30 @@
 			data-block-type={block.type}
 		>
 			<div class="gutter">
-				<button
-					class="gutter-btn"
-					title="Add block below"
-					aria-label="Add block below"
-					onclick={() => editor.insertAfter(block.id, 'paragraph')}>＋</button
-				>
-				<button
-					class="gutter-btn"
-					title="Move up"
-					aria-label="Move up"
-					onclick={() => editor.move(block.id, -1)}>↑</button
-				>
-				<button
-					class="gutter-btn"
-					title="Move down"
-					aria-label="Move down"
-					onclick={() => editor.move(block.id, 1)}>↓</button
-				>
-				{#if sharing}
+				{#if !editor.readOnly}
 					<button
 						class="gutter-btn"
-						class:has-comments={sharing.commentsFor(block.id).length > 0}
+						title="Add block below"
+						aria-label="Add block below"
+						onclick={() => editor.insertAfter(block.id, 'paragraph')}>＋</button
+					>
+					<button
+						class="gutter-btn"
+						title="Move up"
+						aria-label="Move up"
+						onclick={() => editor.move(block.id, -1)}>↑</button
+					>
+					<button
+						class="gutter-btn"
+						title="Move down"
+						aria-label="Move down"
+						onclick={() => editor.move(block.id, 1)}>↓</button
+					>
+				{/if}
+				{#if showsComments(block.id)}
+					<button
+						class="gutter-btn"
+						class:has-comments={hasComments(block.id)}
 						title="Comments"
 						aria-label="Comments"
 						data-testid="block-comments"
@@ -246,13 +256,15 @@
 						>💬</button
 					>
 				{/if}
-				<button
-					class="gutter-btn danger"
-					title="Delete block"
-					aria-label="Delete block"
-					data-testid="block-delete"
-					onclick={() => editor.remove(block.id)}>🗑</button
-				>
+				{#if !editor.readOnly}
+					<button
+						class="gutter-btn danger"
+						title="Delete block"
+						aria-label="Delete block"
+						data-testid="block-delete"
+						onclick={() => editor.remove(block.id)}>🗑</button
+					>
+				{/if}
 			</div>
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
@@ -264,7 +276,11 @@
 					<span class="peer-label" style:background={peer.color}>{peer.user_id}</span>
 				{/if}
 				{#if definition}
-					<definition.component {block} {editor} />
+					<!-- Blocks open again on a change of access: some set up editing, or
+					     write to the document, as they open. -->
+					{#key editor.readOnly}
+						<definition.component {block} {editor} />
+					{/key}
 				{:else}
 					<div class="unknown">Unsupported block type: {block.type}</div>
 				{/if}
@@ -275,19 +291,26 @@
 					<LinkMenu {editor} />
 				{/if}
 				{#if sharing && commentsFor === block.id}
-					<CommentThread {sharing} blockId={block.id} onclose={() => (commentsFor = null)} />
+					<CommentThread
+						{sharing}
+						blockId={block.id}
+						readOnly={!editor.canComment}
+						onclose={() => (commentsFor = null)}
+					/>
 				{/if}
 			</div>
 		</div>
 	{/each}
 
-	<button
-		class="tail"
-		data-testid="append-block"
-		onclick={() => editor.insertAfter(null, 'paragraph')}
-	>
-		＋ Add a block
-	</button>
+	{#if !editor.readOnly}
+		<button
+			class="tail"
+			data-testid="append-block"
+			onclick={() => editor.insertAfter(null, 'paragraph')}
+		>
+			＋ Add a block
+		</button>
+	{/if}
 </div>
 
 {#if menu}

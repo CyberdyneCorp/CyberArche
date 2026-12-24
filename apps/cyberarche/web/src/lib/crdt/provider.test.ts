@@ -50,6 +50,18 @@ class FakeSocket {
 	message(data: unknown) {
 		this.onmessage?.({ data } as MessageEvent);
 	}
+	/** The first message of the server, sent again when the role changes. */
+	access(role: string) {
+		this.message(JSON.stringify({ type: 'access', role }));
+	}
+	/** The full state the server sends after the role. */
+	state(doc: Y.Doc) {
+		this.message(frame(0x00, Y.encodeStateAsUpdate(doc)));
+	}
+	/** The CRDT update frames the client sent, without presence. */
+	get updates(): Uint8Array[] {
+		return (this.sent as Uint8Array[]).filter((sent) => sent[0] === 0x00);
+	}
 }
 
 /** A binary relay frame: kind byte + payload, as an ArrayBuffer. */
@@ -295,7 +307,7 @@ describe('ArcheProvider sync protocol', () => {
 		vi.unstubAllEnvs();
 	});
 
-	it('announces status and pushes the full local state on open', () => {
+	it('announces status, and an editor pushes the full local state', () => {
 		const doc = new Y.Doc();
 		doc.getText('t').insert(0, 'offline edits'); // made before connecting
 		const provider = new ArcheProvider('doc-1', liveTokens(), doc);
@@ -304,8 +316,10 @@ describe('ArcheProvider sync protocol', () => {
 		expect(provider.status).toBe('connecting');
 
 		FakeSocket.instances[0].open();
-
 		expect(statuses).toEqual(['connected']);
+		expect(FakeSocket.instances[0].sent).toHaveLength(0); // the role is not known yet
+
+		FakeSocket.instances[0].access('editor');
 		const first = FakeSocket.instances[0].sent[0] as Uint8Array;
 		expect(first[0]).toBe(0x00); // a CRDT update frame…
 		const replica = new Y.Doc();
@@ -346,6 +360,7 @@ describe('ArcheProvider sync protocol', () => {
 		expect(socket.sent).toHaveLength(0);
 
 		socket.open();
+		socket.access('editor');
 		expect(socket.sent).toHaveLength(1); // the full-state push
 
 		provider.doc.getText('t').insert(5, '!');
@@ -409,7 +424,7 @@ describe('ArcheProvider sync protocol', () => {
 		socket.open();
 		provider.broadcastPresence('blk-1', 'alice', '#f00');
 
-		const presence = socket.sent[1] as Uint8Array;
+		const presence = socket.sent[0] as Uint8Array;
 		expect(presence[0]).toBe(0x01);
 		expect(JSON.parse(new TextDecoder().decode(presence.slice(1)))).toEqual({
 			user_id: 'alice',
@@ -442,6 +457,198 @@ describe('ArcheProvider sync protocol', () => {
 	});
 });
 
+describe('ArcheProvider access', () => {
+	const liveTokens = () => ({ getAccessToken: () => LIVE, tryRefresh: vi.fn(async () => true) });
+
+	function docWith(text: string): Y.Doc {
+		const doc = new Y.Doc();
+		doc.getText('t').insert(0, text);
+		return doc;
+	}
+	function open(provider: ArcheProvider) {
+		const unsent = vi.fn();
+		const access = vi.fn();
+		provider.onUnsent = unsent;
+		provider.onAccess = access;
+		return { unsent, access };
+	}
+	const type = (provider: ArcheProvider, text: string) =>
+		provider.doc.getText('t').insert(0, text);
+
+	/** Drop the connection and wait for the next one. */
+	function reconnect(socket: FakeSocket): FakeSocket {
+		socket.handshakeFailed();
+		vi.advanceTimersByTime(1500);
+		const next = FakeSocket.instances.at(-1)!;
+		expect(next).not.toBe(socket);
+		next.open();
+		return next;
+	}
+
+	beforeEach(() => void vi.useFakeTimers());
+	afterEach(() => vi.useRealTimers());
+
+	it.each(['viewer', 'commenter', 'annotator'])('a %s sends no update frame', (role) => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { access, unsent } = open(provider);
+		const socket = FakeSocket.instances[0];
+
+		socket.open();
+		socket.access(role);
+		socket.state(docWith('content'));
+		type(provider, 'x');
+
+		expect(access).toHaveBeenCalledWith(role);
+		expect(socket.updates).toHaveLength(0);
+		expect(unsent).toHaveBeenLastCalledWith(true);
+		provider.destroy();
+	});
+
+	it('a reader who changed nothing has nothing unsent, also after a reconnect', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { unsent } = open(provider);
+		const server = docWith('content');
+		server.getText('t').delete(0, 2); // deletions count in the comparison
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('viewer');
+		socket.state(server);
+
+		server.getText('t').insert(0, 'more ');
+		const next = reconnect(socket);
+		next.access('viewer');
+		next.state(server);
+
+		expect(provider.doc.getText('t').toString()).toBe('more ntent');
+		expect(unsent).not.toHaveBeenCalledWith(true);
+		provider.destroy();
+	});
+
+	it('uses the role of the document when the server tells none', () => {
+		const editor = new ArcheProvider('doc-1', liveTokens(), undefined, 'editor');
+		const viewer = new ArcheProvider('doc-2', liveTokens(), undefined, 'viewer');
+		const unknown = new ArcheProvider('doc-3', liveTokens());
+		for (const socket of FakeSocket.instances) {
+			socket.open();
+			expect(socket.updates).toHaveLength(0);
+			socket.state(docWith('content'));
+		}
+
+		expect(FakeSocket.instances.map((s) => s.updates.length)).toEqual([1, 0, 0]);
+		for (const provider of [editor, viewer, unknown]) provider.destroy();
+	});
+
+	it('the role of the connection wins over the one of the document', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens(), undefined, 'editor');
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('viewer');
+		socket.state(docWith('content'));
+
+		expect(socket.updates).toHaveLength(0);
+		provider.destroy();
+	});
+
+	it('follows a change of role on the open connection', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('viewer');
+		socket.state(docWith('content'));
+
+		socket.access('editor');
+		type(provider, 'a');
+		const whileEditor = socket.updates.length;
+		socket.access('editor'); // told again: nothing to push
+		expect(socket.updates).toHaveLength(whileEditor);
+
+		socket.access('viewer');
+		type(provider, 'b');
+		expect(whileEditor).toBe(2); // the state, then the edit
+		expect(socket.updates).toHaveLength(whileEditor);
+		provider.destroy();
+	});
+
+	it('keeps offline edits of someone who lost Write, without sending them', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens(), undefined, 'editor');
+		const { unsent } = open(provider);
+		const server = docWith('content');
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		socket.state(server);
+		socket.handshakeFailed();
+		type(provider, 'offline ');
+		expect(unsent).not.toHaveBeenCalledWith(true); // may still sync
+
+		vi.advanceTimersByTime(1500);
+		const next = FakeSocket.instances.at(-1)!;
+		next.open();
+		next.access('viewer');
+		next.state(server);
+
+		expect(next.updates).toHaveLength(0);
+		expect(provider.doc.getText('t').toString()).toBe('offline content');
+		expect(unsent).toHaveBeenLastCalledWith(true);
+
+		// Given back while the page is still open: the edits are sent after all.
+		next.access('editor');
+		Y.applyUpdate(server, next.updates[0].slice(1));
+		expect(server.getText('t').toString()).toBe('offline content');
+		expect(unsent).toHaveBeenLastCalledWith(false);
+		provider.destroy();
+	});
+
+	it.each([
+		['typed', (doc: Y.Doc) => doc.getText('t').insert(0, 'lost ')],
+		['deleted', (doc: Y.Doc) => doc.getText('t').delete(0, 1)]
+	])('reports edits %s over a connection that was already dead', (_, edit) => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { unsent } = open(provider);
+		const server = docWith('content');
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		socket.state(server);
+		edit(provider.doc); // written to the socket, never received
+
+		const next = reconnect(socket);
+		next.access('viewer');
+		next.state(server);
+
+		expect(unsent).toHaveBeenLastCalledWith(true);
+		provider.destroy();
+	});
+
+	it('reports edits refused before the change of role was told', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const { unsent } = open(provider);
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('editor');
+		type(provider, 'refused');
+		socket.message(JSON.stringify({ type: 'error', error: 'NotAuthorized' }));
+
+		const sent = socket.updates.length;
+		type(provider, 'more');
+		expect(socket.updates).toHaveLength(sent);
+		expect(unsent).toHaveBeenLastCalledWith(true);
+		provider.destroy();
+	});
+
+	it('reports offline edits when all access was taken away', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens(), undefined, 'editor');
+		const { unsent } = open(provider);
+		type(provider, 'typed before connecting');
+		FakeSocket.instances[0].open();
+		FakeSocket.instances[0].serverClose(4403);
+
+		expect(FakeSocket.instances[0].updates).toHaveLength(0);
+		expect(unsent).toHaveBeenLastCalledWith(true);
+		provider.destroy();
+	});
+});
+
 describe('ArcheProvider teardown', () => {
 	afterEach(() => vi.useRealTimers());
 
@@ -468,6 +675,7 @@ describe('ArcheProvider teardown', () => {
 		const provider = new ArcheProvider('doc-1', tokens);
 		const socket = FakeSocket.instances[0];
 		socket.open();
+		socket.access('editor');
 
 		provider.destroy();
 

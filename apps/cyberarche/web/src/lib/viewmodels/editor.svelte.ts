@@ -10,6 +10,9 @@ import {
 	type ProviderStatus,
 	type TokenSource
 } from '$lib/crdt/provider';
+import { replicaOf, type Replica } from '$lib/crdt/replica';
+import { canComment, canEdit } from '$lib/access';
+import type { ShareRole } from '$lib/api/sharing';
 import {
 	allBlockDefinitions,
 	markdownTransforms,
@@ -50,8 +53,14 @@ export interface SelectionTarget {
 	end: number;
 }
 
-export function createEditor(documentId: string, tokens: TokenSource, userId: string) {
-	const provider = new ArcheProvider(documentId, tokens);
+export function createEditor(
+	documentId: string,
+	tokens: TokenSource,
+	userId: string,
+	/** The role in the document's response, used until the connection tells one. */
+	initialRole: ShareRole | null = null
+) {
+	const provider = new ArcheProvider(documentId, tokens, undefined, initialRole);
 	const yblocks = provider.doc.getArray<Y.Map<unknown>>('blocks');
 	const undoManager = new Y.UndoManager(yblocks, {
 		trackedOrigins: new Set([LOCAL_ORIGIN])
@@ -67,7 +76,13 @@ export function createEditor(documentId: string, tokens: TokenSource, userId: st
 	// DOM from the model. Remote edits do NOT bump it (they stay caret-safe per
 	// the block-level LWW rule, D-9), so only a local undo/redo forces a refresh.
 	let historyRevision = $state(0);
-	let readOnly = $state(false);
+	let role = $state<ShareRole | null>(initialRole);
+	// The server refused an edit or the connection; holds until it tells a role.
+	let denied = $state(false);
+	const readOnly = $derived(denied || !canEdit(role));
+	let unsentEdits = $state(false);
+	let synced = false;
+	let replica: Replica | null = null; // what blocks write to while read-only
 	let slashFor = $state<string | null>(null); // block id with an open slash menu
 	let slashQuery = $state('');
 	let linkFor = $state<string | null>(null); // block id with an open [[ menu
@@ -110,11 +125,29 @@ export function createEditor(documentId: string, tokens: TokenSource, userId: st
 
 	provider.onStatus = (next) => (status = next);
 	provider.onPeers = (next) => (peers = next.filter((p) => p.user_id !== userId));
-	provider.onDenied = () => (readOnly = true);
+	provider.onUnsent = (next) => (unsentEdits = next);
+	provider.onDenied = () => {
+		denied = true;
+		closeEditing();
+	};
+	provider.onAccess = (next) => {
+		role = next;
+		denied = false;
+		if (readOnly) closeEditing();
+		else if (synced) vm.ensureNotEmpty();
+	};
 	provider.onSynced = () => {
 		// Seed an empty document only once the server state is known.
-		if (yblocks.length === 0) vm.insertAfter(null, 'paragraph');
+		synced = true;
+		vm.ensureNotEmpty();
 	};
+
+	function closeEditing(): void {
+		focusedId = null;
+		vm.closeSlash();
+		vm.closeLink();
+		vm.dismissContinuation();
+	}
 
 	function indexOf(id: string): number {
 		return yblocks.toArray().findIndex((item) => item.get('id') === id);
@@ -128,7 +161,9 @@ export function createEditor(documentId: string, tokens: TokenSource, userId: st
 		return map;
 	}
 
+	/** Every command changes the document through here. */
 	function transact(fn: () => void): void {
+		if (readOnly) return;
 		provider.doc.transact(fn, LOCAL_ORIGIN);
 	}
 
@@ -156,13 +191,24 @@ export function createEditor(documentId: string, tokens: TokenSource, userId: st
 		get historyRevision() {
 			return historyRevision;
 		},
+		/** True until the caller's role is known, and while it is below `editor`. */
 		get readOnly() {
 			return readOnly;
 		},
+		get canComment() {
+			return canComment(role);
+		},
+		/** The document on screen has edits that the server will not take. */
+		get unsentEdits() {
+			return unsentEdits;
+		},
 		/** The shared Y.Doc — heavy blocks (whiteboard) attach their own
-		 * fine-grained structures to it. */
+		 * fine-grained structures to it. While read-only it is a copy that is never
+		 * sent, so blocks must take it again when `readOnly` changes. */
 		get doc() {
-			return provider.doc;
+			if (!readOnly) return provider.doc;
+			replica ??= replicaOf(provider.doc);
+			return replica.doc;
 		},
 		userId,
 		documentId,
@@ -532,11 +578,13 @@ export function createEditor(documentId: string, tokens: TokenSource, userId: st
 		},
 
 		undo(): void {
+			if (readOnly) return;
 			undoManager.undo();
 			refreshHistory();
 			historyRevision++;
 		},
 		redo(): void {
+			if (readOnly) return;
 			undoManager.redo();
 			refreshHistory();
 			historyRevision++;
@@ -544,12 +592,13 @@ export function createEditor(documentId: string, tokens: TokenSource, userId: st
 
 		/** Seed an empty document with one paragraph so typing can start. */
 		ensureNotEmpty(): void {
-			if (yblocks.length === 0) vm.insertAfter(null, 'paragraph');
+			if (!readOnly && yblocks.length === 0) vm.insertAfter(null, 'paragraph');
 		},
 
 		destroy(): void {
 			vm.dismissContinuation();
 			yblocks.unobserveDeep(mirror);
+			replica?.stop();
 			provider.destroy();
 		}
 	};

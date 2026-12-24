@@ -22,12 +22,15 @@
 		workspaceId = '',
 		/** Block the user last focused — the target of "Replace selection". */
 		focusedBlockId = null,
+		readOnly = false,
 		onclose
 	}: {
 		agent: AgentPanelVM;
 		connectors?: ConnectorsVM | null;
 		workspaceId?: string;
 		focusedBlockId?: string | null;
+		/** Offer nothing that writes to the document. */
+		readOnly?: boolean;
 		onclose: () => void;
 	} = $props();
 
@@ -79,7 +82,7 @@
 		event.preventDefault();
 		dragOver = false;
 		const file = event.dataTransfer?.files?.[0];
-		if (file) agent.ingest(file);
+		if (file && !readOnly) agent.ingest(file);
 	}
 
 	async function pickFile(event: Event) {
@@ -94,7 +97,7 @@
 	data-testid="agent-panel"
 	ondragover={(event) => {
 		event.preventDefault();
-		dragOver = true;
+		dragOver = !readOnly;
 	}}
 	ondragleave={() => (dragOver = false)}
 	ondrop={onDrop}
@@ -134,10 +137,12 @@
 			onclick={() => agent.draft('a section continuing this document')}
 			>Draft section</button
 		>
-		<label class="chip-btn ingest">
-			Ingest a file
-			<input type="file" accept=".pdf,.csv,.xlsx,.md,.txt" onchange={pickFile} hidden />
-		</label>
+		{#if !readOnly}
+			<label class="chip-btn ingest">
+				Ingest a file
+				<input type="file" accept=".pdf,.csv,.xlsx,.md,.txt" onchange={pickFile} hidden />
+			</label>
+		{/if}
 		{#if skills && skills.skills.length > 0}
 			<div class="skills-wrap">
 				<button class="chip-btn" onclick={() => (skillsOpen = !skillsOpen)}
@@ -207,25 +212,27 @@
 					<p class="answer">{message.text}</p>
 					{#if message.blocks?.length}
 						<div class="actions">
-							<button
-								class="act insert"
-								title="Insert as block"
-								data-testid="insert-as-block"
-								disabled={message.inserted}
-								onclick={() => agent.insert(message)}
-							>
-								{message.inserted ? '✓ Inserted' : '⊕ Insert'}
-							</button>
-							<button
-								class="act"
-								title={focusedBlockId
-									? 'Replace the focused block'
-									: 'Focus a block in the document first'}
-								data-testid="replace-selection"
-								disabled={message.inserted}
-								onclick={() => agent.replaceSelection(message, focusedBlockId)}
-								>⇄ Replace</button
-							>
+							{#if !readOnly}
+								<button
+									class="act insert"
+									title="Insert as block"
+									data-testid="insert-as-block"
+									disabled={message.inserted}
+									onclick={() => agent.insert(message)}
+								>
+									{message.inserted ? '✓ Inserted' : '⊕ Insert'}
+								</button>
+								<button
+									class="act"
+									title={focusedBlockId
+										? 'Replace the focused block'
+										: 'Focus a block in the document first'}
+									data-testid="replace-selection"
+									disabled={message.inserted}
+									onclick={() => agent.replaceSelection(message, focusedBlockId)}
+									>⇄ Replace</button
+								>
+							{/if}
 							<button
 								class="act"
 								title="Copy"
@@ -314,7 +321,9 @@
 		/>
 		<button class="send" type="submit" disabled={agent.busy} aria-label="Send">↑</button>
 	</form>
-	<p class="dropzone-hint">Drop PDF / CSV / XLSX here to ingest into the doc</p>
+	{#if !readOnly}
+		<p class="dropzone-hint">Drop PDF / CSV / XLSX here to ingest into the doc</p>
+	{/if}
 </aside>
 
 <style>

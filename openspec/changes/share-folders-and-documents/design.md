@@ -240,14 +240,24 @@ owner removes it, as today.
   before the first document state, and again when the periodic check finds another
   role. Losing Read closes the connection as today. Clients ignore text messages
   they do not know, so a client from before this change keeps working.
-- The web provider sends local state only after an `access` message of `editor` or
-  above. If none came before the first state, the server is an older one and the
-  role of the document response is used.
+- The page starts with the role of the document response, and the `access` messages
+  replace it. The web provider sends local state only after an `access` message of
+  `editor` or above. If none came before the first state, the document's role
+  decides. A server from before this change gives neither, and the page stays
+  read-only, so the web app is not deployed with an API older than itself.
 - Until the role is known, and below `editor`, nothing in the page is editable:
   title, text, gutter, "Add a block", drag, paste, slash menu, and no empty
-  paragraph is added to an empty document.
+  paragraph is added to an empty document. The same holds for what writes to the
+  document from beside it: inserting from the agent panel, restoring a version.
+- Whiteboards, drawings and databases write to the document as they open. For
+  someone who may not edit they get a copy that follows the document and is never
+  sent, and blocks open again when the level changes.
 - Edits made offline by someone who lost Write are not sent. They stay on screen
-  with a notice and a "Copy text" action, and are dropped on reload.
+  with a notice and a "Copy text" action, and are dropped on reload. To find them,
+  the provider compares its document with the state the server sends on connecting,
+  because edits written to a connection that was already dead look sent. The same
+  notice covers edits refused before the new role was told. If Write comes back
+  while the page is still open, the edits are sent.
 
 The server check on every update stays. The client state is only for display.
 

@@ -5,6 +5,7 @@
 
 	let { block, editor }: BlockComponentProps = $props();
 	const vm = editor as EditorVM;
+	const ro = $derived(vm.readOnly);
 
 	const header = $derived((block.data.header as string[]) ?? []);
 	const rows = $derived((block.data.rows as string[][]) ?? []);
@@ -50,21 +51,26 @@
 							<EditableText
 								value={cell}
 								rich
+								readonly={ro}
 								syncSignal={vm.historyRevision}
 								onchange={(next) => setHeader(column, next)}
 								onfocus={() => vm.focus(block.id)}
 							/>
 						</div>
-						<button
-							class="col-remove"
-							title="Remove column"
-							onclick={() => removeColumn(column)}>×</button
-						>
+						{#if !ro}
+							<button
+								class="col-remove"
+								title="Remove column"
+								onclick={() => removeColumn(column)}>×</button
+							>
+						{/if}
 					</th>
 				{/each}
-				<th class="add-cell">
-					<button title="Add column" data-testid="add-column" onclick={addColumn}>＋</button>
-				</th>
+				{#if !ro}
+					<th class="add-cell">
+						<button title="Add column" data-testid="add-column" onclick={addColumn}>＋</button>
+					</th>
+				{/if}
 			</tr>
 		</thead>
 		<tbody>
@@ -76,6 +82,7 @@
 								<EditableText
 									value={cell}
 									rich
+									readonly={ro}
 									syncSignal={vm.historyRevision}
 									onchange={(next) => setCell(rowIndex, column, next)}
 									onfocus={() => vm.focus(block.id)}
@@ -83,14 +90,18 @@
 							</div>
 						</td>
 					{/each}
-					<td class="add-cell">
-						<button title="Remove row" onclick={() => removeRow(rowIndex)}>×</button>
-					</td>
+					{#if !ro}
+						<td class="add-cell">
+							<button title="Remove row" onclick={() => removeRow(rowIndex)}>×</button>
+						</td>
+					{/if}
 				</tr>
 			{/each}
 		</tbody>
 	</table>
-	<button class="add-row" data-testid="add-row" onclick={addRow}>＋ Row</button>
+	{#if !ro}
+		<button class="add-row" data-testid="add-row" onclick={addRow}>＋ Row</button>
+	{/if}
 </div>
 
 <style>

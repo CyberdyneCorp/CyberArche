@@ -10,6 +10,7 @@
 
 	let { block, editor }: BlockComponentProps = $props();
 	const vm = editor as EditorVM;
+	const ro = $derived(vm.readOnly);
 
 	type Tool = 'select' | 'rect' | 'ellipse' | 'diamond' | 'text' | 'pen' | 'connect';
 	let tool = $state<Tool>('select');
@@ -68,6 +69,7 @@
 	}
 
 	function onCanvasPointerDown(event: PointerEvent) {
+		if (ro) return;
 		const at = point(event);
 		if (tool === 'pen') {
 			stroke = [[at.x, at.y]];
@@ -107,6 +109,7 @@
 
 	function onShapePointerDown(event: PointerEvent, element: WhiteboardElement) {
 		event.stopPropagation();
+		if (ro) return;
 		if (tool === 'connect') {
 			if (connectFrom === null) {
 				connectFrom = element.id;
@@ -139,35 +142,37 @@
 
 <div class="whiteboard" class:expanded data-testid="whiteboard-block">
 	<header class="bar">
-		<div class="tools" role="toolbar">
-			{#each TOOLS as item (item.id)}
-				<button
-					class:active={tool === item.id}
-					title={item.title}
-					aria-label={item.title}
-					data-testid={`wb-tool-${item.id}`}
-					onclick={() => {
-						tool = item.id;
-						connectFrom = null;
-					}}>{item.icon}</button
-				>
-			{/each}
-		</div>
-		<button
-			class="mini"
-			title="Insert image"
-			aria-label="Insert image"
-			data-testid="wb-tool-image"
-			onclick={pickImage}>🖼</button
-		>
-		<input
-			bind:this={fileInput}
-			type="file"
-			accept="image/*"
-			data-testid="wb-image-input"
-			hidden
-			onchange={onImageChosen}
-		/>
+		{#if !ro}
+			<div class="tools" role="toolbar">
+				{#each TOOLS as item (item.id)}
+					<button
+						class:active={tool === item.id}
+						title={item.title}
+						aria-label={item.title}
+						data-testid={`wb-tool-${item.id}`}
+						onclick={() => {
+							tool = item.id;
+							connectFrom = null;
+						}}>{item.icon}</button
+					>
+				{/each}
+			</div>
+			<button
+				class="mini"
+				title="Insert image"
+				aria-label="Insert image"
+				data-testid="wb-tool-image"
+				onclick={pickImage}>🖼</button
+			>
+			<input
+				bind:this={fileInput}
+				type="file"
+				accept="image/*"
+				data-testid="wb-image-input"
+				hidden
+				onchange={onImageChosen}
+			/>
+		{/if}
 		<div class="right-tools">
 			{#if selected && selected.kind !== 'image' && selected.kind !== 'pen'}
 				<div class="swatches" data-testid="wb-style">
@@ -244,7 +249,7 @@
 				data-testid="wb-shape"
 				data-kind={element.kind}
 				onpointerdown={(event) => onShapePointerDown(event, element)}
-				ondblclick={() => (editingLabel = element.id)}
+				ondblclick={() => (editingLabel = ro ? null : element.id)}
 			>
 				{#if element.kind === 'rect'}
 					<rect
