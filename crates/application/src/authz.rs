@@ -165,8 +165,9 @@ impl AccessControl {
         Ok(roles.into_iter().next().flatten())
     }
 
-    /// The caller's effective role on each document, in their order. The number of
-    /// queries does not depend on the number of documents.
+    /// The caller's effective role on each document, in their order: none on those of
+    /// another organization, whatever was given to them there. The number of queries
+    /// does not depend on the number of documents.
     pub async fn document_roles(
         &self,
         caller: &CallerContext,
@@ -181,21 +182,22 @@ impl AccessControl {
         caller: &CallerContext,
         documents: &[&Document],
     ) -> AppResult<Vec<Option<Role>>> {
+        let is_own = |document: &Document| document.tenant_id == caller.tenant_id;
         let mut access = self.standing_access(caller, documents).await?;
-        // Links count only within the organization, and none gives more than this.
+        // No link gives more than this.
         let most = Some(SharePermission::Edit.as_role());
         let improvable = documents
             .iter()
             .zip(&access)
-            .filter(|(document, access)| {
-                document.tenant_id == caller.tenant_id && access.role() < most
-            })
+            .filter(|(document, access)| is_own(document) && access.role() < most)
             .map(|(document, _)| document.id.clone());
         let links = self.link_roles(caller, &distinct(improvable)).await?;
         for (document, access) in documents.iter().zip(&mut access) {
             access.link = links.get(&document.id).copied();
         }
-        Ok(access.into_iter().map(DocumentAccess::role).collect())
+        let roles = documents.iter().zip(access);
+        let roles = roles.map(|(document, access)| access.role().filter(|_| is_own(document)));
+        Ok(roles.collect())
     }
 
     /// What the caller has on each document without share links.
