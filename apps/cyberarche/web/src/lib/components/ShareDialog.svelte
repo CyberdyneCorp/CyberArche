@@ -175,7 +175,7 @@
 			</section>
 
 			<section>
-				<h3>Anyone with the link</h3>
+				<h3>Anyone in your organization with the link</h3>
 				<p class="hint" data-testid="link-scope">
 					Revoking a link removes the access it gave, including for people who already opened it.
 				</p>

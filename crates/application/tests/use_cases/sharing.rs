@@ -8,7 +8,7 @@ use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::memberships::{DocumentGrant, Role};
-use cyberarche_domain::sharing::{Comment, ShareLink, SharePermission};
+use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_domain::workspaces::Workspace;
 use std::sync::Arc;
 
@@ -99,21 +99,21 @@ async fn view_share_link_grants_read_only_access() {
     let link = link(&world, &document, SharePermission::View).await;
     let opened = world
         .sharing
-        .open_share_link(&outsider(), &link.id)
+        .open_share_link(&bob(), &link.id)
         .await
         .unwrap();
     assert_eq!(opened.id, document.id);
     assert!(
         world
             .sharing
-            .list_comments(&outsider(), &document.id)
+            .list_comments(&bob(), &document.id)
             .await
             .unwrap()
             .is_empty()
     );
     let result = world
         .sharing
-        .add_comment(&outsider(), &document.id, "b1", "hi")
+        .add_comment(&bob(), &document.id, "b1", "hi")
         .await;
     assert_fails!(result, NotAuthorized);
 }
@@ -138,7 +138,7 @@ async fn redeeming_link_to_trashed_doc_creates_no_grant() {
     let link = link(&world, &document, SharePermission::View).await;
     world.documents.trash(&alice(), &document.id).await.unwrap();
     assert_fails!(
-        world.sharing.open_share_link(&outsider(), &link.id).await,
+        world.sharing.open_share_link(&bob(), &link.id).await,
         NotFound
     );
     world
@@ -149,7 +149,7 @@ async fn redeeming_link_to_trashed_doc_creates_no_grant() {
     assert!(
         world
             .sharing
-            .list_shared_with_me(&outsider())
+            .list_shared_with_me(&bob())
             .await
             .unwrap()
             .is_empty()
@@ -167,7 +167,7 @@ async fn revoked_link_is_denied() {
         .await
         .unwrap();
     assert_fails!(
-        world.sharing.open_share_link(&outsider(), &link.id).await,
+        world.sharing.open_share_link(&bob(), &link.id).await,
         NotAuthorized
     );
 }
@@ -180,7 +180,7 @@ async fn expired_link_is_denied() {
     let link = expiring_link(&world, &document, SharePermission::View, expires_at).await;
     world.clock.tick(2 * 3600);
     assert_fails!(
-        world.sharing.open_share_link(&outsider(), &link.id).await,
+        world.sharing.open_share_link(&bob(), &link.id).await,
         NotAuthorized
     );
 }
@@ -416,16 +416,12 @@ async fn revoking_a_link_ends_the_access_it_gave() {
     let (_, document) = setup(&world).await;
     let link = link(&world, &document, SharePermission::Edit).await;
     open(&world, &bob(), &link).await;
-    open(&world, &outsider(), &link).await;
     world.edit(&bob(), &document).await.unwrap();
 
     let sharing = &world.sharing;
     revoke(&world, &link).await;
     assert!(!can_view(&world, &bob(), &document).await);
     assert_fails!(world.edit(&bob(), &document).await, NotAuthorized);
-    // Someone of another organization is not told that the document exists.
-    let comments = sharing.list_comments(&outsider(), &document.id).await;
-    assert_fails!(comments, NotFound);
     let shared = sharing.list_shared_with_me(&bob()).await.unwrap();
     assert!(shared.is_empty());
 }
@@ -665,9 +661,58 @@ async fn people_outside_the_organization_cannot_be_given_a_grant() {
     assert_fails!(grant(outsider()).await, ValidationFailed);
     assert_fails!(grant(carol()).await, ValidationFailed);
     grant(bob()).await.unwrap();
-    // Links work across organizations.
-    let view = link(&world, &document, SharePermission::View).await;
-    open(&world, &outsider(), &view).await;
+}
+
+#[tokio::test]
+async fn a_link_does_not_open_for_another_organization() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    let edit = link(&world, &document, SharePermission::Edit).await;
+    let refused = world.sharing.open_share_link(&outsider(), &edit.id).await;
+    assert_fails!(refused, NotAuthorized);
+    // Nor does the answer tell that the document is in the trash.
+    world.documents.trash(&alice(), &document.id).await.unwrap();
+    let refused = world.sharing.open_share_link(&outsider(), &edit.id).await;
+    assert_fails!(refused, NotAuthorized);
+}
+
+/// Links used to open for everyone, so such openings are stored.
+#[tokio::test]
+async fn a_link_that_an_outsider_opened_before_gives_nothing() {
+    let world = World::default();
+    let (_, document) = setup(&world).await;
+    let link = link(&world, &document, SharePermission::Edit).await;
+    let opening = ShareLinkOpening {
+        link,
+        user_id: outsider().user_id,
+        opened_at: world.clock.now(),
+    };
+    let sharing = &world.sharing;
+    sharing.share_links.add_opening(&opening).await.unwrap();
+
+    // They are not told that the document exists.
+    let comments = sharing.list_comments(&outsider(), &document.id).await;
+    assert_fails!(comments, NotFound);
+    let edited = world.edit(&outsider(), &document).await;
+    assert!(edited.is_err());
+    let shared = sharing.list_shared_with_me(&outsider()).await.unwrap();
+    assert!(shared.is_empty());
+
+    // Someone given access directly keeps that, and the link adds nothing to it.
+    let grant = DocumentGrant {
+        document_id: document.id.clone(),
+        user_id: outsider().user_id,
+        role: Role::Viewer,
+        granted_at: world.clock.now(),
+    };
+    let grants = &sharing.memberships;
+    grants.add_document_grant(&grant).await.unwrap();
+    let shared = sharing.list_shared_with_me(&outsider()).await.unwrap();
+    assert_eq!(ids(&shared), [&document.id]);
+    let comment = sharing
+        .add_comment(&outsider(), &document.id, "b1", "hi")
+        .await;
+    assert_fails!(comment, NotAuthorized);
 }
 
 struct UnreachableDirectory;

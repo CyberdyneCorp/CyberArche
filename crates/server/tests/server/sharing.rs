@@ -11,7 +11,7 @@ async fn document(client: &Client) -> (Value, String) {
 
 async fn open(service: &Service, link: &str) -> crate::support::Reply {
     let path = format!("/share-links/{link}/open");
-    service.user("mallory").act(&path).await
+    service.user("bob").act(&path).await
 }
 
 #[tokio::test]
@@ -22,7 +22,8 @@ async fn share_flow_over_http() {
     let links = format!("{path}/share-links");
     let link = alice.create(&links, json!({"permission": "view"})).await;
 
-    // Another tenant gets access through the link.
+    let path = format!("/share-links/{}/open", id(&link));
+    assert_eq!(service.user("mallory").act(&path).await.status, 403);
     let opened = open(&service, id(&link)).await;
     assert_eq!(opened.status, 200);
     assert_eq!(opened.json()["document_id"], document["id"]);
@@ -141,11 +142,11 @@ async fn view_link_visitor_can_read_but_not_comment_over_http() {
     let expected = json!({"document_id": id(&document), "title": "Doc"});
     assert_eq!(opened.json(), expected);
 
-    let mallory = service.user("mallory");
+    let bob = service.user("bob");
     let comments = format!("{path}/comments");
-    assert_eq!(mallory.read(&comments).await, json!([]));
+    assert_eq!(bob.read(&comments).await, json!([]));
     let comment = json!({"block_id": "b1", "body": "hi"});
-    assert_eq!(mallory.post(&comments, comment).await.status, 403);
+    assert_eq!(bob.post(&comments, comment).await.status, 403);
 }
 
 /// Regression: there was no way to see or take back a grant.

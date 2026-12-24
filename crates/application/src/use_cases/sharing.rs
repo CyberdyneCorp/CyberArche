@@ -181,9 +181,9 @@ impl SharingUseCases {
     }
 
     /// Gives the caller the link's permission for as long as the link is usable.
-    /// Links work across tenants by design. The document is checked first, so a
-    /// link to a trashed or purged document leaves nothing behind (security audit
-    /// F-009).
+    /// Links work only within the organization of the document, and nobody else is
+    /// told more than for an unknown link. The document is checked first, so a link
+    /// to a trashed or purged document leaves nothing behind (security audit F-009).
     pub async fn open_share_link(
         &self,
         caller: &CallerContext,
@@ -195,13 +195,16 @@ impl SharingUseCases {
             .get(link)
             .await?
             .filter(|link| link.is_usable(now));
-        let link = link.ok_or_else(|| {
-            AppError::not_authorized("share link is invalid, expired, or revoked")
-        })?;
+        let refused = || AppError::not_authorized("share link is invalid, expired, or revoked");
+        let link = link.ok_or_else(refused)?;
         let document = self.documents.get_any_tenant(&link.document_id).await?;
-        let document = document
-            .filter(|document| !document.trashed)
-            .ok_or_else(not_found)?;
+        let document = document.ok_or_else(not_found)?;
+        if document.tenant_id != caller.tenant_id {
+            return Err(refused());
+        }
+        if document.trashed {
+            return Err(not_found());
+        }
         let opening = ShareLinkOpening {
             link,
             user_id: caller.user_id.clone(),
@@ -315,9 +318,13 @@ impl SharingUseCases {
         let found = self.documents.get_many_any_tenant(&reached).await?;
         let mut shared = in_order(&reached, found);
         shared.retain(|document| !document.trashed);
+        // A link that someone of another organization opened gives them nothing.
+        let shared = self.access.visible(caller, shared).await?;
         let listed = self.listed_in_workspaces(caller, &shared).await?;
-        shared.retain(|document| !listed.contains(&document.id));
-        Ok(shared)
+        let shared = shared.into_iter();
+        Ok(shared
+            .filter(|document| !listed.contains(&document.id))
+            .collect())
     }
 
     /// Those of the documents that the caller finds in their own workspaces and may
