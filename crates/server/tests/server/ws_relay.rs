@@ -216,6 +216,47 @@ async fn losing_access_ends_a_live_connection() {
 }
 
 #[tokio::test]
+async fn clients_learn_their_role_before_the_content() {
+    let service = Service::start().await;
+    let (workspace, document) = live_document(&service.alice()).await;
+    service.grant(&workspace, "bob", Role::Editor).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    for (user, role) in [("alice", "owner"), ("bob", "editor"), ("carol", "viewer")] {
+        let mut socket = service.sync(&document, user).await;
+        let expected = json!({"type": "access", "role": role});
+        assert_eq!(socket.notice().await, expected, "{user}");
+        socket.update().await;
+    }
+}
+
+#[tokio::test]
+async fn a_changed_role_is_told_once_on_the_open_connection() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, document) = live_document(&alice).await;
+    let url = attentive(&service, service.container.cases.clone()).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    let mut carol = connect(&url, &document, "carol").await;
+    let grants = format!("/documents/{}/grants", id(&document));
+    let access = |role: &str| json!({"type": "access", "role": role});
+
+    let editor = json!({"user_id": "carol", "role": "editor"});
+    alice.create(&grants, editor).await;
+    assert_eq!(carol.notice().await, access("editor"));
+    // After several more checks, the next message is the answer to this.
+    tokio::time::sleep(SOON * 3).await;
+    carol.send_update(b"\xff\xff\xffnot an update").await;
+    assert_eq!(carol.notice().await["error"], "ValidationFailed");
+    carol.send_update(&edit("b1", "now allowed")).await;
+    assert_eq!(blocks_after(&[&carol.update().await])[0].1, "now allowed");
+
+    alice.delete(&format!("{grants}/carol")).await;
+    assert_eq!(carol.notice().await, access("viewer"));
+    carol.send_update(&edit("b2", "too late")).await;
+    assert_eq!(carol.notice().await["error"], "NotAuthorized");
+}
+
+#[tokio::test]
 async fn trashing_a_document_ends_its_live_connections() {
     let service = Service::start().await;
     let alice = service.alice();

@@ -34,7 +34,7 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 - [ ] 3.8 Show nested folders in the sidebar at any depth
 - [ ] 3.9 Purge and folder deletion rules
 - [ ] 3.10 Confirmation in the web app when a move changes who has access
-- [ ] 3.11 Update `openapi.json` and docs
+- [ ] 3.11 `owner_id` in document and folder responses; update `openapi.json` and docs
 
 ## 4. Pull request: only organization members can be invited (needs decision 3)
 
@@ -54,8 +54,8 @@ Left:
 
 ## 5. Pull request: the editor knows its level
 
-- [ ] 5.1 `role` and `owner_id` in document responses; `GET /folders/{id}`
-- [ ] 5.2 `access` message on the live connection, first and on change
+- [x] 5.1 `role` in the answer of `GET /documents/{id}` (`owner_id` comes with section 3, `GET /folders/{id}` with section 6)
+- [x] 5.2 `access` message on the live connection, first and on change
 - [ ] 5.3 Provider: wait for the level before sending; keep offline edits of a person who lost Write
 - [ ] 5.4 Editor: title, text, gutter, tail, paste, drag, menus and every block honour read-only; no paragraph added to an empty document
 - [ ] 5.5 Regression tests: a viewer sends no update frame; a viewer cannot type in the title or a block; browser test with two people and a change of role
@@ -64,7 +64,7 @@ Left:
 
 - [ ] 6.1 Migration 0025: `folder_grants`; repository with contract tests
 - [ ] 6.2 Folder grants in the folders-above query and in `folder_roles`; the folder list uses the bulk form
-- [ ] 6.3 Grant endpoints, `access` for folders and documents, `GET /folders/{id}/folders`, `GET /shared/folders`
+- [ ] 6.3 Grant endpoints, `access` for folders and documents, `GET /folders/{id}` with `role`, `GET /folders/{id}/folders`, `GET /shared/folders`
 - [ ] 6.4 Tests: nested folder and document, removal, tenant boundary, sub-document, moved item, trashed item, each level over HTTP, live connection and MCP
 - [ ] 6.5 Files through a document
 - [ ] 6.6 Breadcrumb limited to what the caller can read

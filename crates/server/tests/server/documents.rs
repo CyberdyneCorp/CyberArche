@@ -1,6 +1,7 @@
 use crate::support::{Service, id, ids, paragraph, pluck};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
+use cyberarche_domain::memberships::Role;
 use serde_json::json;
 
 #[tokio::test]
@@ -26,6 +27,31 @@ async fn retitle_document_over_http() {
     assert_eq!(changed.status, 200);
     assert_eq!(changed.json()["title"], "Final");
     assert_eq!(alice.read(&path).await["title"], "Final");
+}
+
+#[tokio::test]
+async fn a_document_carries_the_role_of_the_caller() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let workspace = alice.workspace("Docs").await;
+    let team = alice.teamspace(&workspace).await;
+    let document = alice.team_document(&team, "Shared").await;
+    service.grant(&workspace, "bob", Role::Viewer).await;
+    service.grant(&workspace, "carol", Role::Viewer).await;
+    let path = format!("/documents/{}", id(&document));
+    let grant = json!({"user_id": "carol", "role": "editor"});
+    alice.create(&format!("{path}/grants"), grant).await;
+
+    for (user, role) in [("alice", "owner"), ("bob", "viewer"), ("carol", "editor")] {
+        let read = service.user(user).read(&path).await;
+        assert_eq!(read["role"], role, "{user}");
+        assert_eq!(read["title"], "Shared");
+    }
+    assert_eq!(service.user("eve").get(&path).await.status, 403);
+
+    let list = format!("/teamspaces/{}/documents", id(&team));
+    assert_eq!(alice.read(&list).await, json!([document]));
+    assert_eq!(document.get("role"), None);
 }
 
 #[tokio::test]

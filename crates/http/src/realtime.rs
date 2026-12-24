@@ -2,14 +2,16 @@
 //!
 //! Binary frames start with their type: `0x00` is a document update, which is
 //! stored and broadcast, and `0x01` is presence, which is only broadcast. Text
-//! frames are JSON messages from the server. The first frame a client gets is the
-//! current document.
+//! frames are JSON messages from the server, and clients ignore those they do not
+//! know. A client first gets its role as `{"type":"access","role":"viewer"}`, then
+//! the current document. It gets its role again when that changes.
 //!
 //! The token travels as a WebSocket subprotocol (`bearer, <token>`) and never in
 //! the URL, which ends up in logs (security audit F-012).
 //!
 //! Access is checked when a client joins, with every edit it sends, and again with
-//! every ping, so a client that has lost it is disconnected.
+//! every ping, so a client that has lost it is disconnected. The role that a client
+//! was told is only for display.
 //!
 //! Frames go through the bus, so clients of different replicas see each other. A
 //! client that may have missed a frame is disconnected: it connects again and
@@ -31,6 +33,7 @@ use cyberarche_application::use_cases::realtime::updates_channel;
 use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
 use cyberarche_domain::ids::DocumentId;
+use cyberarche_domain::memberships::Role;
 use parking_lot::Mutex;
 use serde_json::json;
 use std::collections::HashMap;
@@ -288,12 +291,13 @@ async fn connect(
     let caller = authenticate(&*state.tokens, &token).await?;
     // Joined before the document is read, so that no edit falls in between.
     let peer = state.peers.join(document).await?;
-    let (_, current) = state.cases.realtime.join(&caller, document).await?;
+    let (role, current) = state.cases.realtime.join(&caller, document).await?;
     let connection = Connection {
         state: state.clone(),
         document: document.clone(),
         caller,
         peer,
+        role,
     };
     Ok((connection, current))
 }
@@ -303,14 +307,15 @@ struct Connection {
     document: DocumentId,
     caller: CallerContext,
     peer: Peer,
+    /// What the client was last told.
+    role: Role,
 }
 
 impl Connection {
     /// Runs until the connection ends, and returns the code to close it with if
     /// the client has not closed it.
     async fn run(&mut self, socket: &mut WebSocket, current: Vec<u8>) -> Option<u16> {
-        let current = Message::Binary(tagged(FRAME_UPDATE, &current).into());
-        send(socket, current).await.ok()?;
+        self.greet(socket, &current).await.ok()?;
         let mut pings = interval(self.state.ping_interval);
         pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_seen = Instant::now();
@@ -331,10 +336,10 @@ impl Connection {
                     if last_seen.elapsed() > SILENCE_LIMIT {
                         return None;
                     }
-                    if let Err(code) = self.check_access().await {
-                        return Some(code);
+                    match self.keep_alive(socket).await {
+                        Ok(ping) => Some(ping),
+                        Err(code) => return code,
                     }
-                    Some(Message::Ping(Bytes::new()))
                 }
             };
             if let Some(message) = outgoing {
@@ -343,19 +348,37 @@ impl Connection {
         }
     }
 
-    /// Fails with the code to close with. Access is not kept on an unknown answer:
-    /// the client connects again, which checks it anew.
-    async fn check_access(&self) -> Result<(), u16> {
+    async fn greet(&self, socket: &mut WebSocket, current: &[u8]) -> Result<(), Gone> {
+        send(socket, access_notice(self.role)).await?;
+        let current = Message::Binary(tagged(FRAME_UPDATE, current).into());
+        send(socket, current).await
+    }
+
+    /// Returns the ping to send after checking access. An error ends the connection
+    /// as `run` does.
+    async fn keep_alive(&mut self, socket: &mut WebSocket) -> Result<Message, Option<u16>> {
+        if let Some(notice) = self.check_access().await.map_err(Some)? {
+            send(socket, notice).await.map_err(|Gone| None)?;
+        }
+        Ok(Message::Ping(Bytes::new()))
+    }
+
+    /// Returns what to tell the client when its role has changed, and fails with the
+    /// code to close with. Access is not kept on an unknown answer: the client
+    /// connects again, which checks it anew.
+    async fn check_access(&mut self) -> Result<Option<Message>, u16> {
         let realtime = &self.state.cases.realtime;
         let check = realtime.check_access(&self.caller, &self.document);
         let Ok(checked) = timeout(self.state.ping_interval, check).await else {
             tracing::warn!("checking the access of a realtime connection took too long");
             return Err(CLOSE_TRY_AGAIN);
         };
-        checked.map_err(|error| match close_code(&error) {
+        let role = checked.map_err(|error| match close_code(&error) {
             CLOSE_INTERNAL => CLOSE_TRY_AGAIN,
             code => code,
-        })
+        })?;
+        let told = std::mem::replace(&mut self.role, role);
+        Ok((role != told).then(|| access_notice(role)))
     }
 
     /// Returns what to answer. Unknown frames are ignored, so that newer clients
@@ -400,6 +423,11 @@ impl Connection {
             tracing::warn!(%error, "could not announce that a user left");
         }
     }
+}
+
+fn access_notice(role: Role) -> Message {
+    let notice = json!({"type": "access", "role": role});
+    Message::Text(notice.to_string().into())
 }
 
 struct Gone;

@@ -195,6 +195,15 @@ database queries that does not grow with the length of the list.
 - **WHEN** access is decided for 1 document and for 200 documents
 - **THEN** both SHALL use the same number of queries
 
+### Requirement: A document carries the caller's role
+Reading a document SHALL return the caller's own effective role on it, so a client
+can offer only what the caller may do.
+
+#### Scenario: Different people read the same document
+- **GIVEN** a document that one user owns and another may only view
+- **WHEN** each of them reads it
+- **THEN** the first SHALL receive `owner` and the second `viewer`
+
 ## REMOVED Requirements
 
 ### Requirement: Invite collaborators

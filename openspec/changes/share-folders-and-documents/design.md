@@ -233,10 +233,13 @@ owner removes it, as today.
 
 ### D-8: The client knows the level before the first edit
 
-- `GET /documents/{id}` and `GET /folders/{id}` return `role`.
+- `GET /documents/{id}` and `GET /folders/{id}` return `role`. Other answers with
+  a document do not, so a client keeps the role it has read when it renames or
+  moves the document.
 - The live connection sends a text message `{"type":"access","role":"viewer"}`
   before the first document state, and again when the periodic check finds another
-  role. A role below Read closes the connection as today.
+  role. Losing Read closes the connection as today. Clients ignore text messages
+  they do not know, so a client from before this change keeps working.
 - The web provider sends local state only after an `access` message of `editor` or
   above. If none came before the first state, the server is an older one and the
   role of the document response is used.

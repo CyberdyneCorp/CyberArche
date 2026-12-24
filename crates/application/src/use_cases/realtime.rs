@@ -44,21 +44,21 @@ fn as_slices(updates: &[LoggedUpdate]) -> Vec<&[u8]> {
 }
 
 impl RealtimeUseCases {
-    /// The document and its current state as one update.
+    /// The caller's role and the current state of the document as one update.
     pub async fn join(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
-    ) -> AppResult<(Document, Vec<u8>)> {
-        let (document, _) = self.require(caller, id, Role::Viewer).await?;
-        Ok((document, self.stored_state(id).await?))
+    ) -> AppResult<(Role, Vec<u8>)> {
+        let (_, role) = self.require(caller, id, Role::Viewer).await?;
+        Ok((role, self.stored_state(id).await?))
     }
 
-    /// Fails when the caller may no longer view the document, for connections that
-    /// stay open.
-    pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
-        self.require(caller, id, Role::Viewer).await?;
-        Ok(())
+    /// The caller's role now, for connections that stay open. Fails when they may no
+    /// longer view the document.
+    pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Role> {
+        let (_, role) = self.require(caller, id, Role::Viewer).await?;
+        Ok(role)
     }
 
     pub async fn can_edit(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<bool> {

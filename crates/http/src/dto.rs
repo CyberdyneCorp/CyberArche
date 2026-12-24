@@ -3,6 +3,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, UserId, WorkspaceId};
+use cyberarche_domain::memberships::Role;
 use serde::{Serialize, Serializer};
 
 /// A response with the named fields of a domain type, so that new fields of the
@@ -68,6 +69,23 @@ response!(DocumentResponse from Document {
     teamspace_id: Option<TeamspaceId>,
     folder_id: Option<FolderId>,
 });
+
+/// A document with the caller's own role on it.
+#[derive(Debug, Serialize)]
+pub struct DocumentWithRoleResponse {
+    #[serde(flatten)]
+    document: DocumentResponse,
+    role: Role,
+}
+
+impl From<(Document, Role)> for DocumentWithRoleResponse {
+    fn from((document, role): (Document, Role)) -> Self {
+        Self {
+            document: document.into(),
+            role,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
