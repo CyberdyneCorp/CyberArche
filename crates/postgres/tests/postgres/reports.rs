@@ -36,3 +36,62 @@ async fn grants_below_the_inherited_role_are_reported() {
     ];
     assert_eq!(rows, expected);
 }
+
+#[tokio::test]
+async fn items_that_do_not_fit_their_folder_are_reported() {
+    let Some(db) = TestDatabase::seeded().await else {
+        return;
+    };
+    // The folder "f-1" is private to alice, and "team" is in "ts-1".
+    db.add_places().await;
+    db.sql(
+        "INSERT INTO workspaces (id, tenant_id, name, created_by, created_at)
+         VALUES ('ws-2', 'acme', 'Other', 'alice', now());
+         INSERT INTO folders (id, workspace_id, tenant_id, name, created_by, created_at,
+             teamspace_id, parent_folder_id)
+         VALUES ('team', 'ws-1', 'acme', 'T', 'bob', now(), 'ts-1', NULL),
+                ('of-bob', 'ws-1', 'acme', 'B', 'bob', now(), NULL, 'f-1');
+         INSERT INTO folders (id, workspace_id, tenant_id, name, created_by, created_at,
+             parent_folder_id)
+         SELECT 'deep-' || n, 'ws-1', 'acme', 'D', 'alice', now(),
+             CASE WHEN n > 1 THEN 'deep-' || (n - 1) END
+         FROM generate_series(1, 11) AS n ORDER BY n;
+         INSERT INTO folders (id, workspace_id, tenant_id, name, created_by, created_at)
+         VALUES ('loop-1', 'ws-1', 'acme', 'L', 'alice', now()),
+                ('loop-2', 'ws-1', 'acme', 'L', 'alice', now());
+         UPDATE folders SET parent_folder_id = 'loop-2' WHERE id = 'loop-1';
+         UPDATE folders SET parent_folder_id = 'loop-1' WHERE id = 'loop-2';
+         INSERT INTO documents (id, workspace_id, tenant_id, title, created_by, created_at,
+             updated_at, teamspace_id, folder_id)
+         VALUES ('fits', 'ws-1', 'acme', 'D', 'alice', now(), now(), NULL, 'f-1'),
+                ('fits-team', 'ws-1', 'acme', 'D', 'carol', now(), now(), 'ts-1', 'team'),
+                ('of-other', 'ws-1', 'acme', 'D', 'bob', now(), now(), NULL, 'f-1'),
+                ('of-team', 'ws-1', 'acme', 'D', 'alice', now(), now(), 'ts-1', 'f-1'),
+                ('of-ws', 'ws-2', 'acme', 'D', 'alice', now(), now(), NULL, 'f-1');",
+    )
+    .await;
+    let expected = [
+        "other_owner document of-other",
+        "other_owner folder of-bob",
+        "other_teamspace document of-team",
+        "other_workspace document of-ws",
+        "too_deep folder deep-11",
+        "too_deep folder loop-1",
+        "too_deep folder loop-2",
+    ];
+    let report = include_str!("../../../../db/reports/misplaced_items.sql");
+    let found = async || {
+        let rows = db.report(report).await;
+        let mut rows: Vec<_> = rows.iter().map(|row| row[0..3].join(" ")).collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(found().await, expected);
+    // It runs before migration 0025 too, when items had no owner_id.
+    db.sql(
+        "ALTER TABLE documents DROP COLUMN owner_id;
+         ALTER TABLE folders DROP COLUMN owner_id;",
+    )
+    .await;
+    assert_eq!(found().await, expected);
+}

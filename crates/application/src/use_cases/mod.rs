@@ -20,6 +20,7 @@ pub mod meeting_notes;
 pub mod members;
 pub mod notifications;
 pub mod org_directory;
+pub mod placement;
 pub mod realtime;
 pub mod scheduled_agents;
 pub mod search;

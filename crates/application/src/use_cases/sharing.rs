@@ -330,7 +330,7 @@ impl SharingUseCases {
 
     /// Those of the documents that the caller finds in their own workspaces and may
     /// view. A private one hangs in the tree below its ancestors, so a hidden
-    /// ancestor hides it, and private folders are seen only by their creator.
+    /// ancestor hides it, and private folders are seen only by their owner.
     async fn listed_in_workspaces(
         &self,
         caller: &CallerContext,

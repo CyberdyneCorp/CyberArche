@@ -1,4 +1,5 @@
 use crate::support::{Client, Service, id, ids, paragraph, pluck};
+use cyberarche_domain::memberships::Role;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -151,6 +152,69 @@ async fn place_document_back_to_private_over_http() {
         .read(&format!("/workspaces/{}/private", id(&workspace)))
         .await;
     assert!(ids(&private).contains(&id(&document)));
+}
+
+#[tokio::test]
+async fn folder_moves_with_its_documents_over_http() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, team, shared) = team_folder(&alice).await;
+    let mine = folder(&alice, &workspace, json!({"name": "Mine"})).await;
+    assert_eq!(mine["owner_id"], "alice");
+    assert_eq!(shared["owner_id"], Value::Null);
+    let new = json!({
+        "workspace_id": id(&workspace),
+        "title": "In one step",
+        "folder_id": id(&mine),
+    });
+    let document = alice.create("/documents", new).await;
+    assert_eq!(document["folder_id"], mine["id"]);
+    assert_eq!(document["owner_id"], "alice");
+
+    let location = format!("/folders/{}/location", id(&mine));
+    let moved = alice
+        .post(&location, json!({"parent_folder_id": id(&shared)}))
+        .await;
+    assert_eq!(moved.status, 200);
+    assert_eq!(moved.json()["parent_folder_id"], shared["id"]);
+    assert_eq!(moved.json()["teamspace_id"], team["id"]);
+    assert_eq!(moved.json()["owner_id"], Value::Null);
+    let read = alice.read(&format!("/documents/{}", id(&document))).await;
+    assert_eq!(read["teamspace_id"], team["id"]);
+    assert_eq!(read["owner_id"], Value::Null);
+
+    let itself = json!({"parent_folder_id": id(&mine)});
+    assert_eq!(alice.post(&location, itself).await.status, 422);
+    let both = json!({"parent_folder_id": id(&shared), "teamspace_id": id(&team)});
+    assert_eq!(alice.post(&location, both).await.status, 422);
+    let mallory = service.user("mallory");
+    assert_eq!(mallory.post(&location, json!({})).await.status, 404);
+    let private = alice.post(&location, json!({})).await.json();
+    assert_eq!(private["parent_folder_id"], Value::Null);
+    assert_eq!(private["owner_id"], "alice");
+}
+
+/// The web app creates first and files the new document with a second request.
+#[tokio::test]
+async fn filing_in_two_requests_still_works_over_http() {
+    let service = Service::start().await;
+    let alice = service.alice();
+    let (workspace, team, folder) = team_folder(&alice).await;
+    let bob = service.user("bob");
+    service.grant(&workspace, "bob", Role::Editor).await;
+    let parent = bob.team_document(&team, "Parent").await;
+    let location = json!({"folder_id": id(&folder)});
+    place(&bob, &parent, location.clone()).await;
+    let child = json!({
+        "workspace_id": id(&workspace),
+        "title": "",
+        "parent_id": id(&parent),
+        "teamspace_id": id(&team),
+    });
+    let child = bob.create("/documents", child).await;
+    let placed = place(&bob, &child, location).await;
+    assert_eq!(placed["folder_id"], folder["id"]);
+    assert_eq!(placed["parent_id"], parent["id"]);
 }
 
 #[tokio::test]

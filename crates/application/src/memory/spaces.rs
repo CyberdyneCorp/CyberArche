@@ -1,18 +1,33 @@
+use super::documents::MemoryDocuments;
 use super::table::Table;
 use crate::error::AppResult;
 use crate::ports::folders::FolderRepository;
 use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
+use anyhow::Context;
 use async_trait::async_trait;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
+use cyberarche_domain::placement::FolderMove;
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
+use std::sync::Arc;
 
 #[derive(Debug, Default)]
-pub struct MemoryFolders(Table<FolderId, Folder>);
+pub struct MemoryFolders {
+    folders: Table<FolderId, Folder>,
+    documents: Arc<MemoryDocuments>,
+}
 
 impl MemoryFolders {
+    /// Folders whose documents move with them.
+    pub fn of(documents: Arc<MemoryDocuments>) -> Self {
+        Self {
+            folders: Table::default(),
+            documents,
+        }
+    }
+
     fn by_name(&self, matches: impl Fn(&Folder) -> bool) -> Vec<Folder> {
-        let mut folders = self.0.select(matches);
+        let mut folders = self.folders.select(matches);
         folders.sort_by(|a, b| a.name.cmp(&b.name));
         folders
     }
@@ -25,7 +40,10 @@ impl FolderRepository for MemoryFolders {
     }
 
     async fn get(&self, tenant: &TenantId, id: &FolderId) -> AppResult<Option<Folder>> {
-        Ok(self.0.get(id).filter(|folder| folder.tenant_id == *tenant))
+        Ok(self
+            .folders
+            .get(id)
+            .filter(|folder| folder.tenant_id == *tenant))
     }
 
     async fn list_for_workspace(
@@ -45,13 +63,24 @@ impl FolderRepository for MemoryFolders {
     }
 
     async fn update(&self, folder: &Folder) -> AppResult<()> {
-        self.0.put(folder.id.clone(), folder.clone());
+        self.folders.put(folder.id.clone(), folder.clone());
         Ok(())
+    }
+
+    async fn relocate(&self, relocation: &FolderMove) -> AppResult<Folder> {
+        let workspace = &relocation.folder.workspace_id;
+        let all = self.folders.select(|f| f.workspace_id == *workspace);
+        let moved = relocation.apply(&all)?;
+        for folder in &moved {
+            self.folders.put(folder.id.clone(), folder.clone());
+        }
+        self.documents.follow(relocation, &moved);
+        Ok(moved.into_iter().next().context("no moved folder")?)
     }
 
     async fn delete(&self, tenant: &TenantId, id: &FolderId) -> AppResult<()> {
         if self.get(tenant, id).await?.is_some() {
-            self.0
+            self.folders
                 .remove_tree(id, |folder| folder.parent_folder_id.as_ref());
         }
         Ok(())

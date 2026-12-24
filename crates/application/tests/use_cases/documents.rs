@@ -359,6 +359,7 @@ async fn folder_chain_terminates_at_the_depth_cap_on_a_cycle() {
             created_at: world.clock.now(),
             teamspace_id: None,
             parent_folder_id: Some(parent.into()),
+            owner_id: alice().user_id,
         };
         world.folder_rows.add(&folder).await.unwrap();
     }
@@ -384,7 +385,9 @@ async fn children_and_trash_hide_documents_the_caller_cannot_view() {
     let private = world.document(&workspace, "Private").await;
     let granted = world.document(&workspace, "Granted").await;
     let open = world.team_document(&team, "Open").await;
-    world.child(&open, "Private child").await;
+    let child = world.child(&open, "Private child").await;
+    let private_child = world.documents.move_to_private(&alice(), &child.id).await;
+    private_child.unwrap();
     world.invite(&workspace, &bob(), Role::Editor).await;
     world.grant(&granted, &bob(), Role::Viewer).await;
 

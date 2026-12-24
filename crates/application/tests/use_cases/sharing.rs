@@ -859,7 +859,7 @@ async fn roles_on_many_documents_keep_their_order() {
     let edit = link(&world, &linked, SharePermission::Edit).await;
     open(&world, &bob(), &edit).await;
     let own = Document {
-        created_by: bob().user_id,
+        owner_id: bob().user_id,
         ..own
     };
     let documents = [private, team.clone(), raised, linked, own, team];

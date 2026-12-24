@@ -25,6 +25,7 @@ use cyberarche_application::use_cases::notifications::{
     NotificationDispatcher, NotificationUseCases,
 };
 use cyberarche_application::use_cases::org_directory::OrgDirectoryUseCases;
+use cyberarche_application::use_cases::placement::Placement;
 use cyberarche_application::use_cases::realtime::RealtimeUseCases;
 use cyberarche_application::use_cases::scheduled_agents::ScheduledAgentUseCases;
 use cyberarche_application::use_cases::search::SearchUseCases;
@@ -158,7 +159,7 @@ impl World {
         let workspaces = Arc::new(MemoryWorkspaces::default());
         let memberships = Arc::new(MemoryMemberships::default());
         let documents = Arc::new(MemoryDocuments::default());
-        let folders = Arc::new(MemoryFolders::default());
+        let folders = Arc::new(MemoryFolders::of(documents.clone()));
         let teamspaces = Arc::new(MemoryTeamspaces::default());
         let notifications = Arc::new(MemoryNotifications::default());
         let share_links = Arc::new(MemoryShareLinks::default());
@@ -188,6 +189,12 @@ impl World {
             ids: ids.clone(),
             bus: Arc::new(MemoryBus::default()),
         });
+        let placement = Placement {
+            documents: documents.clone(),
+            folders: folders.clone(),
+            teamspaces: teamspaces.clone(),
+            access: access.clone(),
+        };
         let document_cases = Arc::new(DocumentUseCases {
             documents: documents.clone(),
             access: access.clone(),
@@ -196,6 +203,7 @@ impl World {
             teamspaces: teamspaces.clone(),
             folders: folders.clone(),
             workspaces: workspaces.clone(),
+            placement: placement.clone(),
         });
         let knowledge = Arc::new(KnowledgeUseCases {
             workspaces: workspaces.clone(),
@@ -363,6 +371,7 @@ impl World {
                 access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
+                placement,
             },
             teamspaces: TeamspaceUseCases {
                 teamspaces,
@@ -470,6 +479,7 @@ impl World {
             title,
             parent_id,
             teamspace_id,
+            folder_id: None,
         };
         self.documents.create(&alice(), new).await
     }

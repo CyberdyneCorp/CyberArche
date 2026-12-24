@@ -109,7 +109,10 @@ Migration 0025 adds `documents.owner_id` and `folders.owner_id`, filled from
 - Created or placed in a private folder: the folder's owner becomes the owner.
 - Moved to the caller's private space: the caller becomes the owner (who may do
   this is in D-4).
-- Moved to a teamspace: the column is kept but not used.
+- Moved to a teamspace: the column is kept but not used, and answers give
+  `owner_id` as null.
+- Below a private document: the owner of that document. Someone who only holds an
+  owner grant on the parent therefore creates a document that they cannot open.
 
 This matches teamspaces, where creating a document does not make its creator an
 owner, and it survives deletion of the folder: the trashed documents keep their
@@ -131,7 +134,7 @@ documents, which can be 50 long.
 | Create in a folder, or a sub-folder | Write on the folder |
 | Create a sub-document | Write on the parent; Owner when the parent is private and in no folder |
 | Create in the private space or a teamspace | as today (workspace editor; teamspace editor) |
-| Move within one teamspace, or within folders of one owner | Write on the item, on the container it leaves and on the one it enters |
+| Move within one teamspace, or within folders of one owner | Write on the item, on the container it leaves and on the one it enters. Owner on the item replaces the first two |
 | Move to another teamspace, another owner's folder or the private space | Owner on the item, and Write on the destination |
 | Delete a folder | Write on what contains it, or Owner on it |
 | Purge a document | Write on its container, or Owner on it |
@@ -140,6 +143,14 @@ Write on one document alone therefore never lets anyone take it away from the
 others. Owner is needed to leave the scope because the move ends access for people
 who had it through that scope, and can make the caller the owner.
 
+- Moving to the private space needs a role in the workspace, Read at least. That
+  space belongs to the caller, and without a role they could not list it.
+- `POST /documents/{id}/move` below a new parent takes the document to the
+  container of that parent. Sorting among the same siblings, or detaching from the
+  parent, keeps its container and follows the first rule for moves.
+- `location` keeps the parent link.
+- A `teamspace_id` or `folder_id` that does not match the parent, or a
+  `teamspace_id` that does not match the folder, is 422. Leaving them out is enough.
 - Source and destination must be in the same workspace: 422 otherwise. A
   destination the caller cannot read answers 404.
 - Direct grants and links stay on the moved item. Inherited access is replaced by
@@ -153,16 +164,20 @@ who had it through that scope, and can make the caller the owner.
 - Sub-documents of the moved document that are in another container already stay
   there, and keep their parent link.
 - The move, its sub-documents and the depth check run in one transaction that
-  first locks the workspace row, so that two concurrent moves cannot create a
-  cycle or exceed the limit. This needs one repository method
+  compares both ends with what was authorized (409 when they changed) and first
+  locks the workspace row, so that two concurrent moves cannot create a cycle or
+  exceed the limit. This needs one repository method
   (`FolderRepository::relocate`, `DocumentRepository::relocate`); the port has no
   transactions of its own.
 
 **Existing rows.** Migration 0025 sets `folder_id` on a sub-document when it is
-null, the parent has a folder, and both have the same teamspace and owner. No
-folder grant exists yet, so nobody's access changes. All other mismatches
+null, the parent has a folder that fits it, and both are in the same teamspace, or
+are private and have the same owner. No folder grant exists yet, so nobody's access
+changes. All other mismatches
 (a document whose teamspace differs from its folder's, or that sits in the private
-folder of someone else) are left alone and listed by the report of task 3.1.
+folder of someone else) are left alone and listed by the report of task 3.1
+(`db/reports/misplaced_items.sql`). When a folder moves, such items inside it keep
+their teamspace or owner, because the mover may not even see them.
 
 ### D-5: Nesting limit
 
@@ -430,7 +445,7 @@ documents. `role` is one of `viewer`, `commenter`, `annotator`, `editor`, `owner
 | `GET /folders/{id}/access`, `GET /documents/{id}/access` | Owner | 200 `[{user_id, role, sources: [{kind, id, name, role}]}]` |
 | `POST /folders/{id}/location` `{parent_folder_id?, teamspace_id?}` | D-4 | 200 folder; neither field: private space; both: 422 |
 | `POST /documents/{id}/location` `{folder_id?, teamspace_id?}` | D-4 | as today, with the new checks |
-| `POST /workspaces/{id}/documents` with `folder_id` | D-4 | 201 document; a `teamspace_id` that differs from the folder's: 422 |
+| `POST /documents` with `folder_id` | D-4 | 201 document; a `teamspace_id` that differs from the folder's: 422 |
 | `POST /documents/{id}/grants` | Owner | as today, plus 422 not a member and 503 directory |
 | `GET /documents/{id}` | Read | adds `role`, `owner_id` |
 | `GET /shared/folders` | signed in | 200 `[folder with role]` |
@@ -443,7 +458,8 @@ documents. `role` is one of `viewer`, `commenter`, `annotator`, `editor`, `owner
 
 `sources.kind` is `workspace`, `teamspace`, `folder`, `document`, `private_owner`
 or `link`. `name` is null when the caller cannot read that source. The folder
-object is today's plus `owner_id`, and `role` where stated. List responses other
+object is today's plus `owner_id`, and `role` where stated. Every document and
+folder answer has `owner_id`, null for items in a teamspace. List responses other
 than shared folders do not carry `role`.
 
 An annotation is `{id, document_id, author_id, anchor, colour, note, created_at,
@@ -472,8 +488,8 @@ updated_at}`.
 2. Each step can be rolled back by deploying the previous version; columns and
    tables stay unused. Two exceptions: `annotator` rows (D-1), and the previous
    version ignores `folder_grants`, so people lose shared folders until the new
-   version is back. It never shows more than it should, except that private items
-   are again judged by `created_by`.
+   version is back. The previous version also judges private items by `created_by`,
+   so going back past 0025 needs the step in `docs/deployment.md` first.
 3. Going back to the retired Python backend ends with the first migration after
    0021, as `docs/deployment.md` says.
 

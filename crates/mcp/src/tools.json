@@ -114,7 +114,7 @@
   },
   {
     "name": "create_document",
-    "description": "Create a document in a workspace the caller can edit. Pass\n`teamspace_id` (from list_teamspaces) to place it in a shared teamspace;\nomit it for a private document.",
+    "description": "Create a document in a workspace the caller can edit. Pass\n`teamspace_id` (from list_teamspaces) to place it in a shared teamspace;\nomit it for a private document. With `parent_id` the document goes where\nits parent is.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {

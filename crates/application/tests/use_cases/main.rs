@@ -22,6 +22,7 @@ mod links;
 mod meeting_notes;
 mod notifications;
 mod org_directory;
+mod placement;
 mod push;
 mod realtime;
 mod scheduled_agents;

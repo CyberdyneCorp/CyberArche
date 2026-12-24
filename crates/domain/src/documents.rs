@@ -5,6 +5,7 @@
 
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
+use crate::placement::{Container, Scope};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 
@@ -27,6 +28,9 @@ pub struct Document {
     pub trashed_from_parent_id: Option<DocumentId>,
     pub teamspace_id: Option<TeamspaceId>,
     pub folder_id: Option<FolderId>,
+    /// Whose document it is while it is in no teamspace. It may be someone other
+    /// than its author, `created_by`.
+    pub owner_id: UserId,
     /// The collection this document is a row of.
     pub collection_id: Option<CollectionId>,
     /// Property values keyed by property id, when this is a row.
@@ -48,6 +52,31 @@ pub struct NewDocument {
 }
 
 impl Document {
+    pub fn scope(&self) -> Scope {
+        Scope::new(self.teamspace_id.as_ref(), &self.owner_id)
+    }
+
+    pub fn container(&self) -> Container {
+        Container {
+            scope: self.scope(),
+            folder_id: self.folder_id.clone(),
+        }
+    }
+
+    /// The owner while the document is private.
+    pub fn private_owner(&self) -> Option<&UserId> {
+        self.teamspace_id.is_none().then_some(&self.owner_id)
+    }
+
+    pub fn placed(mut self, container: &Container) -> Self {
+        self.teamspace_id = container.scope.teamspace().cloned();
+        self.folder_id.clone_from(&container.folder_id);
+        if let Some(owner) = container.scope.owner() {
+            self.owner_id.clone_from(owner);
+        }
+        self
+    }
+
     pub fn create(new: NewDocument) -> DomainResult<Self> {
         Ok(Self {
             title: valid_title(&new.title)?,
@@ -56,6 +85,7 @@ impl Document {
             tenant_id: new.tenant_id,
             parent_id: new.parent_id,
             position: new.position,
+            owner_id: new.created_by.clone(),
             created_by: new.created_by,
             created_at: new.created_at,
             updated_at: new.created_at,
@@ -78,23 +108,6 @@ impl Document {
         self.properties = properties;
         self.updated_at = now;
         self
-    }
-
-    pub fn moved(
-        mut self,
-        parent_id: Option<DocumentId>,
-        position: i32,
-        now: DateTime<Utc>,
-    ) -> DomainResult<Self> {
-        if parent_id.as_ref() == Some(&self.id) {
-            return Err(DomainError::validation(
-                "a document cannot be its own parent",
-            ));
-        }
-        self.parent_id = parent_id;
-        self.position = position;
-        self.updated_at = now;
-        Ok(self)
     }
 
     pub fn trash(mut self, now: DateTime<Utc>) -> Self {

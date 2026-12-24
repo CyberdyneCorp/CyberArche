@@ -174,6 +174,61 @@ with `may_be_link = t` may only be a leftover of an opened link. The report chan
 nothing and the release needs no migration, so going back needs no step: the grants
 are still stored and lower access again.
 
+## Migration `0025`: owners of private documents and folders
+
+It adds `owner_id` to `documents` and `folders`, sets it to the creator, and files
+sub-documents in the folder of their parent where that changes nobody's access. It
+writes every row of both tables in one transaction and keeps them locked meanwhile,
+so look at their size first. Rows that other versions insert without an owner
+belong to their creator.
+
+Documents and folders that do not fit their folder are left as they are. List them,
+with ids only, before or after the migration, with `db/reports/misplaced_items.sql`,
+in the same way as the report above. The owner of an item repairs it by moving it.
+
+The web app from before this migration works with the new api. The other way round
+is not supported, so deploy the api first or both together.
+
+### Going back past it
+
+Versions from before `0025` run on the migrated database, but judge private items by
+`created_by`. Where the owner is someone else, the creator would get access again
+and the owner would lose it. Count those items first:
+
+```sql
+SELECT 'document' AS item, count(*) FROM documents
+WHERE teamspace_id IS NULL AND owner_id <> created_by
+UNION ALL
+SELECT 'folder', count(*) FROM folders
+WHERE teamspace_id IS NULL AND owner_id <> created_by;
+```
+
+If there are any, make the owner the creator too. This loses who wrote them, so keep
+the list if that matters:
+
+```sql
+BEGIN;
+UPDATE documents SET created_by = owner_id
+WHERE teamspace_id IS NULL AND owner_id <> created_by;
+UPDATE folders SET created_by = owner_id
+WHERE teamspace_id IS NULL AND owner_id <> created_by;
+COMMIT;
+```
+
+Do this after stopping the new version, which could otherwise add more. The older
+version does not write `owner_id` when it moves something to a private space. Before
+the new version comes back, stop the older one and run this, which keeps access as
+the older version had it:
+
+```sql
+BEGIN;
+UPDATE documents SET owner_id = created_by WHERE teamspace_id IS NULL;
+UPDATE folders SET owner_id = created_by WHERE teamspace_id IS NULL;
+COMMIT;
+```
+
+The migration itself stays, and is not applied again.
+
 ## Going back past migration `0023`
 
 Migration `0023` allows the role `annotator`. Versions from before it answer with
@@ -231,7 +286,8 @@ follows from the code and has not been tested. Sharing changes, though:
   that access, and the Python version cannot list or remove grants. They show up
   in the list of grants after the return to the Rust backend.
 
-Migration `0023` needs the step of the section above first, and `0024` none. This
+Migrations `0023` and `0025` need the steps of the sections above first, and `0024`
+none. This
 follows from the code and has not been tested either.
 
 This holds until a migration changes or removes something the Python code uses, or

@@ -1,6 +1,7 @@
 //! A document repository that cannot list the rows of one collection.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_application::AppResult;
 use cyberarche_application::memory::MemoryDocuments;
 use cyberarche_application::ports::repositories::DocumentRepository;
@@ -8,6 +9,7 @@ use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{
     CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId,
 };
+use cyberarche_domain::placement::DocumentMove;
 
 pub struct BrokenDocuments {
     pub stored: MemoryDocuments,
@@ -94,6 +96,18 @@ impl DocumentRepository for BrokenDocuments {
 
     async fn update_many(&self, documents: &[Document]) -> AppResult<()> {
         self.stored.update_many(documents).await
+    }
+
+    async fn relocate(&self, relocation: &DocumentMove) -> AppResult<Document> {
+        self.stored.relocate(relocation).await
+    }
+
+    async fn set_positions(
+        &self,
+        positions: &[(DocumentId, i32)],
+        updated_at: DateTime<Utc>,
+    ) -> AppResult<()> {
+        self.stored.set_positions(positions, updated_at).await
     }
 
     async fn search_by_title(

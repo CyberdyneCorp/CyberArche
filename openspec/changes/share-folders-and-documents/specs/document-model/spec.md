@@ -137,7 +137,8 @@ the caller cannot open SHALL be left out.
 Creating a document in a folder or below another document SHALL need Write there.
 Creating below a private document that is in no folder SHALL need Owner on it.
 Moving an item within a teamspace, or between folders of one owner, SHALL need
-Write on the item, on the container it leaves and on the one it enters. Moving it
+Write on the container it enters and either Owner on the item, or Write on both the
+item and the container it leaves. Moving it
 to another teamspace, another owner's folder or the private space SHALL need Owner
 on the item and Write on the destination. Source and destination SHALL be in the
 same workspace. Direct grants and links SHALL stay with the item, and access that

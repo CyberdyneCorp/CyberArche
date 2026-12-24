@@ -2,11 +2,13 @@
 
 use crate::error::AppResult;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{
     CollectionId, DocumentId, FolderId, SnapshotId, TeamspaceId, TenantId, UserId, WorkspaceId,
 };
 use cyberarche_domain::memberships::{DocumentGrant, WorkspaceMembership};
+use cyberarche_domain::placement::DocumentMove;
 use cyberarche_domain::snapshots::Snapshot;
 use cyberarche_domain::workspaces::Workspace;
 
@@ -63,8 +65,20 @@ pub trait DocumentRepository: Send + Sync {
         tenant: &TenantId,
         collection: &CollectionId,
     ) -> AppResult<Vec<Document>>;
+    /// Stores everything but the owner, which only `relocate` changes.
     async fn update(&self, document: &Document) -> AppResult<()>;
     async fn update_many(&self, documents: &[Document]) -> AppResult<()>;
+    /// Moves a document, and the documents below it that are in the same container,
+    /// all or nothing and one move at a time in a workspace. Fails with
+    /// `ValidationFailed` for a parent below the document, and with `Conflict` when
+    /// either end changed since the move was authorized.
+    async fn relocate(&self, relocation: &DocumentMove) -> AppResult<Document>;
+    /// Stores positions among siblings and nothing else of the documents.
+    async fn set_positions(
+        &self,
+        positions: &[(DocumentId, i32)],
+        updated_at: DateTime<Utc>,
+    ) -> AppResult<()>;
     /// Case-insensitive title match, by title and id, after the first `offset`.
     async fn search_by_title(
         &self,

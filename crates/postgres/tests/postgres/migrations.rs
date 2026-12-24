@@ -1,5 +1,8 @@
 use crate::support::{EmptyDatabase, TestDatabase, run_sql};
-use cyberarche_postgres::{Database, migrate};
+use cyberarche_application::ports::folders::FolderRepository;
+use cyberarche_application::ports::repositories::DocumentRepository;
+use cyberarche_domain::ids::FolderId;
+use cyberarche_postgres::{Database, PostgresDocuments, PostgresFolders, migrate};
 use std::fs;
 use std::path::Path;
 
@@ -94,4 +97,102 @@ async fn test_databases_are_independent() {
         (first.text(count).await, second.text(count).await),
         ("1".into(), "0".into())
     );
+}
+
+/// Runs the migration files before `name`, without recording them.
+async fn run_files_before(url: &str, name: &str) {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations");
+    for file in migration_files().iter().filter(|file| file.as_str() < name) {
+        run_sql(url, fs::read_to_string(directory.join(file)).unwrap()).await;
+    }
+}
+
+/// Existing items belong to their creators, and sub-documents join the folder of
+/// their parent only where that changes nobody's access.
+#[tokio::test]
+async fn migration_0025_gives_existing_items_an_owner() {
+    let Some(db) = EmptyDatabase::create().await else {
+        return;
+    };
+    run_files_before(&db.url, "0025").await;
+    let document = |id: &str, parent: &str, author: &str, teamspace: &str, folder: &str| {
+        let text = |value: &str| match value {
+            "" => "NULL".to_owned(),
+            value => format!("'{value}'"),
+        };
+        format!(
+            "INSERT INTO documents (id, workspace_id, tenant_id, title, parent_id, created_by,
+                 created_at, updated_at, teamspace_id, folder_id)
+             VALUES ('{id}', 'ws', 'acme', 'Doc', {}, '{author}', now(), now(), {}, {});",
+            text(parent),
+            text(teamspace),
+            text(folder)
+        )
+    };
+    let documents = [
+        document("mine", "", "alice", "", "private"),
+        document("mine-below", "mine", "alice", "", ""),
+        document("mine-deep", "mine-below", "alice", "", ""),
+        document("mine-of-bob", "mine", "bob", "", ""),
+        document("mine-in-team", "mine", "alice", "ts", ""),
+        document("team", "", "alice", "ts", "shared"),
+        document("team-of-bob", "team", "bob", "ts", ""),
+        document("team-private", "team", "alice", "", ""),
+        document("team-elsewhere", "team", "alice", "", "private"),
+        // In a folder of another scope, from before places were checked.
+        document("stray", "", "bob", "", "private"),
+        document("stray-below", "stray", "bob", "", ""),
+        document("loose", "", "alice", "", ""),
+        document("loose-below", "loose", "alice", "", ""),
+    ];
+    let rows = format!(
+        "INSERT INTO workspaces (id, tenant_id, name, created_by, created_at)
+         VALUES ('ws', 'acme', 'WS', 'alice', now());
+         INSERT INTO teamspaces (id, workspace_id, tenant_id, name, icon, created_by, created_at)
+         VALUES ('ts', 'ws', 'acme', 'Team', 'T', 'alice', now());
+         INSERT INTO folders (id, workspace_id, tenant_id, name, created_by, created_at,
+             teamspace_id)
+         VALUES ('private', 'ws', 'acme', 'P', 'alice', now(), NULL),
+                ('shared', 'ws', 'acme', 'S', 'alice', now(), 'ts');
+         {}",
+        documents.concat()
+    );
+    run_sql(&db.url, rows).await;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations");
+    let migration = fs::read_to_string(directory.join("0025_item_owners.sql")).unwrap();
+    run_sql(&db.url, migration).await;
+    // As a version from before the migration does it.
+    run_sql(&db.url, document("later", "", "bob", "", "")).await;
+
+    let database = Database::connect(&db.url).await.unwrap();
+    let documents = PostgresDocuments(database.clone());
+    let stored = async |id: &str| {
+        let document = documents.get(&"acme".into(), &id.into()).await.unwrap();
+        document.unwrap()
+    };
+    for (id, owner, folder) in [
+        ("mine", "alice", Some("private")),
+        ("mine-below", "alice", Some("private")),
+        ("mine-deep", "alice", Some("private")),
+        ("mine-of-bob", "bob", None),
+        ("mine-in-team", "alice", None),
+        ("team", "alice", Some("shared")),
+        ("team-of-bob", "bob", Some("shared")),
+        ("team-private", "alice", None),
+        ("team-elsewhere", "alice", Some("private")),
+        ("stray", "bob", Some("private")),
+        ("stray-below", "bob", None),
+        ("loose", "alice", None),
+        ("loose-below", "alice", None),
+        ("later", "bob", None),
+    ] {
+        let document = stored(id).await;
+        let folder = folder.map(FolderId::from);
+        assert_eq!(document.owner_id, owner.into(), "{id}");
+        assert_eq!(document.folder_id, folder, "{id}");
+    }
+    let folders = PostgresFolders(database.clone());
+    let folder = folders.get(&"acme".into(), &"private".into()).await;
+    assert_eq!(folder.unwrap().unwrap().owner_id, "alice".into());
+    database.close().await;
 }

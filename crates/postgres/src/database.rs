@@ -1,5 +1,6 @@
 use anyhow::{Context, anyhow};
 use cyberarche_application::AppResult;
+use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::memberships::Role;
 use serde::de::DeserializeOwned;
 use sqlx::postgres::{PgArguments, PgPoolOptions, PgRow, Postgres};
@@ -94,6 +95,26 @@ pub async fn execute_in(
 ) -> AppResult<u64> {
     let done = statement.execute(&mut **transaction).await;
     Ok(done.map_err(anyhow::Error::from)?.rows_affected())
+}
+
+pub async fn all_in<T: Record>(
+    transaction: &mut Transaction<'static, Postgres>,
+    statement: Statement<'_>,
+) -> AppResult<Vec<T>> {
+    let rows = statement.fetch_all(&mut **transaction).await;
+    let rows = rows.map_err(anyhow::Error::from)?.into_iter();
+    rows.map(|row| T::read(&Columns(row))).collect()
+}
+
+/// Lets one move at a time run in a workspace, until `transaction` ends. Two at the
+/// same time could each be valid and together make a cycle.
+pub async fn lock_moves(
+    transaction: &mut Transaction<'static, Postgres>,
+    workspace: &WorkspaceId,
+) -> AppResult<()> {
+    let lock = sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE");
+    execute_in(transaction, lock.bind(workspace.as_str())).await?;
+    Ok(())
 }
 
 pub async fn commit(transaction: Transaction<'static, Postgres>) -> AppResult<()> {

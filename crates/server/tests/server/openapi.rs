@@ -30,5 +30,5 @@ async fn every_described_endpoint_exists() {
             endpoints += 1;
         }
     }
-    assert_eq!(endpoints, 151);
+    assert_eq!(endpoints, 152);
 }

@@ -10,8 +10,9 @@ use axum::extract::Path;
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use cyberarche_application::use_cases::documents::{CreateDocument, PathCrumb};
+use cyberarche_application::use_cases::placement::Target;
 use cyberarche_application::use_cases::search::SearchHit;
-use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, WorkspaceId};
+use cyberarche_domain::ids::{DocumentId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -45,6 +46,7 @@ struct CreateRequest {
     title: String,
     parent_id: Option<String>,
     teamspace_id: Option<String>,
+    folder_id: Option<String>,
 }
 
 async fn create(session: Session, Body(body): Body<CreateRequest>) -> Created<DocumentResponse> {
@@ -53,6 +55,7 @@ async fn create(session: Session, Body(body): Body<CreateRequest>) -> Created<Do
         title: body.title,
         parent_id: optional_id(body.parent_id),
         teamspace_id: optional_id(body.teamspace_id),
+        folder_id: optional_id(body.folder_id),
     };
     created(session.cases.documents.create(&session.caller, new).await?)
 }
@@ -148,15 +151,10 @@ async fn place(
     Path(id): Path<DocumentId>,
     Body(body): Body<PlaceRequest>,
 ) -> Reply<DocumentResponse> {
-    let (documents, caller) = (&session.cases.documents, &session.caller);
-    let folder: Option<FolderId> = optional_id(body.folder_id);
-    let teamspace: Option<TeamspaceId> = optional_id(body.teamspace_id);
-    let placed = match (folder, teamspace) {
-        (Some(folder), _) => documents.place_in_folder(caller, &id, &folder).await?,
-        (None, Some(teamspace)) => documents.move_to_teamspace(caller, &id, &teamspace).await?,
-        (None, None) => documents.move_to_private(caller, &id).await?,
-    };
-    reply(placed)
+    let target =
+        Target::folder_or_teamspace(optional_id(body.folder_id), optional_id(body.teamspace_id));
+    let documents = &session.cases.documents;
+    reply(documents.place(&session.caller, &id, &target).await?)
 }
 
 async fn trash(session: Session, Path(id): Path<DocumentId>) -> Reply<DocumentResponse> {

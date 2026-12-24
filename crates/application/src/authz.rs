@@ -57,7 +57,7 @@ impl SpaceRoles {
                 teamspace: self.teamspaces.get(teamspace).copied(),
             },
             None => Place::Private {
-                is_owner: document.created_by == caller.user_id,
+                is_owner: document.owner_id == caller.user_id,
             },
         }
     }
@@ -141,7 +141,7 @@ impl AccessControl {
         at_least(role, required, "teamspace")
     }
 
-    /// A folder follows its teamspace. Outside any, only its creator has a role.
+    /// A folder follows its teamspace. Outside any, only its owner has a role.
     pub async fn folder_role(
         &self,
         caller: &CallerContext,
@@ -153,7 +153,7 @@ impl AccessControl {
                     .await
             }
             None => {
-                let is_owner = folder.created_by == caller.user_id;
+                let is_owner = folder.owner_id == caller.user_id;
                 Ok(Place::Private { is_owner }.role())
             }
         }
@@ -289,31 +289,6 @@ impl AccessControl {
             required,
             "document",
         )
-    }
-
-    /// Moving a document to another container changes who has access, so being an
-    /// editor through a link or a grant is not enough: that access could then
-    /// outlive the link or the grant.
-    pub async fn require_relocation(
-        &self,
-        caller: &CallerContext,
-        document: &Document,
-    ) -> AppResult<()> {
-        let role = self
-            .require_document(caller, document, Role::Editor)
-            .await?;
-        if role == Role::Owner {
-            return Ok(());
-        }
-        let inherited = match &document.teamspace_id {
-            Some(teamspace) => {
-                self.inherited_role(caller, &document.workspace_id, teamspace)
-                    .await?
-            }
-            None => None,
-        };
-        at_least(inherited, Role::Editor, "the container of the document")?;
-        Ok(())
     }
 
     /// The documents that the caller may at least view, in their order.

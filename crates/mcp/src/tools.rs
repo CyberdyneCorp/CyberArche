@@ -237,6 +237,7 @@ impl McpServer {
             title: input.title,
             parent_id: optional_id::<DocumentId>(input.parent_id),
             teamspace_id: optional_id::<TeamspaceId>(input.teamspace_id),
+            folder_id: None,
         };
         let document = self.cases.documents.create(caller, new).await?;
         Ok(Output::Object(

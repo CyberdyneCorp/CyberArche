@@ -150,6 +150,7 @@ pub fn document(id: &str) -> Document {
         trashed_from_parent_id: None,
         teamspace_id: None,
         folder_id: None,
+        owner_id: alice(),
         collection_id: None,
         properties: Map::new(),
     }
@@ -177,6 +178,7 @@ pub fn folder(id: &str, name: &str) -> Folder {
         created_at: now(),
         teamspace_id: None,
         parent_folder_id: None,
+        owner_id: alice(),
     }
 }
 

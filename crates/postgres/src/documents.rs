@@ -1,25 +1,36 @@
 use crate::PostgresDocuments;
-use crate::database::{Columns, Record, Statement, commit, execute_in, limit, texts};
+use crate::database::{
+    Columns, Record, Statement, all_in, commit, execute_in, limit, lock_moves, texts,
+};
+use anyhow::Context;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_application::AppResult;
 use cyberarche_application::ports::repositories::DocumentRepository;
 use cyberarche_domain::documents::Document;
+use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{
-    CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId,
+    CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId,
 };
+use cyberarche_domain::placement::DocumentMove;
 use sqlx::types::Json;
 use sqlx::{query, query_scalar};
 
 impl Record for Document {
     fn read(row: &Columns) -> AppResult<Self> {
+        let created_by: UserId = row.id("created_by")?;
         Ok(Self {
+            // Versions before migration 0025 store no owner.
+            owner_id: row
+                .optional_id("owner_id")?
+                .unwrap_or_else(|| created_by.clone()),
+            created_by,
             id: row.id("id")?,
             workspace_id: row.id("workspace_id")?,
             tenant_id: row.id("tenant_id")?,
             title: row.get("title")?,
             parent_id: row.optional_id("parent_id")?,
             position: row.get("position")?,
-            created_by: row.id("created_by")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             trashed: row.get("trashed")?,
@@ -67,8 +78,8 @@ impl DocumentRepository for PostgresDocuments {
                  (id, workspace_id, tenant_id, title, parent_id, position,
                   created_by, created_at, updated_at, trashed,
                   trashed_from_parent_id, teamspace_id, folder_id,
-                  collection_id, properties)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+                  collection_id, properties, owner_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)",
         )
         .bind(document.id.as_str())
         .bind(document.workspace_id.as_str())
@@ -89,7 +100,8 @@ impl DocumentRepository for PostgresDocuments {
         .bind(document.teamspace_id.as_ref().map(TeamspaceId::as_str))
         .bind(document.folder_id.as_ref().map(FolderId::as_str))
         .bind(document.collection_id.as_ref().map(CollectionId::as_str))
-        .bind(Json(&document.properties));
+        .bind(Json(&document.properties))
+        .bind(document.owner_id.as_str());
         self.0.execute(insert).await?;
         Ok(())
     }
@@ -223,6 +235,72 @@ impl DocumentRepository for PostgresDocuments {
             execute_in(&mut transaction, update_statement(document)).await?;
         }
         commit(transaction).await
+    }
+
+    async fn relocate(&self, relocation: &DocumentMove) -> AppResult<Document> {
+        let mut transaction = self.0.begin().await?;
+        lock_moves(&mut transaction, &relocation.document.workspace_id).await?;
+        let below = query(
+            "WITH RECURSIVE below(id) AS (
+                 SELECT $1::text
+                 UNION
+                 SELECT d.id FROM documents d JOIN below b ON d.parent_id = b.id
+             )
+             SELECT d.* FROM documents d JOIN below b USING (id)",
+        );
+        let id = relocation.document.id.as_str();
+        let below = all_in(&mut transaction, below.bind(id)).await?;
+        let parent = query("SELECT * FROM documents WHERE id = $1");
+        let parent = parent.bind(relocation.parent_id.as_ref().map(DocumentId::as_str));
+        let parent: Vec<Document> = all_in(&mut transaction, parent).await?;
+        let folder = query("SELECT * FROM folders WHERE id = $1");
+        let folder = folder.bind(relocation.to.folder_id.as_ref().map(FolderId::as_str));
+        let folder: Vec<Folder> = all_in(&mut transaction, folder).await?;
+        relocation.check_folder(folder.first())?;
+        let moved = relocation.apply(below, parent.first())?;
+
+        let ids: Vec<_> = moved.iter().map(|document| &document.id).collect();
+        let place = query(
+            "UPDATE documents SET teamspace_id = $2, folder_id = $3,
+                 owner_id = COALESCE($4, owner_id)
+             WHERE id = ANY($1)",
+        )
+        .bind(texts(&ids))
+        .bind(relocation.to.scope.teamspace().map(TeamspaceId::as_str))
+        .bind(relocation.to.folder_id.as_ref().map(FolderId::as_str))
+        .bind(relocation.to.scope.owner().map(UserId::as_str));
+        execute_in(&mut transaction, place).await?;
+        let reparent = query(
+            "UPDATE documents SET parent_id = $2, position = $3, updated_at = $4
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(relocation.parent_id.as_ref().map(DocumentId::as_str))
+        .bind(relocation.position)
+        .bind(relocation.at);
+        execute_in(&mut transaction, reparent).await?;
+        commit(transaction).await?;
+        Ok(moved.into_iter().next().context("no moved document")?)
+    }
+
+    async fn set_positions(
+        &self,
+        positions: &[(DocumentId, i32)],
+        updated_at: DateTime<Utc>,
+    ) -> AppResult<()> {
+        let (ids, positions): (Vec<_>, Vec<_>) = positions
+            .iter()
+            .map(|(id, position)| (id.as_str(), *position))
+            .unzip();
+        let update = query(
+            "UPDATE documents d SET position = p.position, updated_at = $3
+             FROM unnest($1::text[], $2::int[]) AS p (id, position)
+             WHERE d.id = p.id",
+        );
+        self.0
+            .execute(update.bind(ids).bind(positions).bind(updated_at))
+            .await?;
+        Ok(())
     }
 
     async fn search_by_title(

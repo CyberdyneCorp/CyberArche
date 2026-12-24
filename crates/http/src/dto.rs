@@ -56,7 +56,8 @@ impl From<Option<DateTime<Utc>>> for OptionalTime {
     }
 }
 
-response!(DocumentResponse from Document {
+#[derive(Debug, Serialize)]
+pub struct DocumentResponse {
     id: DocumentId,
     workspace_id: WorkspaceId,
     title: String,
@@ -68,7 +69,28 @@ response!(DocumentResponse from Document {
     trashed: bool,
     teamspace_id: Option<TeamspaceId>,
     folder_id: Option<FolderId>,
-});
+    /// Whose private document it is; null in a teamspace.
+    owner_id: Option<UserId>,
+}
+
+impl From<Document> for DocumentResponse {
+    fn from(document: Document) -> Self {
+        Self {
+            owner_id: document.private_owner().cloned(),
+            id: document.id,
+            workspace_id: document.workspace_id,
+            title: document.title,
+            parent_id: document.parent_id,
+            position: document.position,
+            created_by: document.created_by,
+            created_at: document.created_at.into(),
+            updated_at: document.updated_at.into(),
+            trashed: document.trashed,
+            teamspace_id: document.teamspace_id,
+            folder_id: document.folder_id,
+        }
+    }
+}
 
 /// A document with the caller's own role on it.
 #[derive(Debug, Serialize)]

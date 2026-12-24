@@ -342,6 +342,7 @@ async fn a_document_is_placed_only_in_an_editable_folder_of_its_workspace() {
         title: "Own".to_owned(),
         parent_id: None,
         teamspace_id: None,
+        folder_id: None,
     };
     world.join(&workspace, &carol(), Role::Editor).await;
     let own = world.documents.create(&carol(), own).await.unwrap();

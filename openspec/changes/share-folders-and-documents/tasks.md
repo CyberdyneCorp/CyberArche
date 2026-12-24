@@ -24,17 +24,17 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 
 ## 3. Pull request: owners, placement and moves (decision 2: only an owner)
 
-- [ ] 3.1 Add a read-only SQL report: documents whose teamspace differs from their folder's, documents and folders inside another person's private folder, folders deeper than 10
-- [ ] 3.2 Migration 0025: `owner_id` on `documents` and `folders`, filled from `created_by`; `folder_id` of matching sub-documents
-- [ ] 3.3 Judge private items by owner in documents and folders
-- [ ] 3.4 `relocate` for documents and folders in one transaction with the workspace lock, sub-documents, cycle and depth checks; port-contract tests including two concurrent moves
-- [ ] 3.5 Placement rules in one service used by create, `location` and `move`; regression tests for filing into a folder the caller cannot see, into another workspace, and below a parent the caller cannot see
-- [ ] 3.6 `folder_id` on document creation; the web app creates in one request
-- [ ] 3.7 `POST /folders/{id}/location` and drag of folders in the sidebar
+- [x] 3.1 Add a read-only SQL report: documents whose teamspace differs from their folder's, documents and folders inside another person's private folder, folders deeper than 10
+- [x] 3.2 Migration 0025: `owner_id` on `documents` and `folders`, filled from `created_by`; `folder_id` of matching sub-documents
+- [x] 3.3 Judge private items by owner in documents and folders
+- [x] 3.4 `relocate` for documents and folders in one transaction with the workspace lock, sub-documents, cycle and depth checks; port-contract tests including two concurrent moves
+- [x] 3.5 Placement rules in one service used by create, `location` and `move`; regression tests for filing into a folder the caller cannot see, into another workspace, and below a parent the caller cannot see
+- [ ] 3.6 `folder_id` on document creation (API done); the web app creates in one request
+- [ ] 3.7 `POST /folders/{id}/location` (API done) and drag of folders in the sidebar
 - [ ] 3.8 Show nested folders in the sidebar at any depth
-- [ ] 3.9 Purge and folder deletion rules
+- [x] 3.9 Purge and folder deletion rules
 - [ ] 3.10 Confirmation in the web app when a move changes who has access
-- [ ] 3.11 `owner_id` in document and folder responses; update `openapi.json` and docs
+- [x] 3.11 `owner_id` in document and folder responses; update `openapi.json` and docs
 
 ## 4. Pull request: only organization members can be invited (needs decision 3)
 

@@ -1,12 +1,16 @@
 use super::table::Table;
 use crate::error::AppResult;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository, WorkspaceRepository};
+use anyhow::Context;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
+use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{
     CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId,
 };
 use cyberarche_domain::memberships::{DocumentGrant, WorkspaceMembership};
+use cyberarche_domain::placement::{Container, DocumentMove, FolderMove};
 use cyberarche_domain::workspaces::Workspace;
 use std::cmp::Reverse;
 
@@ -40,6 +44,21 @@ impl WorkspaceRepository for MemoryWorkspaces {
 pub struct MemoryDocuments(Table<DocumentId, Document>);
 
 impl MemoryDocuments {
+    /// Puts the documents that move with a folder where it is now.
+    pub(super) fn follow(&self, relocation: &FolderMove, moved: &[Folder]) {
+        let folders = moved.iter().map(|folder| &folder.id).collect();
+        self.0.update_where(
+            |document| relocation.takes_along(document, &folders),
+            |document| {
+                let to = Container {
+                    scope: relocation.to.scope.clone(),
+                    folder_id: document.folder_id.clone(),
+                };
+                *document = document.clone().placed(&to);
+            },
+        );
+    }
+
     fn live(&self, tenant: &TenantId, matches: impl Fn(&Document) -> bool) -> Vec<Document> {
         self.0.select(|document| {
             document.tenant_id == *tenant && !document.trashed && matches(document)
@@ -149,6 +168,35 @@ impl DocumentRepository for MemoryDocuments {
     async fn update_many(&self, documents: &[Document]) -> AppResult<()> {
         for document in documents {
             self.update(document).await?;
+        }
+        Ok(())
+    }
+
+    async fn relocate(&self, relocation: &DocumentMove) -> AppResult<Document> {
+        let id = &relocation.document.id;
+        let subtree = self.0.tree(id, |document| document.parent_id.as_ref());
+        let parent = relocation.parent_id.as_ref();
+        let parent = parent.and_then(|parent| self.0.get(parent));
+        let moved = relocation.apply(subtree, parent.as_ref())?;
+        for document in &moved {
+            self.0.put(document.id.clone(), document.clone());
+        }
+        Ok(moved.into_iter().next().context("no moved document")?)
+    }
+
+    async fn set_positions(
+        &self,
+        positions: &[(DocumentId, i32)],
+        updated_at: DateTime<Utc>,
+    ) -> AppResult<()> {
+        for (id, position) in positions {
+            self.0.update_where(
+                |document| document.id == *id,
+                |document| {
+                    document.position = *position;
+                    document.updated_at = updated_at;
+                },
+            );
         }
         Ok(())
     }
