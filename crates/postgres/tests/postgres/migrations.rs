@@ -3,7 +3,7 @@ use cyberarche_postgres::{Database, migrate};
 use std::fs;
 use std::path::Path;
 
-/// The files `scripts/migrate.py` applies, in its order.
+/// The migration files, in the order they are applied.
 fn migration_files() -> Vec<String> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../db/migrations");
     let entries = fs::read_dir(directory).unwrap();

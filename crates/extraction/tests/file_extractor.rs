@@ -1,5 +1,5 @@
 //! Word, Excel, CSV, Markdown and text files, checked against what the Python
-//! extractor read from the same files (`scripts/parity/extraction_fixtures.py`).
+//! extractor read from the same files before it was removed.
 #![allow(clippy::unwrap_used)]
 
 use cyberarche_application::ports::extraction::{ExtractedTable, FileExtractor};

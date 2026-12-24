@@ -89,9 +89,8 @@ the throughput gain depends on the number of cores. See
 crates/                   # backend: domain, application, adapters, server
 apps/cyberarche/web/      # SvelteKit frontend
 db/migrations/            # SQL migrations (built into the binary)
-scripts/parity/           # comparison of the Rust and the Python backend
+scripts/                  # architecture check, performance charts
 docs/                     # deployment, performance, integration testing, design brief
-libs/, services/, tests/  # previous Python backend, kept as reference until removal
 openspec/                 # living specs (specs/) and change history (changes/archive/)
 ```
 

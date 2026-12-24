@@ -17,7 +17,7 @@ struct Fixture {
     vectors: Vec<Vector>,
 }
 
-/// Recorded by `scripts/parity/crypto_vectors.py`.
+/// Recorded from the Python service before it was removed.
 fn fixture() -> Fixture {
     serde_json::from_str(include_str!("fixtures/secrets.json")).unwrap()
 }

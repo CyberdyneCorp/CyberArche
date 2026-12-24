@@ -12,16 +12,16 @@ Notion/Confluence alternative built around three differentiators:
    draft, restructure, and ingest files (PDF/CSV/Excel). The agent edits the
    document as a first-class CRDT collaborator and is grounded in the workspace
    via RAG.
-3. **MCP-native**: CyberArche ships its own FastMCP server exposing tools over
+3. **MCP-native**: CyberArche ships its own MCP server exposing tools over
    the user's own and shared documents, and lets users attach external MCP
    servers so their agent gains extra capabilities.
 
 ## Tech Stack
 
-- **Backend**: Python 3.12+, FastAPI (inbound HTTP), FastMCP (inbound MCP),
-  Hexagonal Architecture. Package namespace `cyberarche.<context>.<layer>`.
-- **Realtime**: Yjs/CRDT. A WebSocket relay in FastAPI persists binary updates
-  and periodic JSON snapshots (pycrdt server-side).
+- **Backend**: Rust, axum (inbound HTTP), rmcp (inbound MCP), sqlx, Hexagonal
+  Architecture. One `cyberarche` binary with a subcommand per role.
+- **Realtime**: Yjs/CRDT. A WebSocket relay in axum persists binary updates
+  and periodic JSON snapshots (yrs server-side).
 - **Frontend**: Svelte 5 (runes) + SvelteKit + TypeScript, strict MVVM.
 - **LLM**: provider-agnostic behind an `LLMPort` (Anthropic/OpenAI/local via
   config, e.g. LiteLLM). Default model targets the latest Claude models.
@@ -55,22 +55,18 @@ Notion/Confluence alternative built around three differentiators:
 ### Backend — Hexagonal (mirrors `~/work/tessera`)
 
 ```
-libs/<context>/domain/        # pure domain, zero I/O
-libs/<context>/application/
-    ports/                    # Protocols: repositories, llm, rag, auth, crdt, mcp, storage
-    use_cases/                # one folder per capability
-    testing/                  # in-memory fakes
-libs/<context>/adapters/
-    inbound/  http/ mcp/      # FastAPI routers + FastMCP tools (thin, delegate to use cases)
-    outbound/ postgres/ rag/ auth/ crdt/ llm/ objectstore/
-    wiring/                   # single composition root -> Container
-services/<context>/api/       # FastAPI factory: Container on app.state, Caller/Cases DI
-services/<context>/mcp/       # FastMCP deployable, same wiring/ composition root
-services/<context>/workers/   # async ingestion/AI jobs, same wiring
+crates/domain/                # pure domain, zero I/O
+crates/application/           # ports/ (traits) and use_cases/
+crates/http/  crates/mcp/     # inbound adapters (thin, delegate to use cases)
+crates/postgres/  crates/crdt/  crates/extraction/
+crates/platform/              # outbound: Redis, blobs, encryption, clock, ids
+crates/providers/             # outbound: auth, RAG, LLM and other services
+crates/server/                # single composition root, and the api, mcp,
+                              # workers, migrate and health subcommands
 ```
 
 Dependency rule: `domain <- application <- adapters`; inbound never imports
-outbound. Enforced with import-linter. Auth/tenant scope comes from **verified
+outbound. Enforced with `scripts/check_layers.py`. Auth/tenant scope comes from **verified
 token claims**, never from path/body. DomainError→HTTP status via a single seam.
 
 ### Frontend — MVVM (Svelte 5 runes)

@@ -25,8 +25,11 @@ latency, and aligns it with our other Rust services (rustdrive, pyloros).
 
 ### Modified Capabilities
 
-None. Existing product requirements stay as they are; they are the acceptance
-criteria for this change.
+- `architecture-quality`: names the new boundary check.
+- `mcp-server`: no longer names FastMCP.
+
+Existing product requirements stay as they are; they are the acceptance criteria
+for this change.
 
 ## Impact
 

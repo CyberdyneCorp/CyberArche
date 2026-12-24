@@ -1,5 +1,4 @@
-//! Replays reference vectors generated from the Python agent
-//! (`scripts/parity/agent_vectors.py`).
+//! Replays reference vectors recorded from the Python agent before it was removed.
 
 #![allow(clippy::unwrap_used)]
 
