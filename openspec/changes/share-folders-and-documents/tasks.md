@@ -35,6 +35,7 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 - [x] 3.9 Purge and folder deletion rules
 - [x] 3.10 Confirmation in the web app when a move changes who has access
 - [x] 3.11 `owner_id` in document and folder responses; update `openapi.json` and docs
+- [x] 3.12 After review: title changes, creating, trashing, purging and folder deletion next to a move; purge spares sub-documents that are elsewhere; own private documents below a foreign parent are listed; the confirmation names the loss of the owner
 
 ## 4. Pull request: only organization members can be invited (needs decision 3)
 

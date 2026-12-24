@@ -99,6 +99,9 @@ function consequences(from: Place, to: Place, userId: string | null): string {
 	const lines = [];
 	if (left) lines.push(`People who have access only through ${left} will lose it.`);
 	if (entered) lines.push(`People with access to ${entered} will get it.`);
+	if (from.ownerId && from.ownerId !== userId && from.ownerId !== to.ownerId) {
+		lines.push('Its present owner will lose it, unless they have access in another way.');
+	}
 	if (to.ownerId && to.ownerId !== from.ownerId) {
 		const owner = to.ownerId === userId ? 'you' : `the owner of ${entered}`;
 		lines.push(`It will belong to ${owner}.`);

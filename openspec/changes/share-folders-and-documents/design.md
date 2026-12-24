@@ -156,7 +156,8 @@ who had it through that scope, and can make the caller the owner.
 - Direct grants and links stay on the moved item. Inherited access is replaced by
   that of the new place. The web app asks for confirmation when that changes who has
   access: "People who have access only through X will lose it; people with access to
-  Y will get it." Between folders of one teamspace or owner it compares whom they are
+  Y will get it." When the private item of someone else changes its owner or goes to a
+  teamspace, it says that the present owner loses it. Between folders of one teamspace or owner it compares whom they are
   shared with. Only owners may read that, so anyone else is always asked.
 - A person who moves a private document into someone else's private folder gives
   the document to that owner. The same dialog says so.
@@ -164,12 +165,21 @@ who had it through that scope, and can make the caller the owner.
   Owner means.
 - Sub-documents of the moved document that are in another container already stay
   there, and keep their parent link.
+- Purging a document stops at sub-documents that are in another container by then.
+  They stay, live or trashed as they are, and become top-level documents there. Right
+  to purge comes from the container of the purged document, so it does not reach them.
 - The move, its sub-documents and the depth check run in one transaction that
   compares both ends with what was authorized (409 when they changed) and first
   locks the workspace row, so that two concurrent moves cannot create a cycle or
   exceed the limit. This needs one repository method
   (`FolderRepository::relocate`, `DocumentRepository::relocate`); the port has no
   transactions of its own.
+- Everything else that depends on a place takes the same lock and compares the stored
+  row with what was authorized, answering 409 when it changed: creating in a folder or
+  below a document, trashing, restoring and purging a document, deleting a folder. A
+  new item can therefore not stay behind in a place that someone else moved away.
+- A change of title or properties stores only those, never the place. It needs no lock
+  and cannot undo a move that ran after the document was read.
 
 **Existing rows.** Migration 0025 sets `folder_id` on a sub-document when it is
 null, the parent has a folder that fits it, and both are in the same teamspace, or
@@ -487,6 +497,8 @@ checked on every request.
   for the tree and takes a 403 as having none.
 - The private space lists only what the caller owns. A private item of someone else
   that is shared with them is found under "Shared with me".
+  It lists documents below a parent in another container too, since nothing else would
+  show them; the web app puts them at the top.
 - Folders inside a shared folder of the open workspace come with the folder list. Of
   another workspace they are read level by level as the folders are opened.
 - Workspace search, chat and the knowledge base keep needing a workspace role.

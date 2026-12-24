@@ -308,7 +308,7 @@ async fn corrupt_parent(world: &World, document: &Document, parent: &Document) {
     let parent_id = Some(parent.id.clone());
     world
         .document_rows
-        .update(&Document {
+        .add(&Document {
             parent_id,
             ..document.clone()
         })

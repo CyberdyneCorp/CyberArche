@@ -41,6 +41,7 @@ mod replicas;
 mod scheduled_agents;
 mod security_hardening;
 mod sharing;
+mod simultaneous_moves;
 mod teamspaces;
 mod templates;
 mod unreliable_links;

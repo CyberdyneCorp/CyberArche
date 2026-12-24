@@ -133,21 +133,10 @@ impl TeamspaceUseCases {
     /// Deletes a teamspace and its folders. Its documents go to the trash,
     /// detached, so they survive without pointing at something that is gone.
     pub async fn delete(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<()> {
-        self.with_role(caller, id, Role::Owner).await?;
+        let teamspace = self.with_role(caller, id, Role::Owner).await?;
         let tenant = &caller.tenant_id;
-        let updated_at = self.clock.now();
-        let detach = |document| Document {
-            trashed: true,
-            teamspace_id: None,
-            folder_id: None,
-            updated_at,
-            ..document
-        };
-        let documents = self.documents.list_for_teamspace(tenant, id).await?;
-        let trashed: Vec<Document> = documents.into_iter().map(detach).collect();
-        if !trashed.is_empty() {
-            self.documents.update_many(&trashed).await?;
-        }
+        let now = self.clock.now();
+        self.documents.trash_teamspace(&teamspace, now).await?;
         for folder in self.folders.list_for_teamspace(tenant, id).await? {
             self.folders.delete(tenant, &folder.id).await?;
         }

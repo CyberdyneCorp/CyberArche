@@ -1,3 +1,4 @@
+use crate::empty_database::EmptyDatabase;
 use axum::Router;
 use cyberarche_application::memory::{MemoryDirectory, StaticTokens};
 use cyberarche_application::ports::crdt::CrdtEngine;
@@ -96,6 +97,19 @@ pub struct Service {
 impl Service {
     pub async fn start() -> Self {
         Self::with(&[], with_tokens()).await
+    }
+
+    /// On a migrated PostgreSQL database.
+    pub async fn on(database: &EmptyDatabase) -> Self {
+        let changes = [
+            ("backend", "postgres"),
+            ("database_url", database.url.as_str()),
+            (
+                "connector_secret_key",
+                "a-test-key-of-at-least-32-characters",
+            ),
+        ];
+        Self::with(&changes, with_tokens()).await
     }
 
     pub async fn with(changes: &[(&str, &str)], overrides: Overrides) -> Self {

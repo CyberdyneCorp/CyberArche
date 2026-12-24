@@ -11,6 +11,7 @@ import {
 	trashDocument,
 	type Document
 } from '$lib/api/documents';
+import { listPrivate } from '$lib/api/folders';
 import { ApiError } from '$lib/api/http';
 import { docTitles } from './doc-titles';
 
@@ -79,14 +80,17 @@ export function createDocumentTree() {
 			loading = (async () => {
 				const listed = await Promise.all([
 					listChildren(workspace),
+					listPrivate(workspace),
 					listTrashed(workspace)
 				]).catch((error) => {
 					if (error instanceof ApiError && error.status === 403) return null;
 					throw error;
 				});
-				const [documents, trashed] = listed ?? [[], []];
+				const [documents, own, trashed] = listed ?? [[], [], []];
 				isMember = listed !== null;
-				roots = documents.map(node);
+				// The caller's own below a document that is elsewhere have no other list.
+				const known = new Set(documents.map(({ id }) => id));
+				roots = [...documents, ...own.filter(({ id }) => !known.has(id))].map(node);
 				trash = trashed;
 			})();
 			try {

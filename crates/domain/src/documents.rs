@@ -110,6 +110,15 @@ impl Document {
         self
     }
 
+    /// Trashed or restored, or as it is when it is already so.
+    pub fn with_trashed(self, trashed: bool, now: DateTime<Utc>) -> Self {
+        match (self.trashed, trashed) {
+            (false, true) => self.trash(now),
+            (true, false) => self.restore(now),
+            _ => self,
+        }
+    }
+
     pub fn trash(mut self, now: DateTime<Utc>) -> Self {
         self.trashed = true;
         self.trashed_from_parent_id = self.parent_id.clone();

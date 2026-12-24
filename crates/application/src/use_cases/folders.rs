@@ -7,8 +7,7 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::repositories::DocumentRepository;
 use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::use_cases::placement::{Leaving, Placement, Target};
-use cyberarche_domain::documents::Document;
-use cyberarche_domain::folders::{Folder, ensure_depth, level, subtree};
+use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{FolderId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
 use cyberarche_domain::placement::FolderMove;
@@ -45,12 +44,6 @@ impl FolderUseCases {
                 "the parent folder is not in that teamspace",
             ));
         }
-        if let Some(parent) = &container.folder_id {
-            let all = self
-                .folders
-                .list_for_workspace(&caller.tenant_id, workspace_id);
-            ensure_depth(level(&all.await?, parent) + 1)?;
-        }
         let folder = Folder {
             id: self.ids.new_id().into(),
             workspace_id: workspace_id.clone(),
@@ -64,7 +57,7 @@ impl FolderUseCases {
         }
         .create()?
         .placed(&container);
-        self.folders.add(&folder).await?;
+        self.folders.create(&folder).await?;
         Ok(folder)
     }
 
@@ -133,20 +126,8 @@ impl FolderUseCases {
             role: Some(role),
         };
         self.placement.require_removal(caller, item).await?;
-        let tenant = &caller.tenant_id;
-        let all = self.folders.list_for_workspace(tenant, &root.workspace_id);
-        let all = all.await?;
         let now = self.clock.now();
-        for (folder, _) in subtree(&all, id) {
-            for document in self.documents.list_for_folder(tenant, &folder.id).await? {
-                let trashed = Document {
-                    folder_id: None,
-                    ..document.trash(now)
-                };
-                self.documents.update(&trashed).await?;
-            }
-        }
-        self.folders.delete(tenant, id).await
+        self.folders.delete_with_documents(&root, now).await
     }
 
     /// The folders directly inside one that the caller may view.

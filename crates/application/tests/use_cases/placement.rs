@@ -601,3 +601,60 @@ async fn documents_of_a_deleted_folder_are_restored_below_their_parents() {
         assert_eq!(restored.parent_id, document.parent_id);
     }
 }
+
+/// Regression: whoever could purge a document also deleted what others had below it.
+#[tokio::test]
+async fn purging_a_document_spares_the_private_documents_below_it() {
+    let places = Places::with_members(Role::Editor).await;
+    let world = &places.world;
+    let parent = world.team_document(&places.one, "Parent").await;
+    let private = world.child(&parent, "Private").await;
+    let child = world.child(&parent, "Child").await;
+    let moved = places.place(&alice(), &private, Target::PrivateSpace).await;
+    moved.unwrap();
+    assert!(!places.can_view(&bob(), &private).await);
+
+    world.documents.trash(&bob(), &parent.id).await.unwrap();
+    let purged = world.documents.purge(&bob(), &parent.id).await.unwrap();
+    assert_eq!(purged, [parent.id, child.id]);
+    let kept = world.documents.get(&alice(), &private.id).await.unwrap();
+    assert_eq!(kept.parent_id, None);
+}
+
+/// Regression: a document below one that is elsewhere was in no list of its owner.
+#[tokio::test]
+async fn the_private_space_lists_documents_below_those_of_other_places() {
+    let places = Places::with_members(Role::Editor).await;
+    let world = &places.world;
+    let parent = world.document(&places.workspace, "Alice's").await;
+    let given = world.child(&parent, "Given").await;
+    let team = world.team_document(&places.one, "Team").await;
+    let taken = world.child(&team, "Taken").await;
+    for document in [&given, &taken] {
+        world.grant(document, &bob(), Role::Owner).await;
+        let moved = places.place(&bob(), document, Target::PrivateSpace).await;
+        assert_eq!(moved.unwrap().parent_id, document.parent_id);
+    }
+    let below = world
+        .documents
+        .create(
+            &bob(),
+            CreateDocument {
+                parent_id: Some(given.id.clone()),
+                ..places.new_document("Below")
+            },
+        )
+        .await
+        .unwrap();
+    let private = async |caller| {
+        let workspace = &places.workspace.id;
+        let listed = world.documents.list_private(&caller, workspace).await;
+        let mut titles: Vec<_> = listed.unwrap().into_iter().map(|d| d.title).collect();
+        titles.sort();
+        titles
+    };
+    // The one below another of them is found there.
+    assert_eq!(below.owner_id, bob().user_id);
+    assert_eq!(private(bob()).await, ["Given", "Taken"]);
+    assert_eq!(private(alice()).await, ["Alice's"]);
+}

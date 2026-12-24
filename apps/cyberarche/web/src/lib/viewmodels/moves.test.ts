@@ -126,6 +126,20 @@ describe('moving documents and folders', () => {
 		expect(asked).not.toContain('lose');
 	});
 
+	// Regression: nothing said that the owner loses a private item.
+	it.each<[string, Placed, Destination]>([
+		['a teamspace', { owner_id: 'bob' }, { teamspace: TEAM }],
+		['the private space of the person', { owner_id: 'bob', folder_id: 'a' }, {}]
+	])('says that the owner loses what someone else moves to %s', async (_, document, to) => {
+		backend({ document });
+		expect((await move(to)).asked).toContain('Its present owner will lose it');
+	});
+
+	it('does not tell an owner that they lose their own', async () => {
+		backend({});
+		expect((await move({ teamspace: TEAM })).asked).not.toContain('present owner');
+	});
+
 	it('names no place that the person cannot see', async () => {
 		backend({ document: { folder_id: 'hidden', owner_id: 'bob' } });
 		expect((await move({})).asked).toContain('only through the folder it is in');

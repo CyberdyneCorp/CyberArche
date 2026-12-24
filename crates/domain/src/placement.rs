@@ -8,7 +8,7 @@ use crate::error::{DomainError, DomainResult};
 use crate::folders::{Folder, ensure_depth, level, subtree};
 use crate::ids::{DocumentId, FolderId, TeamspaceId, UserId};
 use chrono::{DateTime, Utc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Whom an item is open to without any grant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +62,84 @@ impl Container {
 
 fn changed_meanwhile() -> DomainError {
     DomainError::Conflict("it was moved or changed at the same time; try again".to_owned())
+}
+
+/// The stored row of a document, if it is still where it was when a change to it was
+/// authorized. Whoever could change it there may not reach the new place.
+pub fn unmoved(stored: Option<Document>, authorized: &Document) -> DomainResult<Document> {
+    stored
+        .filter(|stored| stored.container() == authorized.container())
+        .ok_or_else(changed_meanwhile)
+}
+
+/// Whether a new document still fits what it is created in: its parent if it has one,
+/// or else its folder, as they are stored now.
+pub fn check_new_document(
+    new: &Document,
+    parent: Option<&Document>,
+    folder: Option<&Folder>,
+) -> DomainResult<()> {
+    let fits = match (&new.parent_id, &new.folder_id) {
+        (Some(_), _) => {
+            parent.is_some_and(|parent| !parent.trashed && parent.container() == new.container())
+        }
+        (None, Some(_)) => folder.is_some_and(|folder| folder.inside() == new.container()),
+        (None, None) => true,
+    };
+    fits.then_some(()).ok_or_else(changed_meanwhile)
+}
+
+/// Whether a new folder still fits the folder it is created in. `all` are the folders
+/// of the workspace as they are stored now.
+pub fn check_new_folder(new: &Folder, all: &[Folder]) -> DomainResult<()> {
+    let Some(parent_id) = &new.parent_folder_id else {
+        return Ok(());
+    };
+    let parent = all.iter().find(|folder| folder.id == *parent_id);
+    if parent.is_none_or(|parent| parent.inside() != new.container()) {
+        return Err(changed_meanwhile());
+    }
+    ensure_depth(level(all, parent_id) + 1)
+}
+
+/// The folder and those inside it, which go with it when it is deleted. `all` are the
+/// folders of the workspace as they are stored now.
+pub fn deleted_with<'a>(folder: &Folder, all: &'a [Folder]) -> DomainResult<Vec<&'a FolderId>> {
+    let tree = subtree(all, &folder.id);
+    let stored = tree.first();
+    if stored.is_none_or(|(stored, _)| stored.container() != folder.container()) {
+        return Err(changed_meanwhile());
+    }
+    Ok(tree.into_iter().map(|(folder, _)| &folder.id).collect())
+}
+
+/// What goes when a trashed document is purged: itself first, then the documents
+/// below it in the same container. Those in another container may be open to other
+/// people, so neither they nor what is below them goes. `subtree` is the document and
+/// all below it, as they are stored now.
+pub fn purged_with(root: &Document, subtree: &[Document]) -> DomainResult<Vec<DocumentId>> {
+    let container = root.container();
+    let stored = subtree.iter().find(|document| document.id == root.id);
+    if stored.is_none_or(|stored| !stored.trashed || stored.container() != container) {
+        return Err(changed_meanwhile());
+    }
+    let mut children: HashMap<&DocumentId, Vec<&DocumentId>> = HashMap::new();
+    let inside = subtree
+        .iter()
+        .filter(|document| document.id != root.id && document.container() == container);
+    for document in inside {
+        if let Some(parent) = &document.parent_id {
+            children.entry(parent).or_default().push(&document.id);
+        }
+    }
+    let mut purged = vec![&root.id];
+    let mut at = 0;
+    while let Some(id) = purged.get(at).copied() {
+        // Taken out, so that a cycle ends.
+        purged.extend(children.remove(id).unwrap_or_default());
+        at += 1;
+    }
+    Ok(purged.into_iter().cloned().collect())
 }
 
 /// A move of a document that has been authorized.

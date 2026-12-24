@@ -5,10 +5,11 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use anyhow::Context;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_domain::folders::{Folder, GrantedFolder};
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
 use cyberarche_domain::memberships::FolderGrant;
-use cyberarche_domain::placement::FolderMove;
+use cyberarche_domain::placement::{FolderMove, check_new_folder, deleted_with};
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
 use indexmap::IndexMap;
 use std::cmp::Reverse;
@@ -40,7 +41,15 @@ impl MemoryFolders {
 #[async_trait]
 impl FolderRepository for MemoryFolders {
     async fn add(&self, folder: &Folder) -> AppResult<()> {
-        self.update(folder).await
+        self.folders.put(folder.id.clone(), folder.clone());
+        Ok(())
+    }
+
+    async fn create(&self, folder: &Folder) -> AppResult<()> {
+        let workspace = &folder.workspace_id;
+        let all = self.folders.select(|f| f.workspace_id == *workspace);
+        check_new_folder(folder, &all)?;
+        self.add(folder).await
     }
 
     async fn get(&self, tenant: &TenantId, id: &FolderId) -> AppResult<Option<Folder>> {
@@ -67,7 +76,10 @@ impl FolderRepository for MemoryFolders {
     }
 
     async fn update(&self, folder: &Folder) -> AppResult<()> {
-        self.folders.put(folder.id.clone(), folder.clone());
+        self.folders.update_where(
+            |stored| stored.id == folder.id,
+            |stored| stored.name.clone_from(&folder.name),
+        );
         Ok(())
     }
 
@@ -91,6 +103,14 @@ impl FolderRepository for MemoryFolders {
                 .retain(|grant| !removed.contains(&grant.folder_id));
         }
         Ok(())
+    }
+
+    async fn delete_with_documents(&self, folder: &Folder, at: DateTime<Utc>) -> AppResult<()> {
+        let workspace = &folder.workspace_id;
+        let all = self.folders.select(|f| f.workspace_id == *workspace);
+        self.documents
+            .trash_inside(&deleted_with(folder, &all)?, at);
+        self.delete(&folder.tenant_id, &folder.id).await
     }
 
     async fn with_above(

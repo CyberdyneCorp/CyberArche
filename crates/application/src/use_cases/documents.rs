@@ -201,7 +201,7 @@ impl DocumentUseCases {
             collection_id: None,
         })?
         .placed(&container);
-        self.documents.add(&document).await?;
+        self.documents.create(&document).await?;
         Ok(document)
     }
 
@@ -308,7 +308,9 @@ impl DocumentUseCases {
         title: &str,
     ) -> AppResult<Document> {
         let document = self.with_role(caller, id, Role::Editor).await?;
-        self.save(document.retitle(title, self.clock.now())?).await
+        let document = document.retitle(title, self.clock.now())?;
+        self.documents.update(&document).await?;
+        Ok(document)
     }
 
     /// Moves a document to a parent and sibling position. It goes to the container
@@ -350,19 +352,21 @@ impl DocumentUseCases {
 
     pub async fn trash(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
         let document = self.with_role(caller, id, Role::Editor).await?;
-        self.save(document.trash(self.clock.now())).await
+        let now = self.clock.now();
+        self.documents.set_trashed(&document, true, now).await
     }
 
     pub async fn restore(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
         let (document, _) = self
             .trashed(caller, id, "document is not in the trash")
             .await?;
-        self.save(document.restore(self.clock.now())).await
+        let now = self.clock.now();
+        self.documents.set_trashed(&document, false, now).await
     }
 
-    /// Permanently deletes a trashed document and its descendants. A live
-    /// document must go through the trash first. An edit share of the document is
-    /// not enough.
+    /// Permanently deletes a trashed document with those below it in the same
+    /// container. A live document must go through the trash first. An edit share of
+    /// the document is not enough.
     pub async fn purge(
         &self,
         caller: &CallerContext,
@@ -376,7 +380,7 @@ impl DocumentUseCases {
             role: Some(role),
         };
         self.placement.require_removal(caller, item).await?;
-        self.documents.purge(&caller.tenant_id, id).await
+        self.documents.purge(&document).await
     }
 
     /// Files a document in a folder, in a teamspace or in the caller's private
@@ -453,7 +457,9 @@ impl DocumentUseCases {
         self.documents.relocate(&relocation).await
     }
 
-    /// The caller's own root documents outside any teamspace and folder.
+    /// The caller's own documents outside any teamspace and folder, without those below
+    /// another of them. One below a document that is elsewhere is listed, because the
+    /// caller may not see that one, and no listing of its place shows what is below it.
     pub async fn list_private(
         &self,
         caller: &CallerContext,
@@ -462,16 +468,25 @@ impl DocumentUseCases {
         self.access
             .require_workspace(caller, workspace, Role::Viewer)
             .await?;
-        let mut roots = self
+        let mut documents = self
             .documents
-            .children(&caller.tenant_id, workspace, None)
+            .list_private(&caller.tenant_id, workspace, &caller.user_id)
             .await?;
-        roots.retain(|document| {
-            document.teamspace_id.is_none()
-                && document.folder_id.is_none()
-                && document.owner_id == caller.user_id
+        let parents: Vec<_> = documents
+            .iter()
+            .filter_map(|document| document.parent_id.clone())
+            .collect();
+        let parents = self.documents.get_many(&caller.tenant_id, &parents).await?;
+        let containers: HashMap<_, _> = parents
+            .iter()
+            .map(|parent| (&parent.id, parent.container()))
+            .collect();
+        documents.retain(|document| {
+            let parent = document.parent_id.as_ref();
+            let parent = parent.and_then(|parent| containers.get(parent));
+            parent != Some(&document.container())
         });
-        Ok(roots)
+        Ok(documents)
     }
 
     pub async fn list_for_folder(
@@ -549,11 +564,6 @@ impl DocumentUseCases {
         let mut visible = self.access.visible(caller, documents).await?;
         visible.truncate(limit);
         Ok(visible)
-    }
-
-    async fn save(&self, document: Document) -> AppResult<Document> {
-        self.documents.update(&document).await?;
-        Ok(document)
     }
 
     /// A document that exists and is not in the trash.

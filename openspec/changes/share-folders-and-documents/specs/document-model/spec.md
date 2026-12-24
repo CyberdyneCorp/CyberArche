@@ -8,7 +8,9 @@ trashed documents SHALL be restorable until permanently purged. The system
 SHALL allow permanently purging a trashed document, which SHALL remove the
 document, its descendant documents, and everything they own (CRDT updates,
 snapshots, comments, share links, grants, and favourites), and SHALL make them
-unrestorable. Purging SHALL be permitted only for a document already in the
+unrestorable. A descendant that belongs to another teamspace, folder or owner
+than the purged document SHALL be kept, without its parent, and so SHALL everything
+below it. Purging SHALL be permitted only for a document already in the
 trash, and SHALL need `editor` on the teamspace or folder the document belongs to,
 or `owner` on the document.
 
@@ -28,6 +30,13 @@ or `owner` on the document.
 - **WHEN** the document is purged
 - **THEN** the child document SHALL also be removed
 - **AND** the snapshots and comments SHALL be removed
+
+#### Scenario: Purge spares what was moved elsewhere
+- **GIVEN** a trashed teamspace document, and a sub-document that its owner moved to
+  their private space
+- **WHEN** an editor of the teamspace purges the document
+- **THEN** the sub-document SHALL still exist for its owner, at the top of their
+  private space
 
 #### Scenario: A live document cannot be purged
 - **WHEN** an editor attempts to purge a document that is not in the trash
@@ -65,6 +74,7 @@ its owner and the people it is shared with.
 - **WHEN** a user lists their private documents
 - **THEN** only the teamspace-less documents they own SHALL be returned, which are
   the ones they created unless ownership changed with the container
+- **AND** those below a document in another place SHALL be among them
 
 #### Scenario: Placing a document in a folder adopts the folder's scope
 - **WHEN** a document is placed in a folder that belongs to a teamspace
@@ -142,7 +152,19 @@ item and the container it leaves. Moving it
 to another teamspace, another owner's folder or the private space SHALL need Owner
 on the item and Write on the destination. Source and destination SHALL be in the
 same workspace. Direct grants and links SHALL stay with the item, and access that
-came from the old container SHALL end.
+came from the old container SHALL end, also when the item or its new container is
+changed by someone else at the same time.
+
+#### Scenario: A title is saved during a move
+- **GIVEN** a teamspace document whose title a member keeps changing
+- **WHEN** its owner moves it to their private space
+- **THEN** it SHALL stay there, and the member SHALL lose access to it
+
+#### Scenario: Creating in a folder that is moved away
+- **GIVEN** a folder in a teamspace that its owner moves to their private space
+- **WHEN** a member creates a document or folder in it at the same time
+- **THEN** the new item SHALL either move with the folder or be refused with a
+  conflict
 
 #### Scenario: A destination the caller cannot see
 - **WHEN** a user files their document in a private folder of someone else that is

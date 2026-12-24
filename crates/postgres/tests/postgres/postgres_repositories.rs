@@ -226,8 +226,8 @@ async fn document_children_defaults_to_excluding_trashed() {
         return;
     };
     let repository = PostgresDocuments(db.clone());
-    let trashed = document("d-2").trash(now());
-    repository.update(&trashed).await.unwrap();
+    let second = document("d-2");
+    repository.set_trashed(&second, true, now()).await.unwrap();
     let nested = Document {
         parent_id: Some("d-1".into()),
         ..document("c-1")
@@ -249,8 +249,8 @@ async fn document_list_trashed_scopes_by_tenant_and_workspace() {
     };
     let repository = PostgresDocuments(db.clone());
     for (id, minutes) in [("d-1", 1), ("d-2", 2)] {
-        let trashed = document(id).trash(minutes_later(minutes));
-        repository.update(&trashed).await.unwrap();
+        let (live, at) = (document(id), minutes_later(minutes));
+        repository.set_trashed(&live, true, at).await.unwrap();
     }
     let trashed = repository.list_trashed(&acme(), &ws_1()).await.unwrap();
     assert_eq!(ids(&trashed), ["d-2", "d-1"]);
@@ -323,13 +323,21 @@ async fn document_update_binds_the_mutable_columns() {
         return;
     };
     let repository = PostgresDocuments(db.clone());
-    let changed = Document {
+    let full = Document {
         title: "Renamed".into(),
         ..full_document("d-1")
     };
-    repository.update(&changed).await.unwrap();
+    repository.update(&full).await.unwrap();
     let found = repository.get(&acme(), &"d-1".into()).await.unwrap();
-    assert_eq!(found, Some(changed));
+    // Where a document is and whether it is in the trash are not among them.
+    let expected = Document {
+        title: full.title,
+        collection_id: full.collection_id,
+        properties: full.properties,
+        updated_at: full.updated_at,
+        ..document("d-1")
+    };
+    assert_eq!(found, Some(expected));
 }
 
 async fn database_with_plans(count: usize) -> Option<TestDatabase> {
@@ -375,35 +383,6 @@ async fn document_search_by_title_honors_custom_limit() {
 }
 
 #[tokio::test]
-async fn document_update_many_updates_each_inside_one_transaction() {
-    let Some(db) = TestDatabase::seeded().await else {
-        return;
-    };
-    let repository = PostgresDocuments(db.clone());
-    let moved = |id: &str, position| Document {
-        position,
-        ..document(id)
-    };
-    repository
-        .update_many(&[moved("d-1", 4), moved("d-2", 5)])
-        .await
-        .unwrap();
-    let position = async |id: &str| {
-        let found = repository.get(&acme(), &id.into()).await.unwrap();
-        found.unwrap().position
-    };
-    assert_eq!((position("d-1").await, position("d-2").await), (4, 5));
-
-    let orphan = Document {
-        parent_id: Some("nope".into()),
-        ..document("d-2")
-    };
-    let failed = repository.update_many(&[moved("d-1", 9), orphan]).await;
-    assert!(failed.is_err());
-    assert_eq!(position("d-1").await, 4, "the first update is rolled back");
-}
-
-#[tokio::test]
 async fn document_purge_deletes_root_and_reports_the_subtree() {
     let Some(db) = TestDatabase::seeded().await else {
         return;
@@ -416,40 +395,15 @@ async fn document_purge_deletes_root_and_reports_the_subtree() {
         };
         db.add_document(&child).await;
     }
-    let purged = repository.purge(&acme(), &"d-1".into()).await.unwrap();
+    let root = document("d-1");
+    let root = repository.set_trashed(&root, true, now()).await.unwrap();
+    let purged = repository.purge(&root).await.unwrap();
     assert_eq!(purged, ["d-1".into(), "c-1".into(), "c-2".into()]);
     let left = repository
         .list_in_workspace(&acme(), &ws_1())
         .await
         .unwrap();
     assert_eq!(ids(&left), ["d-2"]);
-}
-
-#[tokio::test]
-async fn document_purge_of_missing_document_is_a_noop() {
-    let Some(db) = TestDatabase::seeded().await else {
-        return;
-    };
-    let repository = PostgresDocuments(db.clone());
-    assert!(
-        repository
-            .purge(&acme(), &"gone".into())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        repository
-            .purge(&globex(), &"d-1".into())
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let left = repository
-        .list_in_workspace(&acme(), &ws_1())
-        .await
-        .unwrap();
-    assert_eq!(left.len(), 2);
 }
 
 // Snapshots

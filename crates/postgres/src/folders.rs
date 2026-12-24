@@ -2,13 +2,14 @@ use crate::PostgresFolders;
 use crate::database::{Columns, Record, Statement, all_in, commit, execute_in, lock_moves, texts};
 use anyhow::Context;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_application::AppResult;
 use cyberarche_application::ports::folders::FolderRepository;
 use cyberarche_domain::folders::{Folder, GrantedFolder};
 use cyberarche_domain::ids::{FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
 use cyberarche_domain::memberships::FolderGrant;
-use cyberarche_domain::placement::{FolderMove, Scope};
-use sqlx::query;
+use cyberarche_domain::placement::{FolderMove, Scope, check_new_folder, deleted_with};
+use sqlx::{Postgres, Transaction, query};
 
 impl Record for Folder {
     fn read(row: &Columns) -> AppResult<Self> {
@@ -64,26 +65,46 @@ fn place<'q>(
         .bind(scope.owner().map(UserId::as_str))
 }
 
+fn insert(folder: &Folder) -> Statement<'_> {
+    query(
+        "INSERT INTO folders
+             (id, workspace_id, tenant_id, name, created_by, created_at,
+              teamspace_id, parent_folder_id, owner_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(folder.id.as_str())
+    .bind(folder.workspace_id.as_str())
+    .bind(folder.tenant_id.as_str())
+    .bind(&folder.name)
+    .bind(folder.created_by.as_str())
+    .bind(folder.created_at)
+    .bind(folder.teamspace_id.as_ref().map(TeamspaceId::as_str))
+    .bind(folder.parent_folder_id.as_ref().map(FolderId::as_str))
+    .bind(folder.owner_id.as_str())
+}
+
+async fn of_workspace(
+    transaction: &mut Transaction<'static, Postgres>,
+    workspace: &WorkspaceId,
+) -> AppResult<Vec<Folder>> {
+    let select = query("SELECT * FROM folders WHERE workspace_id = $1");
+    all_in(transaction, select.bind(workspace.as_str())).await
+}
+
 #[async_trait]
 impl FolderRepository for PostgresFolders {
     async fn add(&self, folder: &Folder) -> AppResult<()> {
-        let insert = query(
-            "INSERT INTO folders
-                 (id, workspace_id, tenant_id, name, created_by, created_at,
-                  teamspace_id, parent_folder_id, owner_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        )
-        .bind(folder.id.as_str())
-        .bind(folder.workspace_id.as_str())
-        .bind(folder.tenant_id.as_str())
-        .bind(&folder.name)
-        .bind(folder.created_by.as_str())
-        .bind(folder.created_at)
-        .bind(folder.teamspace_id.as_ref().map(TeamspaceId::as_str))
-        .bind(folder.parent_folder_id.as_ref().map(FolderId::as_str))
-        .bind(folder.owner_id.as_str());
-        self.0.execute(insert).await?;
+        self.0.execute(insert(folder)).await?;
         Ok(())
+    }
+
+    async fn create(&self, folder: &Folder) -> AppResult<()> {
+        let mut transaction = self.0.begin().await?;
+        lock_moves(&mut transaction, &folder.workspace_id).await?;
+        let all = of_workspace(&mut transaction, &folder.workspace_id).await?;
+        check_new_folder(folder, &all)?;
+        execute_in(&mut transaction, insert(folder)).await?;
+        commit(transaction).await
     }
 
     async fn get(&self, tenant: &TenantId, id: &FolderId) -> AppResult<Option<Folder>> {
@@ -127,8 +148,7 @@ impl FolderRepository for PostgresFolders {
         let workspace = &relocation.folder.workspace_id;
         let mut transaction = self.0.begin().await?;
         lock_moves(&mut transaction, workspace).await?;
-        let all = query("SELECT * FROM folders WHERE workspace_id = $1");
-        let all = all_in(&mut transaction, all.bind(workspace.as_str())).await?;
+        let all = of_workspace(&mut transaction, workspace).await?;
         let moved = relocation.apply(&all)?;
 
         let ids: Vec<_> = moved.iter().map(|folder| &folder.id).collect();
@@ -160,6 +180,22 @@ impl FolderRepository for PostgresFolders {
         let delete = delete.bind(id.as_str()).bind(tenant.as_str());
         self.0.execute(delete).await?;
         Ok(())
+    }
+
+    async fn delete_with_documents(&self, folder: &Folder, at: DateTime<Utc>) -> AppResult<()> {
+        let mut transaction = self.0.begin().await?;
+        lock_moves(&mut transaction, &folder.workspace_id).await?;
+        let all = of_workspace(&mut transaction, &folder.workspace_id).await?;
+        let trash = query(
+            "UPDATE documents SET trashed = TRUE, trashed_from_parent_id = parent_id,
+                 folder_id = NULL, updated_at = $2
+             WHERE folder_id = ANY($1) AND trashed = FALSE",
+        );
+        let trash = trash.bind(texts(&deleted_with(folder, &all)?)).bind(at);
+        execute_in(&mut transaction, trash).await?;
+        let delete = query("DELETE FROM folders WHERE id = $1");
+        execute_in(&mut transaction, delete.bind(folder.id.as_str())).await?;
+        commit(transaction).await
     }
 
     async fn with_above(

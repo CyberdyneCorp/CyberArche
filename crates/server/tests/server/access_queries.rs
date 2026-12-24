@@ -2,20 +2,25 @@
 //! filter (permissions-sharing spec). Skipped without `TEST_DATABASE_URL`.
 
 use crate::empty_database::{EmptyDatabase, run_sql};
-use crate::support::{Service, with_tokens};
+use crate::support::Service;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_domain::ids::DocumentId;
 use cyberarche_postgres::migrate;
+use std::cell::RefCell;
 use std::fmt::{Debug, Write};
-use std::sync::{Arc, Mutex};
 use tracing::field::{Field, Visit};
-use tracing::{Event, Subscriber};
+use tracing::{Event, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, registry};
 
-/// The statements that sqlx reports.
-#[derive(Clone, Default)]
-struct Statements(Arc<Mutex<Vec<String>>>);
+thread_local! {
+    /// The statements that sqlx reported in this thread, which is that of one test.
+    static STATEMENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Set for all threads. A subscriber of one thread alone misses events that another
+/// thread, running a test without one, was the first to report.
+struct Statements;
 
 struct Text(String);
 
@@ -26,20 +31,22 @@ impl Visit for Text {
 }
 
 impl<S: Subscriber> Layer<S> for Statements {
+    fn enabled(&self, metadata: &Metadata<'_>, _: Context<'_, S>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        if event.metadata().target() == "sqlx::query" {
-            let mut text = Text(String::new());
-            event.record(&mut text);
-            self.0.lock().unwrap().push(text.0);
-        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        STATEMENTS.with_borrow_mut(|statements| statements.push(text.0));
     }
 }
 
 impl Statements {
     /// How many there were since the last call. Reading the content of documents
     /// is not about access and is left out.
-    fn take(&self) -> usize {
-        let statements = std::mem::take(&mut *self.0.lock().unwrap());
+    fn take() -> usize {
+        let statements = STATEMENTS.take();
         let about_content = |text: &&String| text.contains("crdt_updates");
         statements.len() - statements.iter().filter(about_content).count()
     }
@@ -112,16 +119,7 @@ async fn start(count: usize) -> Option<(Service, EmptyDatabase)> {
     let database = EmptyDatabase::create().await?;
     migrate(&database.url).await.unwrap();
     run_sql(&database.url, rows(count)).await;
-    let changes = [
-        ("backend", "postgres"),
-        ("database_url", database.url.as_str()),
-        (
-            "connector_secret_key",
-            "a-test-key-of-at-least-32-characters",
-        ),
-    ];
-    let service = Service::with(&changes, with_tokens()).await;
-    Some((service, database))
+    Some((Service::on(&database).await, database))
 }
 
 /// Each list with its length and the number of queries it took.
@@ -134,10 +132,9 @@ async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
         .documents
         .list_in_workspace(&bob.tenant_id, &workspace);
     let everything = everything.await.unwrap();
-    let statements = Statements::default();
-    let _guard = tracing::subscriber::set_default(registry().with(statements.clone()));
+    Statements::take();
     let mut measured = Vec::new();
-    let mut note = |list, length| measured.push((list, length, statements.take()));
+    let mut note = |list, length| measured.push((list, length, Statements::take()));
 
     let access = &cases.sharing.access;
     let roles = access.document_roles(&bob, &everything).await.unwrap();
@@ -169,6 +166,8 @@ async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
 
 #[tokio::test]
 async fn the_number_of_queries_does_not_depend_on_the_number_of_documents() {
+    let subscriber = registry().with(Statements);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
     let Some((service, _database)) = start(1).await else {
         return;
     };

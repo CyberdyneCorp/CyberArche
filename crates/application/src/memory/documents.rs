@@ -10,7 +10,10 @@ use cyberarche_domain::ids::{
     CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId,
 };
 use cyberarche_domain::memberships::{DocumentGrant, WorkspaceMembership};
-use cyberarche_domain::placement::{Container, DocumentMove, FolderMove};
+use cyberarche_domain::placement::{
+    Container, DocumentMove, FolderMove, check_new_document, purged_with, unmoved,
+};
+use cyberarche_domain::teamspaces::Teamspace;
 use cyberarche_domain::workspaces::Workspace;
 use std::cmp::Reverse;
 
@@ -59,6 +62,20 @@ impl MemoryDocuments {
         );
     }
 
+    /// Trashes the documents in these folders and takes them out.
+    pub(super) fn trash_inside(&self, folders: &[&FolderId], at: DateTime<Utc>) {
+        self.0.update_where(
+            |document| {
+                let folder = document.folder_id.as_ref();
+                !document.trashed && folder.is_some_and(|folder| folders.contains(&folder))
+            },
+            |document| {
+                document.folder_id = None;
+                *document = document.clone().trash(at);
+            },
+        );
+    }
+
     fn live(&self, tenant: &TenantId, matches: impl Fn(&Document) -> bool) -> Vec<Document> {
         self.0.select(|document| {
             document.tenant_id == *tenant && !document.trashed && matches(document)
@@ -75,7 +92,16 @@ impl MemoryDocuments {
 #[async_trait]
 impl DocumentRepository for MemoryDocuments {
     async fn add(&self, document: &Document) -> AppResult<()> {
-        self.update(document).await
+        self.0.put(document.id.clone(), document.clone());
+        Ok(())
+    }
+
+    // Folders are stored elsewhere, and in memory nothing moves one in between.
+    async fn create(&self, document: &Document) -> AppResult<()> {
+        if let Some(parent) = &document.parent_id {
+            check_new_document(document, self.0.get(parent).as_ref(), None)?;
+        }
+        self.add(document).await
     }
 
     async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>> {
@@ -130,6 +156,19 @@ impl DocumentRepository for MemoryDocuments {
         Ok(documents)
     }
 
+    async fn list_private(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+        owner: &UserId,
+    ) -> AppResult<Vec<Document>> {
+        Ok(self.by_position(tenant, |document| {
+            document.workspace_id == *workspace
+                && document.folder_id.is_none()
+                && document.private_owner() == Some(owner)
+        }))
+    }
+
     async fn list_for_teamspace(
         &self,
         tenant: &TenantId,
@@ -161,14 +200,38 @@ impl DocumentRepository for MemoryDocuments {
     }
 
     async fn update(&self, document: &Document) -> AppResult<()> {
-        self.0.put(document.id.clone(), document.clone());
+        self.0.update_where(
+            |stored| stored.id == document.id,
+            |stored| {
+                stored.title.clone_from(&document.title);
+                stored.collection_id.clone_from(&document.collection_id);
+                stored.properties.clone_from(&document.properties);
+                stored.updated_at = document.updated_at;
+            },
+        );
         Ok(())
     }
 
-    async fn update_many(&self, documents: &[Document]) -> AppResult<()> {
-        for document in documents {
-            self.update(document).await?;
-        }
+    async fn set_trashed(
+        &self,
+        document: &Document,
+        trashed: bool,
+        at: DateTime<Utc>,
+    ) -> AppResult<Document> {
+        let stored = unmoved(self.0.get(&document.id), document)?;
+        let changed = stored.with_trashed(trashed, at);
+        self.add(&changed).await?;
+        Ok(changed)
+    }
+
+    async fn trash_teamspace(&self, teamspace: &Teamspace, at: DateTime<Utc>) -> AppResult<()> {
+        self.0.update_where(
+            |document| !document.trashed && document.teamspace_id.as_ref() == Some(&teamspace.id),
+            |document| {
+                (document.teamspace_id, document.folder_id) = (None, None);
+                *document = document.clone().trash(at);
+            },
+        );
         Ok(())
     }
 
@@ -216,13 +279,23 @@ impl DocumentRepository for MemoryDocuments {
         Ok(found.into_iter().skip(offset).take(limit).collect())
     }
 
-    async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>> {
-        if self.get(tenant, id).await?.is_none() {
-            return Ok(Vec::new());
-        }
-        Ok(self
+    async fn purge(&self, document: &Document) -> AppResult<Vec<DocumentId>> {
+        let subtree = self
             .0
-            .remove_tree(id, |document| document.parent_id.as_ref()))
+            .tree(&document.id, |document| document.parent_id.as_ref());
+        let purged = purged_with(document, &subtree)?;
+        self.0.retain(|document| !purged.contains(&document.id));
+        self.0.update_where(
+            |document| {
+                let parent = document.parent_id.as_ref();
+                parent.is_some_and(|parent| purged.contains(parent))
+            },
+            |document| {
+                document.parent_id = None;
+                document.trashed_from_parent_id = None;
+            },
+        );
+        Ok(purged)
     }
 }
 

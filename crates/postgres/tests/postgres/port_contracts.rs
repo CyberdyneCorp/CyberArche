@@ -17,7 +17,7 @@ use cyberarche_domain::api_keys::ApiKey;
 use cyberarche_domain::collections::{PropertyDef, PropertyType, View, ViewKind};
 use cyberarche_domain::connectors::Connector;
 use cyberarche_domain::documents::Document;
-use cyberarche_domain::folders::Folder;
+use cyberarche_domain::folders::{Folder, MAX_DEPTH};
 use cyberarche_domain::ids::{FolderId, UserId};
 use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
 use cyberarche_domain::placement::{Container, DocumentMove, FolderMove, Scope};
@@ -26,6 +26,17 @@ use cyberarche_domain::teamspaces::TeamspaceMembership;
 use cyberarche_postgres::*;
 use serde_json::json;
 use std::sync::Arc;
+
+macro_rules! assert_fails {
+    ($result:expr, $variant:ident) => {{
+        let result = $result;
+        let error = result.as_ref().err().and_then(|error| error.domain());
+        assert!(
+            matches!(error, Some(DomainError::$variant(_))),
+            "{result:?}"
+        );
+    }};
+}
 
 struct Adapters {
     workspaces: Box<dyn WorkspaceRepository>,
@@ -98,6 +109,12 @@ impl Adapters {
     }
 }
 
+async fn trash(adapters: &Adapters, id: &str) -> Document {
+    let document = adapters.document(id).await.unwrap();
+    let trashed = adapters.documents.set_trashed(&document, true, now());
+    trashed.await.unwrap()
+}
+
 fn ids(documents: &[Document]) -> Vec<&str> {
     documents
         .iter()
@@ -163,8 +180,8 @@ async fn document_repository_contract() {
             .unwrap();
         assert_eq!(found.len(), 2);
 
-        let trashed = adapters.document("d-1").await.unwrap().trash(now());
-        repository.update(&trashed).await.unwrap();
+        let first = adapters.document("d-1").await.unwrap();
+        repository.set_trashed(&first, true, now()).await.unwrap();
         let trash = repository.list_trashed(&acme(), &ws_1()).await.unwrap();
         assert_eq!(ids(&trash), ["d-1"]);
         let left = repository.children(&acme(), &ws_1(), None).await.unwrap();
@@ -346,8 +363,9 @@ async fn document_teamspace_listing_contract() {
         assert_eq!(listed, [inside("d-1")]);
         assert_eq!(adapters.document("d-2").await.unwrap().teamspace_id, None);
 
-        repository.update(&inside("d-2")).await.unwrap();
-        assert_eq!(adapters.document("d-2").await, Some(inside("d-2")));
+        let relocation = moving(&adapters, "d-2", in_teamspace(None)).await;
+        let moved = repository.relocate(&relocation).await.unwrap();
+        assert_eq!(moved.teamspace_id, Some("ts-1".into()));
         let listed = repository
             .list_for_teamspace(&acme(), &"ts-1".into())
             .await
@@ -412,7 +430,7 @@ async fn document_collection_listing_contract() {
 
         repository.update(&row("done")).await.unwrap();
         assert_eq!(adapters.document("d-1").await, Some(row("done")));
-        repository.update(&row("done").trash(now())).await.unwrap();
+        trash(&adapters, "d-1").await;
         let listed = repository
             .list_by_collection(&acme(), &"col-1".into())
             .await
@@ -713,23 +731,122 @@ async fn workspace_members_contract() {
 async fn document_purge_contract() {
     for adapters in Adapters::all().await {
         let repository = &adapters.documents;
-        repository.add(&document("p-1")).await.unwrap();
+        let root = Document {
+            trashed: true,
+            ..document("p-1")
+        };
+        repository.add(&root).await.unwrap();
         let child = Document {
             parent_id: Some("p-1".into()),
             ..document("c-1")
         };
         repository.add(&child).await.unwrap();
-        let purged = repository.purge(&acme(), &"p-1".into()).await.unwrap();
+        let purged = repository.purge(&root).await.unwrap();
         assert_eq!(purged, ["p-1".into(), "c-1".into()]);
         assert_eq!(adapters.document("p-1").await, None);
         assert_eq!(adapters.document("c-1").await, None);
-        assert!(
-            repository
-                .purge(&acme(), &"p-1".into())
-                .await
-                .unwrap()
-                .is_empty()
-        );
+        assert_fails!(repository.purge(&root).await, Conflict);
+    }
+}
+
+/// Regression: a document that someone had moved to their private space was deleted
+/// with the document it was still below.
+#[tokio::test]
+async fn purging_a_document_keeps_what_is_below_it_elsewhere() {
+    for adapters in Adapters::all().await {
+        let below = |id: &str, parent: &str| Document {
+            parent_id: Some(parent.into()),
+            ..document(id)
+        };
+        let bobs = |id: &str, parent: &str| Document {
+            owner_id: bob(),
+            ..below(id, parent)
+        };
+        let root = Document {
+            trashed: true,
+            ..document("root")
+        };
+        let trashed = Document {
+            trashed: true,
+            trashed_from_parent_id: Some("child".into()),
+            ..bobs("trashed", "child")
+        };
+        let others = [bobs("bobs", "root"), below("deep", "bobs"), trashed];
+        let repository = &adapters.documents;
+        for document in [&root, &below("child", "root")].into_iter().chain(&others) {
+            repository.add(document).await.unwrap();
+        }
+        let purged = repository.purge(&root).await.unwrap();
+        assert_eq!(purged, ["root".into(), "child".into()]);
+        let [first, deep, trashed] = others;
+        let detached = |document: Document| Document {
+            parent_id: None,
+            trashed_from_parent_id: None,
+            ..document
+        };
+        assert_eq!(adapters.document("bobs").await, Some(detached(first)));
+        assert_eq!(adapters.document("deep").await, Some(deep));
+        let trashed = detached(trashed);
+        assert_eq!(adapters.document("trashed").await, Some(trashed.clone()));
+        let restored = repository.set_trashed(&trashed, false, now()).await;
+        assert!(!restored.unwrap().trashed);
+    }
+}
+
+#[tokio::test]
+async fn a_document_is_purged_only_in_the_trash_and_where_it_was() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        let root = Document {
+            trashed: true,
+            ..document("root")
+        };
+        let live = document("live");
+        for document in [&root, &live] {
+            repository.add(document).await.unwrap();
+        }
+        let before_it_was_moved = Document {
+            owner_id: bob(),
+            ..root.clone()
+        };
+        for stale in [&live, &before_it_was_moved, &document("gone")] {
+            assert_fails!(repository.purge(stale).await, Conflict);
+        }
+        assert_eq!(adapters.document("live").await, Some(live));
+        assert_eq!(adapters.document("root").await, Some(root));
+    }
+}
+
+/// Regression: a query without an end, on rows that two old moves had left.
+#[tokio::test]
+async fn purging_a_document_in_a_cycle_ends() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        let trashed = |id: &str| Document {
+            trashed: true,
+            ..document(id)
+        };
+        repository.add(&trashed("x")).await.unwrap();
+        let y = Document {
+            parent_id: Some("x".into()),
+            ..document("y")
+        };
+        repository.add(&y).await.unwrap();
+        match &adapters.database {
+            Some(database) => {
+                let cycle = "UPDATE documents SET parent_id = 'y' WHERE id = 'x'";
+                database.sql(cycle).await;
+            }
+            None => {
+                let x = Document {
+                    parent_id: Some("y".into()),
+                    ..trashed("x")
+                };
+                repository.add(&x).await.unwrap();
+            }
+        }
+        let purged = repository.purge(&trashed("x")).await.unwrap();
+        assert_eq!(purged, ["x".into(), "y".into()]);
     }
 }
 
@@ -782,7 +899,8 @@ async fn document_purge_cascades_owned_rows_postgres() {
     let opened = opening(&link, bob(), 0);
     adapters.share_links.add_opening(&opened).await.unwrap();
 
-    adapters.documents.purge(&acme(), &id).await.unwrap();
+    let trashed = trash(&adapters, "d-1").await;
+    adapters.documents.purge(&trashed).await.unwrap();
     let database = adapters.database.as_ref().unwrap();
     let openings = "SELECT count(*)::text FROM share_link_openings";
     assert_eq!(database.text(openings).await, "0");
@@ -1011,11 +1129,19 @@ async fn folders_above_contract() {
         };
         repository.add(&folder("y", "y")).await.unwrap();
         repository.add(&cycle).await.unwrap();
-        let closing = Folder {
-            parent_folder_id: Some("x".into()),
-            ..folder("y", "y")
-        };
-        repository.update(&closing).await.unwrap();
+        match &adapters.database {
+            Some(database) => {
+                let closing = "UPDATE folders SET parent_folder_id = 'x' WHERE id = 'y'";
+                database.sql(closing).await;
+            }
+            None => {
+                let closing = Folder {
+                    parent_folder_id: Some("x".into()),
+                    ..folder("y", "y")
+                };
+                repository.add(&closing).await.unwrap();
+            }
+        }
         let found = above(acme(), &["x"], bob()).await;
         assert_eq!(found, [("x".to_owned(), None), ("y".to_owned(), None)]);
     }
@@ -1070,17 +1196,6 @@ async fn moving(adapters: &Adapters, id: &str, to: Container) -> DocumentMove {
         at: minutes_later(1),
         document,
     }
-}
-
-macro_rules! assert_fails {
-    ($result:expr, $variant:ident) => {{
-        let result = $result;
-        let error = result.as_ref().err().and_then(|error| error.domain());
-        assert!(
-            matches!(error, Some(DomainError::$variant(_))),
-            "{result:?}"
-        );
-    }};
 }
 
 #[tokio::test]
@@ -1192,6 +1307,253 @@ async fn positions_are_stored_without_touching_the_rest() {
             assert_eq!(adapters.document(id).await, Some(expected));
         }
         assert_eq!(adapters.document("c").await, Some(document("c")));
+    }
+}
+
+/// Regression: saving a title brought a document back to where it had been read.
+#[tokio::test]
+async fn saving_a_document_does_not_undo_a_move() {
+    for adapters in Adapters::all().await {
+        adapters.teamspaces.add(&teamspace("ts-1")).await.unwrap();
+        let repository = &adapters.documents;
+        let read = Document {
+            teamspace_id: Some("ts-1".into()),
+            parent_id: Some("parent".into()),
+            ..document("d-1")
+        };
+        for document in [&document("parent"), &read] {
+            repository.add(document).await.unwrap();
+        }
+        let relocation = DocumentMove {
+            parent_id: None,
+            position: 3,
+            ..moving(&adapters, "d-1", private_to(bob(), None)).await
+        };
+        repository.relocate(&relocation).await.unwrap();
+        let moved = trash(&adapters, "d-1").await;
+
+        let properties = json!({"p": 1}).as_object().unwrap().clone();
+        let saved = Document {
+            title: "New".into(),
+            updated_at: minutes_later(5),
+            properties: properties.clone(),
+            ..read
+        };
+        repository.update(&saved).await.unwrap();
+        let expected = Document {
+            title: "New".into(),
+            updated_at: minutes_later(5),
+            properties,
+            ..moved
+        };
+        assert_eq!(adapters.document("d-1").await, Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn a_document_goes_to_the_trash_and_back_only_where_it_was() {
+    for adapters in Adapters::all().await {
+        let repository = &adapters.documents;
+        let child = Document {
+            parent_id: Some("top".into()),
+            ..document("child")
+        };
+        for document in [&document("top"), &child] {
+            repository.add(document).await.unwrap();
+        }
+        let at = minutes_later(1);
+        let trashed = repository.set_trashed(&child, true, at).await.unwrap();
+        assert_eq!(trashed, child.clone().trash(at));
+        assert_eq!(adapters.document("child").await, Some(trashed.clone()));
+        let restored = repository.set_trashed(&trashed, false, at).await.unwrap();
+        assert_eq!(restored.parent_id, child.parent_id);
+        // Someone else was faster: it does not lose its parent.
+        let again = repository.set_trashed(&trashed, false, at).await.unwrap();
+        assert_eq!(again, restored);
+
+        let relocation = moving(&adapters, "child", private_to(bob(), None)).await;
+        let moved = repository.relocate(&relocation).await.unwrap();
+        for trashed in [true, false] {
+            let refused = repository.set_trashed(&child, trashed, at).await;
+            assert_fails!(refused, Conflict);
+        }
+        assert_eq!(adapters.document("child").await, Some(moved));
+    }
+}
+
+#[tokio::test]
+async fn the_documents_of_a_teamspace_are_trashed_and_detached() {
+    for adapters in Adapters::all().await {
+        adapters.teamspaces.add(&teamspace("ts-1")).await.unwrap();
+        let inside = |id: &str, parent: Option<&str>| Document {
+            teamspace_id: Some("ts-1".into()),
+            parent_id: parent.map(Into::into),
+            ..document(id)
+        };
+        let outside = document("outside");
+        for document in [&inside("a", None), &inside("b", Some("a")), &outside] {
+            adapters.documents.add(document).await.unwrap();
+        }
+        let at = minutes_later(2);
+        let teamspace = teamspace("ts-1");
+        let trashed = adapters.documents.trash_teamspace(&teamspace, at).await;
+        trashed.unwrap();
+        let expected = Document {
+            teamspace_id: None,
+            ..inside("b", Some("a")).trash(at)
+        };
+        assert_eq!(adapters.document("b").await, Some(expected));
+        assert!(adapters.document("a").await.unwrap().trashed);
+        assert_eq!(adapters.document("outside").await, Some(outside));
+    }
+}
+
+/// Regression: what was created during a move of its folder or parent stayed open to
+/// everyone in the place that was left.
+#[tokio::test]
+async fn nothing_is_created_in_a_place_that_was_moved() {
+    for adapters in Adapters::all().await {
+        adapters.teamspaces.add(&teamspace("ts-1")).await.unwrap();
+        let team_folder = Folder {
+            teamspace_id: Some("ts-1".into()),
+            ..folder("f-1", "Box")
+        };
+        adapters.folders.add(&team_folder).await.unwrap();
+        let parent = Document {
+            teamspace_id: Some("ts-1".into()),
+            ..document("parent")
+        };
+        adapters.documents.add(&parent).await.unwrap();
+        let below = |id: &str| Document {
+            parent_id: Some("parent".into()),
+            teamspace_id: Some("ts-1".into()),
+            ..document(id)
+        };
+        let nested = |id: &str| Folder {
+            parent_folder_id: Some("f-1".into()),
+            teamspace_id: Some("ts-1".into()),
+            ..folder(id, id)
+        };
+        let filed = |id: &str| Document {
+            folder_id: Some("f-1".into()),
+            teamspace_id: Some("ts-1".into()),
+            ..document(id)
+        };
+        adapters.documents.create(&below("d-1")).await.unwrap();
+        adapters.documents.create(&filed("d-2")).await.unwrap();
+        adapters.folders.create(&nested("f-2")).await.unwrap();
+        assert_eq!(adapters.document("d-2").await, Some(filed("d-2")));
+
+        let relocation = moving(&adapters, "parent", private_to(alice(), None)).await;
+        adapters.documents.relocate(&relocation).await.unwrap();
+        let relocation = FolderMove {
+            folder: team_folder,
+            to: private_to(alice(), None),
+        };
+        adapters.folders.relocate(&relocation).await.unwrap();
+
+        assert_fails!(adapters.documents.create(&below("d-3")).await, Conflict);
+        assert_fails!(adapters.folders.create(&nested("f-3")).await, Conflict);
+        // In memory nothing moves a folder in between.
+        if adapters.database.is_some() {
+            assert_fails!(adapters.documents.create(&filed("d-4")).await, Conflict);
+        }
+        for id in ["d-3", "d-4"] {
+            assert_eq!(adapters.document(id).await, None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_created_below_a_trashed_document() {
+    for adapters in Adapters::all().await {
+        adapters.documents.add(&document("parent")).await.unwrap();
+        trash(&adapters, "parent").await;
+        let child = Document {
+            parent_id: Some("parent".into()),
+            ..document("child")
+        };
+        assert_fails!(adapters.documents.create(&child).await, Conflict);
+    }
+}
+
+/// Two at the same time could each find room for one more level.
+#[tokio::test]
+async fn folders_are_created_only_up_to_the_nesting_limit() {
+    for adapters in Adapters::all().await {
+        let nested = |level: usize| Folder {
+            parent_folder_id: (level > 1).then(|| (level - 1).to_string().into()),
+            ..folder(&level.to_string(), "Folder")
+        };
+        for level in 1..=MAX_DEPTH {
+            adapters.folders.create(&nested(level)).await.unwrap();
+        }
+        let refused = adapters.folders.create(&nested(MAX_DEPTH + 1)).await;
+        assert_fails!(refused, ValidationFailed);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_is_deleted_with_what_is_inside_and_only_where_it_was() {
+    for adapters in Adapters::all().await {
+        let [a, _, _] = add_folders(&adapters).await;
+        let filed = |id: &str, folder: &str| Document {
+            folder_id: Some(folder.into()),
+            ..document(id)
+        };
+        for document in [&filed("in-b", "b"), &filed("in-c", "c")] {
+            adapters.documents.add(document).await.unwrap();
+        }
+        let at = minutes_later(1);
+        let stale = Folder {
+            owner_id: bob(),
+            ..a.clone()
+        };
+        let refused = adapters.folders.delete_with_documents(&stale, at).await;
+        assert_fails!(refused, Conflict);
+        assert_eq!(adapters.document("in-b").await, Some(filed("in-b", "b")));
+
+        let deleted = adapters.folders.delete_with_documents(&a, at).await;
+        deleted.unwrap();
+        let trashed = document("in-b").trash(at);
+        assert_eq!(adapters.document("in-b").await, Some(trashed));
+        assert_eq!(adapters.document("in-c").await, Some(filed("in-c", "c")));
+        let left = adapters.folders.list_for_workspace(&acme(), &ws_1()).await;
+        assert_eq!(left.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn private_documents_are_listed_by_owner() {
+    for adapters in Adapters::all().await {
+        adapters.teamspaces.add(&teamspace("ts-1")).await.unwrap();
+        adapters.folders.add(&folder("f-1", "Box")).await.unwrap();
+        let mine = Document {
+            created_by: bob(),
+            parent_id: Some("bobs".into()),
+            ..document("mine")
+        };
+        let others = [
+            Document {
+                owner_id: bob(),
+                ..document("bobs")
+            },
+            Document {
+                teamspace_id: Some("ts-1".into()),
+                ..document("team")
+            },
+            Document {
+                folder_id: Some("f-1".into()),
+                ..document("filed")
+            },
+            document("gone").trash(now()),
+        ];
+        for document in others.iter().chain([&mine]) {
+            adapters.documents.add(document).await.unwrap();
+        }
+        let repository = &adapters.documents;
+        let listed = repository.list_private(&acme(), &ws_1(), &alice()).await;
+        assert_eq!(listed.unwrap(), [mine]);
     }
 }
 
@@ -1423,6 +1785,7 @@ async fn purging_a_document_deletes_its_annotations() {
     let repository = &adapters.annotations;
     repository.add(&annotation("a-1", 0)).await.unwrap();
     let id = "d-1".into();
-    adapters.documents.purge(&acme(), &id).await.unwrap();
+    let trashed = trash(&adapters, "d-1").await;
+    adapters.documents.purge(&trashed).await.unwrap();
     assert_eq!(repository.count(&id).await.unwrap(), 0);
 }
