@@ -23,6 +23,7 @@ use cyberarche_application::use_cases::members::WorkspaceMemberUseCases;
 use cyberarche_application::use_cases::notifications::{
     NotificationDispatcher, NotificationUseCases,
 };
+use cyberarche_application::use_cases::org_directory::OrgDirectoryUseCases;
 use cyberarche_application::use_cases::realtime::RealtimeUseCases;
 use cyberarche_application::use_cases::scheduled_agents::ScheduledAgentUseCases;
 use cyberarche_application::use_cases::search::SearchUseCases;
@@ -80,6 +81,16 @@ pub fn bob_other_tenant() -> CallerContext {
     caller("bob", "globex")
 }
 
+/// An active user, as the directory lists them.
+pub fn person(id: &str) -> DirectoryUser {
+    DirectoryUser {
+        id: id.to_owned(),
+        email: None,
+        avatar_url: None,
+        is_active: true,
+    }
+}
+
 pub struct World {
     pub clock: Arc<FixedClock>,
     pub memberships: Arc<MemoryMemberships>,
@@ -129,7 +140,7 @@ pub struct World {
 
 impl Default for World {
     fn default() -> Self {
-        Self::with_directory(Arc::new(MemoryDirectory::default()))
+        Self::with_users(["alice", "bob", "carol"].map(person).into())
     }
 }
 
@@ -148,7 +159,13 @@ impl World {
         let folders = Arc::new(MemoryFolders::default());
         let teamspaces = Arc::new(MemoryTeamspaces::default());
         let notifications = Arc::new(MemoryNotifications::default());
-        let access = AccessControl::new(memberships.clone(), teamspaces.clone());
+        let share_links = Arc::new(MemoryShareLinks::default());
+        let access = AccessControl::new(
+            memberships.clone(),
+            teamspaces.clone(),
+            share_links.clone(),
+            clock.clone(),
+        );
         let snapshots = Arc::new(MemorySnapshots::default());
         let update_log = Arc::new(MemoryUpdateLog::new(clock.clone()));
         let llm = Arc::new(ScriptedLlm::default());
@@ -335,7 +352,7 @@ impl World {
                 memberships: memberships.clone(),
                 access: access.clone(),
                 clock: clock.clone(),
-                directory: Some(directory),
+                directory: Some(directory.clone()),
             },
             documents: document_cases,
             folders: FolderUseCases {
@@ -352,6 +369,9 @@ impl World {
                 access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
+                org_directory: OrgDirectoryUseCases {
+                    directory: Some(directory.clone()),
+                },
             },
             favorites: FavoriteUseCases {
                 favorites: Arc::new(MemoryFavorites::default()),
@@ -361,12 +381,15 @@ impl World {
             sharing: SharingUseCases {
                 documents: documents.clone(),
                 memberships: memberships.clone(),
-                share_links: Arc::new(MemoryShareLinks::default()),
+                share_links,
                 comments: Arc::new(MemoryComments::default()),
                 access,
                 clock: clock.clone(),
                 ids,
                 notifications: dispatcher,
+                org_directory: OrgDirectoryUseCases {
+                    directory: Some(directory),
+                },
             },
             notifications: NotificationUseCases { notifications },
             realtime,

@@ -105,6 +105,20 @@ impl MembershipRepository for PostgresMemberships {
         self.0.first(select).await
     }
 
+    async fn list_document_grants(&self, document: &DocumentId) -> AppResult<Vec<DocumentGrant>> {
+        let select = query(
+            "SELECT * FROM document_grants
+             WHERE document_id = $1 ORDER BY granted_at, user_id",
+        );
+        self.0.all(select.bind(document.as_str())).await
+    }
+
+    async fn remove_document_grant(&self, document: &DocumentId, user: &UserId) -> AppResult<bool> {
+        let delete = query("DELETE FROM document_grants WHERE document_id = $1 AND user_id = $2");
+        let delete = delete.bind(document.as_str()).bind(user.as_str());
+        Ok(self.0.execute(delete).await? > 0)
+    }
+
     async fn document_grants_for_user(&self, user: &UserId) -> AppResult<Vec<DocumentGrant>> {
         let select =
             query("SELECT * FROM document_grants WHERE user_id = $1 ORDER BY granted_at DESC");

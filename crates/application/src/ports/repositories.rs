@@ -25,8 +25,8 @@ pub trait DocumentRepository: Send + Sync {
     async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>>;
     /// The documents that exist among `ids`, trashed ones included, in any order.
     async fn get_many(&self, tenant: &TenantId, ids: &[DocumentId]) -> AppResult<Vec<Document>>;
-    /// Ignores the tenant. Only for share links and grants, where an explicit
-    /// grant decides access.
+    /// Ignores the tenant. Only for share links and grants, which decide access
+    /// themselves.
     async fn get_any_tenant(&self, id: &DocumentId) -> AppResult<Option<Document>>;
     /// Siblings by position. No parent means the workspace's root documents.
     async fn children(
@@ -117,6 +117,10 @@ pub trait MembershipRepository: Send + Sync {
         document: &DocumentId,
         user: &UserId,
     ) -> AppResult<Option<DocumentGrant>>;
+    /// Oldest first.
+    async fn list_document_grants(&self, document: &DocumentId) -> AppResult<Vec<DocumentGrant>>;
+    /// Returns whether there was a grant.
+    async fn remove_document_grant(&self, document: &DocumentId, user: &UserId) -> AppResult<bool>;
     /// Newest first.
     async fn document_grants_for_user(&self, user: &UserId) -> AppResult<Vec<DocumentGrant>>;
 }

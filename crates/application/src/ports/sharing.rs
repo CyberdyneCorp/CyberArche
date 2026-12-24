@@ -1,7 +1,7 @@
 use crate::error::AppResult;
 use async_trait::async_trait;
-use cyberarche_domain::ids::{DocumentId, ShareLinkId};
-use cyberarche_domain::sharing::{Comment, ShareLink};
+use cyberarche_domain::ids::{DocumentId, ShareLinkId, UserId};
+use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening};
 
 #[async_trait]
 pub trait ShareLinkRepository: Send + Sync {
@@ -9,6 +9,14 @@ pub trait ShareLinkRepository: Send + Sync {
     async fn get(&self, id: &ShareLinkId) -> AppResult<Option<ShareLink>>;
     async fn list_for_document(&self, document: &DocumentId) -> AppResult<Vec<ShareLink>>;
     async fn update(&self, link: &ShareLink) -> AppResult<()>;
+    /// Opening a link again changes nothing.
+    async fn add_opening(&self, opening: &ShareLinkOpening) -> AppResult<()>;
+    /// The links to a document that the user has opened, whether or not they are
+    /// still usable, in any order.
+    async fn opened_links(&self, document: &DocumentId, user: &UserId)
+    -> AppResult<Vec<ShareLink>>;
+    /// Newest first, with the present state of each link.
+    async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>>;
 }
 
 #[async_trait]

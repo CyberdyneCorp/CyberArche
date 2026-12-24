@@ -2,7 +2,7 @@
 
 use crate::ApiState;
 use crate::dto::{DocumentResponse, OptionalTime, Time};
-use crate::extract::{Body, Created, Reply, Session, created, list, reply};
+use crate::extract::{Body, Created, Done, Reply, Session, created, done, list, reply};
 use crate::lax;
 use axum::extract::Path;
 use axum::routing::{delete, get, post};
@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 
 pub fn routes() -> Router<ApiState> {
     let document = Router::new()
-        .route("/grants", post(grant))
+        .route("/grants", get(list_grants).post(grant))
+        .route("/grants/{user_id}", delete(remove_grant))
         .route("/share-links", get(list_links).post(create_link))
         .route("/share-links/{link_id}", delete(revoke_link))
         .route("/comments", get(list_comments).post(add_comment))
@@ -78,6 +79,18 @@ async fn grant(
     let sharing = &session.cases.sharing;
     let granted = sharing.grant_on_document(&session.caller, &id, body.user_id, body.role);
     created(granted.await?)
+}
+
+async fn list_grants(session: Session, Path(id): Path<DocumentId>) -> Reply<Vec<GrantResponse>> {
+    let sharing = &session.cases.sharing;
+    list(sharing.list_document_grants(&session.caller, &id).await?)
+}
+
+async fn remove_grant(session: Session, Path((id, user)): Path<(DocumentId, UserId)>) -> Done {
+    let sharing = &session.cases.sharing;
+    let removed = sharing.remove_document_grant(&session.caller, &id, &user);
+    removed.await?;
+    done()
 }
 
 async fn shared_with_me(session: Session) -> Reply<Vec<DocumentResponse>> {

@@ -15,9 +15,12 @@ use axum::extract::DefaultBodyLimit;
 use cyberarche_application::UseCases;
 use cyberarche_application::ports::identity::{AuthGateway, TokenVerifier};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use middleware::{InvalidCorsOrigins, validate_origins};
-pub use realtime::{DocumentPeers, FRAME_AWARENESS, FRAME_CONTROL, FRAME_UPDATE, Peer};
+pub use realtime::{
+    DocumentPeers, FRAME_AWARENESS, FRAME_CONTROL, FRAME_UPDATE, PING_INTERVAL, Peer,
+};
 
 type Cases = Arc<UseCases>;
 
@@ -29,6 +32,8 @@ pub struct ApiState {
     pub auth_gateway: Option<Arc<dyn AuthGateway>>,
     pub peers: Arc<DocumentPeers>,
     pub settings: Arc<HttpSettings>,
+    /// `PING_INTERVAL`, except in tests.
+    pub ping_interval: Duration,
 }
 
 #[derive(Debug, Clone, Default)]

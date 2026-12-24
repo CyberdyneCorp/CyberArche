@@ -1,7 +1,7 @@
 use axum::Router;
-use cyberarche_application::memory::StaticTokens;
+use cyberarche_application::memory::{MemoryDirectory, StaticTokens};
 use cyberarche_application::ports::crdt::CrdtEngine;
-use cyberarche_application::ports::identity::Claims;
+use cyberarche_application::ports::identity::{Claims, DirectoryUser};
 use cyberarche_crdt::YrsEngine;
 use cyberarche_domain::memberships::{Role, WorkspaceMembership};
 use cyberarche_server::{Container, Environment, Overrides, Settings, api, mcp};
@@ -62,9 +62,26 @@ pub fn settings(changes: &[(&str, &str)]) -> Settings {
     Settings::read(&Environment::with_file(variables, "")).unwrap()
 }
 
+/// Lists the users of `tokens` in their organizations.
+fn directory() -> MemoryDirectory {
+    let mut organizations = HashMap::<_, Vec<_>>::new();
+    for claims in tokens().0.values() {
+        let user = DirectoryUser {
+            id: claims.subject.clone(),
+            email: claims.email.clone(),
+            avatar_url: None,
+            is_active: true,
+        };
+        let users = organizations.entry(claims.tenant_id.clone()).or_default();
+        users.push(user);
+    }
+    MemoryDirectory(organizations)
+}
+
 pub fn with_tokens() -> Overrides {
     Overrides {
         tokens: Some(tokens()),
+        directory: Some(Arc::new(directory())),
         ..Overrides::default()
     }
 }
@@ -128,7 +145,7 @@ pub async fn serve_api(settings: &Settings, container: &Container) -> String {
     serve_with_addresses(api(settings, container).unwrap()).await
 }
 
-async fn serve_with_addresses(app: Router) -> String {
+pub async fn serve_with_addresses(app: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let app = app.into_make_service_with_connect_info::<SocketAddr>();
@@ -348,13 +365,16 @@ impl Socket {
     }
 
     async fn next(&mut self) -> Message {
-        loop {
-            let next = timeout(PATIENCE, self.0.next()).await;
-            let message = next.expect("a message in time").unwrap().unwrap();
-            if !matches!(message, Message::Ping(_) | Message::Pong(_)) {
-                return message;
+        // Pings must not extend the wait.
+        let next = async {
+            loop {
+                let message = self.0.next().await.unwrap().unwrap();
+                if !matches!(message, Message::Ping(_) | Message::Pong(_)) {
+                    return message;
+                }
             }
-        }
+        };
+        timeout(PATIENCE, next).await.expect("a message in time")
     }
 
     /// The next document update.

@@ -74,12 +74,17 @@
 			// offline-safe, rather than a server round-trip the offline tab can't see.
 			insertLocal: (blocks) => editor?.insertBlocks(blocks as never)
 		});
-		const sharingVm = createSharing(workspaceId, documentId);
-		sharing = sharingVm;
-		sharingVm.load();
 		const connectorsVm = createConnectors(workspaceId);
 		connectors = connectorsVm;
 		connectorsVm.load();
+	});
+
+	// On its own: the loads above run again when the access token is refreshed,
+	// which must not replace a view model with a change in progress.
+	$effect(() => {
+		const sharingVm = createSharing(documentId);
+		sharing = sharingVm;
+		void sharingVm.load();
 	});
 
 	// Depends only on documentId — never on `editor`, which it writes

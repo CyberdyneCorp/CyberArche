@@ -374,3 +374,90 @@ async fn folder_chain_terminates_at_the_depth_cap_on_a_cycle() {
         50
     );
 }
+
+/// Regression: other members saw private documents in both lists.
+#[tokio::test]
+async fn children_and_trash_hide_documents_the_caller_cannot_view() {
+    let world = World::default();
+    let workspace = world.workspace("Docs").await;
+    let team = world.teamspace(&workspace, "Team").await;
+    let private = world.document(&workspace, "Private").await;
+    let granted = world.document(&workspace, "Granted").await;
+    let open = world.team_document(&team, "Open").await;
+    world.child(&open, "Private child").await;
+    world.invite(&workspace, &bob(), Role::Editor).await;
+    world.grant(&granted, &bob(), Role::Viewer).await;
+
+    let documents = &world.documents;
+    let children = async |caller, parent| {
+        let children = documents.children(&caller, &workspace.id, parent).await;
+        children.unwrap()
+    };
+    assert_eq!(titles(&children(bob(), None).await), ["Granted", "Open"]);
+    assert!(children(bob(), Some(&open.id)).await.is_empty());
+    let all = children(alice(), None).await;
+    assert_eq!(titles(&all), ["Private", "Granted", "Open"]);
+
+    for document in [&private, &granted, &open] {
+        documents.trash(&alice(), &document.id).await.unwrap();
+    }
+    let trashed = async |caller| {
+        let trashed = documents.list_trashed(&caller, &workspace.id).await;
+        trashed.unwrap()
+    };
+    assert_eq!(titles(&trashed(bob()).await), ["Granted", "Open"]);
+    assert_eq!(trashed(alice()).await.len(), 3);
+}
+
+/// Positions count every sibling, also those that the caller cannot see.
+#[tokio::test]
+async fn hidden_siblings_keep_their_positions() {
+    let world = World::default();
+    let workspace = world.workspace("Docs").await;
+    let team = world.teamspace(&workspace, "Team").await;
+    world.document(&workspace, "Private").await;
+    let open = world.team_document(&team, "Open").await;
+    world.invite(&workspace, &bob(), Role::Editor).await;
+    assert_eq!(open.position, 1);
+    let moved = world.documents.move_to(&bob(), &open.id, None, 0).await;
+    moved.unwrap();
+    let children = world
+        .documents
+        .children(&alice(), &workspace.id, None)
+        .await
+        .unwrap();
+    assert_eq!(titles(&children), ["Open", "Private"]);
+    assert_eq!(children[1].position, 1);
+}
+
+/// Regression: an ancestor or folder the caller may not view was named.
+#[tokio::test]
+async fn path_leaves_out_what_the_caller_may_not_view() {
+    let world = World::default();
+    let workspace = world.workspace("Docs").await;
+    let folders = &world.folders;
+    let folder = folders
+        .create(&alice(), &workspace.id, "Secret folder", None, None)
+        .await
+        .unwrap();
+    let top = world.document(&workspace, "Open top").await;
+    let parent = world.child(&top, "Secret parent").await;
+    let child = world.child(&parent, "Child").await;
+    let documents = &world.documents;
+    documents
+        .place_in_folder(&alice(), &child.id, &folder.id)
+        .await
+        .unwrap();
+    for shared in [&top, &child] {
+        world.grant(shared, &bob(), Role::Viewer).await;
+    }
+    let crumbs = documents.path(&bob(), &child.id).await.unwrap();
+    let expected = [
+        ("workspace", "Docs"),
+        ("document", "Open top"),
+        ("document", "Child"),
+    ];
+    assert_eq!(labels(&crumbs), expected);
+    let all = documents.path(&alice(), &child.id).await.unwrap();
+    assert_eq!(all.len(), 5);
+}

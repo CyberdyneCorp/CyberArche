@@ -51,7 +51,7 @@ export function createTeamspaces(workspaceId: string) {
 		get favorites() {
 			return favorites;
 		},
-		/** Documents reachable only through a document-level grant. */
+		/** Documents reachable only through a document-level grant or a usable link. */
 		get shared() {
 			return shared;
 		},

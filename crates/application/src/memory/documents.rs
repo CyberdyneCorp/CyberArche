@@ -232,6 +232,19 @@ impl MembershipRepository for MemoryMemberships {
         Ok(self.documents.get(&(document.clone(), user.clone())))
     }
 
+    async fn list_document_grants(&self, document: &DocumentId) -> AppResult<Vec<DocumentGrant>> {
+        let mut grants = self
+            .documents
+            .select(|grant| grant.document_id == *document);
+        grants.sort_by_key(|grant| (grant.granted_at, grant.user_id.clone()));
+        Ok(grants)
+    }
+
+    async fn remove_document_grant(&self, document: &DocumentId, user: &UserId) -> AppResult<bool> {
+        let removed = self.documents.remove(&(document.clone(), user.clone()));
+        Ok(removed.is_some())
+    }
+
     async fn document_grants_for_user(&self, user: &UserId) -> AppResult<Vec<DocumentGrant>> {
         let mut grants = self.documents.select(|grant| grant.user_id == *user);
         grants.sort_by_key(|grant| Reverse(grant.granted_at));

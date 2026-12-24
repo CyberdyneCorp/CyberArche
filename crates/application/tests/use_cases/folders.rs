@@ -1,7 +1,9 @@
 use crate::world::*;
 use cyberarche_application::kernel::CallerContext;
+use cyberarche_application::use_cases::documents::CreateDocument;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::memberships::Role;
+use cyberarche_domain::sharing::SharePermission;
 use cyberarche_domain::teamspaces::Teamspace;
 use cyberarche_domain::workspaces::Workspace;
 
@@ -269,4 +271,85 @@ async fn move_out_of_folder_to_private() {
         .await
         .unwrap();
     assert_eq!((moved.teamspace_id, moved.folder_id), (None, None));
+}
+
+/// Regression: an editor through a link could file the document in a container of
+/// their own, and kept access after the link was revoked.
+#[tokio::test]
+async fn an_editor_through_a_link_or_grant_cannot_relocate_a_document() {
+    let world = World::default();
+    let (workspace, team) = team(&world).await;
+    let folder = team_folder(&world, &team, "Box").await;
+    let linked = world.document(&workspace, "Linked").await;
+    let granted = world.document(&workspace, "Granted").await;
+    world.join(&workspace, &bob(), Role::Editor).await;
+    let link = world
+        .sharing
+        .create_share_link(&alice(), &linked.id, SharePermission::Edit, None)
+        .await
+        .unwrap();
+    world
+        .sharing
+        .open_share_link(&bob(), &link.id)
+        .await
+        .unwrap();
+    world.grant(&granted, &bob(), Role::Editor).await;
+
+    let documents = &world.documents;
+    for document in [&linked, &granted] {
+        world.edit(&bob(), document).await.unwrap();
+        let id = &document.id;
+        let placed = documents.place_in_folder(&bob(), id, &folder.id).await;
+        assert_fails!(placed, NotAuthorized);
+        let moved = documents.move_to_teamspace(&bob(), id, &team.id).await;
+        assert_fails!(moved, NotAuthorized);
+        let private = documents.move_to_private(&bob(), id).await;
+        assert_fails!(private, NotAuthorized);
+    }
+}
+
+#[tokio::test]
+async fn an_editor_of_the_teamspace_relocates_its_documents() {
+    let world = World::default();
+    let (workspace, team) = team(&world).await;
+    let folder = team_folder(&world, &team, "Box").await;
+    let document = world.team_document(&team, "Doc").await;
+    world.join(&workspace, &bob(), Role::Editor).await;
+    let placed = world
+        .documents
+        .place_in_folder(&bob(), &document.id, &folder.id)
+        .await;
+    assert_eq!(placed.unwrap().folder_id, Some(folder.id));
+}
+
+/// Regression: any folder of the organization was accepted.
+#[tokio::test]
+async fn a_document_is_placed_only_in_an_editable_folder_of_its_workspace() {
+    let world = World::default();
+    let (workspace, team) = team(&world).await;
+    let document = world.document(&workspace, "Doc").await;
+    let elsewhere = world.workspace("Elsewhere").await;
+    let foreign = private_folder(&world, &elsewhere, "Foreign").await;
+    let place = async |caller: &CallerContext, document, folder| {
+        let documents = &world.documents;
+        documents.place_in_folder(caller, document, folder).await
+    };
+    let result = place(&alice(), &document.id, &foreign.id).await;
+    assert_fails!(result, ValidationFailed);
+
+    let own = CreateDocument {
+        workspace_id: workspace.id.clone(),
+        title: "Own".to_owned(),
+        parent_id: None,
+        teamspace_id: None,
+    };
+    world.join(&workspace, &carol(), Role::Editor).await;
+    let own = world.documents.create(&carol(), own).await.unwrap();
+    let hidden = private_folder(&world, &workspace, "Hidden").await;
+    assert_fails!(place(&carol(), &own.id, &hidden.id).await, NotFound);
+
+    let read_only = team_folder(&world, &team, "Read only").await;
+    world.join(&workspace, &carol(), Role::Viewer).await;
+    let result = place(&carol(), &own.id, &read_only.id).await;
+    assert_fails!(result, NotAuthorized);
 }

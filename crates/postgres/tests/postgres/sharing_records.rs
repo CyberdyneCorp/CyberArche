@@ -2,7 +2,7 @@
 
 use crate::support::*;
 use cyberarche_application::ports::sharing::{CommentRepository, ShareLinkRepository};
-use cyberarche_domain::sharing::{Comment, ShareLink, SharePermission};
+use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_postgres::{PostgresComments, PostgresShareLinks};
 
 #[tokio::test]
@@ -69,4 +69,31 @@ async fn comments_round_trip() {
         Some(resolved)
     );
     assert_eq!(repository.get(&"d-2".into(), "c-1").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn openings_go_with_their_link() {
+    let Some(db) = TestDatabase::seeded().await else {
+        return;
+    };
+    let repository = PostgresShareLinks(db.clone());
+    let link = ShareLink {
+        id: "l-1".into(),
+        document_id: "d-1".into(),
+        permission: SharePermission::View,
+        created_by: alice(),
+        created_at: now(),
+        expires_at: None,
+        revoked_at: None,
+    };
+    repository.add(&link).await.unwrap();
+    let opening = ShareLinkOpening {
+        link,
+        user_id: bob(),
+        opened_at: now(),
+    };
+    repository.add_opening(&opening).await.unwrap();
+    db.sql("DELETE FROM share_links WHERE id = 'l-1'").await;
+    let openings = "SELECT count(*)::text FROM share_link_openings";
+    assert_eq!(db.text(openings).await, "0");
 }

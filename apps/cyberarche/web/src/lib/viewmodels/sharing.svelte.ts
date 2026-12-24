@@ -1,25 +1,35 @@
-/** Sharing ViewModel (permissions-sharing spec 11.7): invites, links, comments. */
+/** Sharing ViewModel (permissions-sharing spec 11.7): who has access to one
+ * document (grants and links), and its comments. */
 
+import { untrack } from 'svelte';
+
+import { ApiError } from '$lib/api/http';
 import {
 	addComment,
 	createShareLink,
 	grantOnDocument,
-	inviteToWorkspace,
 	listComments,
+	listDocumentGrants,
 	listShareLinks,
+	removeDocumentGrant,
 	resolveComment,
 	revokeShareLink,
 	type Comment,
+	type DocumentGrant,
 	type ShareLink,
 	type SharePermission,
 	type ShareRole
 } from '$lib/api/sharing';
 
-export function createSharing(workspaceId: string, documentId: string) {
+export function createSharing(documentId: string) {
+	let grants = $state<DocumentGrant[]>([]);
 	let links = $state<ShareLink[]>([]);
 	let comments = $state<Comment[]>([]);
 	let error = $state<string | null>(null);
 	let invited = $state<string | null>(null);
+	let busy = $state(false);
+	// null until the first answer: grants and links are readable by owners only.
+	let canManage = $state<boolean | null>(null);
 
 	async function guard<T>(action: () => Promise<T>): Promise<T | null> {
 		error = null;
@@ -31,8 +41,52 @@ export function createSharing(workspaceId: string, documentId: string) {
 		}
 	}
 
+	/** Leaves `error` alone on success, so a failed change stays visible. */
+	async function refreshAccess(): Promise<void> {
+		try {
+			[grants, links] = await Promise.all([
+				listDocumentGrants(documentId),
+				listShareLinks(documentId)
+			]);
+			canManage = true;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 403) {
+				canManage = false;
+				grants = [];
+				links = [];
+				return;
+			}
+			error = (err as Error).message;
+		}
+	}
+
+	/** Refreshes after a failure too: the list may be what was out of date. */
+	async function changeGrants(action: () => Promise<unknown>): Promise<boolean> {
+		invited = null;
+		busy = true;
+		const done = await guard(async () => {
+			await action();
+			return true;
+		});
+		await refreshAccess();
+		busy = false;
+		return done === true;
+	}
+
+	// Views load from effects, and a request reads the access token. Tracked, each
+	// token refresh would load again and discard what the user is doing.
 	return {
 		documentId,
+		get grants() {
+			return grants;
+		},
+		get busy() {
+			return busy;
+		},
+		/** Whether the caller owns the document; null while unknown. */
+		get canManage() {
+			return canManage;
+		},
 		get links() {
 			return links;
 		},
@@ -50,27 +104,32 @@ export function createSharing(workspaceId: string, documentId: string) {
 		},
 
 		async load() {
-			await guard(async () => {
-				comments = await listComments(documentId);
-			});
-			// Links are owner-only; a 403 just means the section stays empty.
-			try {
-				links = await listShareLinks(documentId);
-			} catch {
-				links = [];
-			}
+			await untrack(() =>
+				guard(async () => {
+					comments = await listComments(documentId);
+				})
+			);
 		},
 
-		async invite(userId: string, role: ShareRole) {
+		/** Load the grants and links shown in the Share dialog. */
+		async loadAccess() {
+			error = null;
 			invited = null;
-			const result = await guard(() => inviteToWorkspace(workspaceId, userId, role));
-			if (result !== null) invited = userId;
+			await untrack(refreshAccess);
 		},
 
-		async grant(userId: string, role: ShareRole) {
-			invited = null;
-			const result = await guard(() => grantOnDocument(documentId, userId, role));
-			if (result !== null) invited = userId;
+		async grant(userId: string, role: ShareRole): Promise<boolean> {
+			const ok = await changeGrants(() => grantOnDocument(documentId, userId, role));
+			if (ok) invited = userId;
+			return ok;
+		},
+
+		async setRole(userId: string, role: ShareRole): Promise<boolean> {
+			return changeGrants(() => grantOnDocument(documentId, userId, role));
+		},
+
+		async removeGrant(userId: string): Promise<boolean> {
+			return changeGrants(() => removeDocumentGrant(documentId, userId));
 		},
 
 		async createLink(permission: SharePermission) {

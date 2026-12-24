@@ -47,6 +47,29 @@ pub struct CreateDocument {
     pub teamspace_id: Option<TeamspaceId>,
 }
 
+/// Ancestors, topmost first. Stops at a repeated id, so a corrupt parent cycle
+/// cannot hang the request.
+pub(crate) async fn ancestors(
+    documents: &dyn DocumentRepository,
+    document: &Document,
+) -> AppResult<Vec<Document>> {
+    let mut ancestors = Vec::new();
+    let mut visited = HashSet::from([document.id.clone()]);
+    let mut next = document.parent_id.clone();
+    while let Some(id) = next.take().filter(|_| ancestors.len() < MAX_CHAIN) {
+        if !visited.insert(id.clone()) {
+            break;
+        }
+        let Some(parent) = documents.get(&document.tenant_id, &id).await? else {
+            break;
+        };
+        next.clone_from(&parent.parent_id);
+        ancestors.push(parent);
+    }
+    ancestors.reverse();
+    Ok(ancestors)
+}
+
 pub struct DocumentUseCases {
     pub documents: Arc<dyn DocumentRepository>,
     pub access: AccessControl,
@@ -129,7 +152,8 @@ impl DocumentUseCases {
     }
 
     /// The breadcrumb, outermost first: workspace, teamspace, folders, ancestor
-    /// documents, then the document itself.
+    /// documents, then the document itself. Folders and ancestors that the caller
+    /// may not view are left out.
     pub async fn path(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Vec<PathCrumb>> {
         let document = self.with_role(caller, id, Role::Viewer).await?;
         let tenant = &caller.tenant_id;
@@ -153,12 +177,13 @@ impl DocumentUseCases {
         let folders = self
             .folder_chain(tenant, document.folder_id.clone())
             .await?;
-        crumbs.extend(
-            folders
-                .iter()
-                .map(|f| PathCrumb::new("folder", f.id.as_str(), &f.name)),
-        );
-        let ancestors = self.ancestors(tenant, &document).await?;
+        for folder in &folders {
+            if self.access.folder_role(caller, folder).await?.is_some() {
+                crumbs.push(PathCrumb::new("folder", folder.id.as_str(), &folder.name));
+            }
+        }
+        let ancestors = ancestors(&*self.documents, &document).await?;
+        let ancestors = self.access.visible(caller, ancestors, usize::MAX).await?;
         crumbs.extend(ancestors.iter().map(PathCrumb::document));
         crumbs.push(PathCrumb::document(&document));
         Ok(crumbs)
@@ -181,26 +206,7 @@ impl DocumentUseCases {
         Ok(chain)
     }
 
-    /// Ancestors, topmost first. Stops at a repeated id, so a corrupt parent
-    /// cycle cannot hang the request.
-    async fn ancestors(&self, tenant: &TenantId, document: &Document) -> AppResult<Vec<Document>> {
-        let mut ancestors = Vec::new();
-        let mut visited = HashSet::from([document.id.clone()]);
-        let mut next = document.parent_id.clone();
-        while let Some(id) = next.take().filter(|_| ancestors.len() < MAX_CHAIN) {
-            if !visited.insert(id.clone()) {
-                break;
-            }
-            let Some(parent) = self.documents.get(tenant, &id).await? else {
-                break;
-            };
-            next.clone_from(&parent.parent_id);
-            ancestors.push(parent);
-        }
-        ancestors.reverse();
-        Ok(ancestors)
-    }
-
+    /// The children that the caller may view.
     pub async fn children(
         &self,
         caller: &CallerContext,
@@ -210,9 +216,11 @@ impl DocumentUseCases {
         self.access
             .require_workspace(caller, workspace, Role::Viewer)
             .await?;
-        self.documents
+        let children = self
+            .documents
             .children(&caller.tenant_id, workspace, parent)
-            .await
+            .await?;
+        self.access.visible(caller, children, usize::MAX).await
     }
 
     pub async fn retitle(
@@ -282,9 +290,11 @@ impl DocumentUseCases {
         id: &DocumentId,
         folder_id: &FolderId,
     ) -> AppResult<Document> {
-        let document = self.with_role(caller, id, Role::Editor).await?;
-        let folder = self.folders.get(&caller.tenant_id, folder_id).await?;
-        let folder = folder.ok_or_else(|| AppError::not_found("folder not found"))?;
+        let document = self.relocatable(caller, id).await?;
+        let folder = self.editable_folder(caller, folder_id).await?;
+        if folder.workspace_id != document.workspace_id {
+            return Err(AppError::validation("folder belongs to another workspace"));
+        }
         self.place(document, Some(folder.id), folder.teamspace_id)
             .await
     }
@@ -296,7 +306,7 @@ impl DocumentUseCases {
         id: &DocumentId,
         teamspace: &TeamspaceId,
     ) -> AppResult<Document> {
-        let document = self.with_role(caller, id, Role::Editor).await?;
+        let document = self.relocatable(caller, id).await?;
         self.require_teamspace(caller, &document.workspace_id, teamspace)
             .await?;
         self.place(document, None, Some(teamspace.clone())).await
@@ -308,8 +318,26 @@ impl DocumentUseCases {
         caller: &CallerContext,
         id: &DocumentId,
     ) -> AppResult<Document> {
-        let document = self.with_role(caller, id, Role::Editor).await?;
+        let document = self.relocatable(caller, id).await?;
         self.place(document, None, None).await
+    }
+
+    async fn relocatable(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
+        let document = self.live(caller, id).await?;
+        self.access.require_relocation(caller, &document).await?;
+        Ok(document)
+    }
+
+    /// A folder the caller cannot see is reported as missing.
+    async fn editable_folder(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Folder> {
+        let missing = || AppError::not_found("folder not found");
+        let folder = self.folders.get(&caller.tenant_id, id).await?;
+        let folder = folder.ok_or_else(missing)?;
+        let role = self.access.folder_role(caller, &folder).await?;
+        if role.ok_or_else(missing)? < Role::Editor {
+            return Err(AppError::not_authorized("requires edit on the folder"));
+        }
+        Ok(folder)
     }
 
     async fn place(
@@ -334,7 +362,13 @@ impl DocumentUseCases {
         caller: &CallerContext,
         workspace: &WorkspaceId,
     ) -> AppResult<Vec<Document>> {
-        let mut roots = self.children(caller, workspace, None).await?;
+        self.access
+            .require_workspace(caller, workspace, Role::Viewer)
+            .await?;
+        let mut roots = self
+            .documents
+            .children(&caller.tenant_id, workspace, None)
+            .await?;
         roots.retain(|document| {
             document.teamspace_id.is_none()
                 && document.folder_id.is_none()
@@ -355,6 +389,7 @@ impl DocumentUseCases {
         self.access.visible(caller, documents, usize::MAX).await
     }
 
+    /// The trashed documents that the caller may view.
     pub async fn list_trashed(
         &self,
         caller: &CallerContext,
@@ -363,9 +398,11 @@ impl DocumentUseCases {
         self.access
             .require_workspace(caller, workspace, Role::Viewer)
             .await?;
-        self.documents
+        let trashed = self
+            .documents
             .list_trashed(&caller.tenant_id, workspace)
-            .await
+            .await?;
+        self.access.visible(caller, trashed, usize::MAX).await
     }
 
     /// Title search across the tenant, limited to documents the caller may view.

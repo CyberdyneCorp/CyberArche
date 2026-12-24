@@ -59,6 +59,14 @@ impl ShareLink {
     }
 }
 
+/// A user who opened a link has its permission for as long as it is usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareLinkOpening {
+    pub link: ShareLink,
+    pub user_id: UserId,
+    pub opened_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Comment {
     pub id: String,

@@ -250,6 +250,31 @@ describe('SettingsModal', () => {
 		});
 	}
 
+	it('members tab invites a directory user to the workspace', async () => {
+		memberStubs.members = membersStub(true);
+		memberStubs.orgUsers = stub({
+			users: [ORG_USER('grace')],
+			total: 1,
+			loading: false,
+			unavailable: false,
+			error: null,
+			search: vi.fn()
+		});
+		openMembersTab();
+
+		target
+			.querySelector<HTMLInputElement>('[data-testid="member-invite-user"]')!
+			.dispatchEvent(new FocusEvent('focus'));
+		flushSync();
+		target.querySelector<HTMLButtonElement>('[data-testid="member-invite-user-option"]')!.click();
+		flushSync();
+		target.querySelector<HTMLButtonElement>('[data-testid="member-invite"]')!.click();
+		await Promise.resolve();
+		flushSync();
+
+		expect(memberStubs.members!.invite).toHaveBeenCalledWith('grace', 'editor');
+	});
+
 	it('org roster lists every org user with email, status chip, and count', () => {
 		memberStubs.roster = stub({
 			users: [ORG_USER('ada'), ORG_USER('grace', 'grace@acme.dev', false), ORG_USER('anon', null)],

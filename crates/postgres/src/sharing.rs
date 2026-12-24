@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use cyberarche_application::AppResult;
 use cyberarche_application::ports::sharing::{CommentRepository, ShareLinkRepository};
 use cyberarche_domain::ids::{DocumentId, ShareLinkId, UserId};
-use cyberarche_domain::sharing::{Comment, ShareLink, SharePermission};
+use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
 use sqlx::query;
 
 impl Record for ShareLink {
@@ -20,6 +20,16 @@ impl Record for ShareLink {
             created_at: row.get("created_at")?,
             expires_at: row.get("expires_at")?,
             revoked_at: row.get("revoked_at")?,
+        })
+    }
+}
+
+impl Record for ShareLinkOpening {
+    fn read(row: &Columns) -> AppResult<Self> {
+        Ok(Self {
+            link: ShareLink::read(row)?,
+            user_id: row.id("user_id")?,
+            opened_at: row.get("opened_at")?,
         })
     }
 }
@@ -75,6 +85,44 @@ impl ShareLinkRepository for PostgresShareLinks {
             .bind(link.revoked_at);
         self.0.execute(update).await?;
         Ok(())
+    }
+
+    async fn add_opening(&self, opening: &ShareLinkOpening) -> AppResult<()> {
+        let insert = query(
+            "INSERT INTO share_link_openings (share_link_id, document_id, user_id, opened_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (share_link_id, user_id) DO NOTHING",
+        )
+        .bind(opening.link.id.as_str())
+        .bind(opening.link.document_id.as_str())
+        .bind(opening.user_id.as_str())
+        .bind(opening.opened_at);
+        self.0.execute(insert).await?;
+        Ok(())
+    }
+
+    async fn opened_links(
+        &self,
+        document: &DocumentId,
+        user: &UserId,
+    ) -> AppResult<Vec<ShareLink>> {
+        let select = query(
+            "SELECT link.* FROM share_link_openings opening
+             JOIN share_links link ON link.id = opening.share_link_id
+             WHERE opening.document_id = $1 AND opening.user_id = $2",
+        );
+        let select = select.bind(document.as_str()).bind(user.as_str());
+        self.0.all(select).await
+    }
+
+    async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>> {
+        let select = query(
+            "SELECT link.*, opening.user_id, opening.opened_at
+             FROM share_link_openings opening
+             JOIN share_links link ON link.id = opening.share_link_id
+             WHERE opening.user_id = $1 ORDER BY opening.opened_at DESC",
+        );
+        self.0.all(select.bind(user.as_str())).await
     }
 }
 

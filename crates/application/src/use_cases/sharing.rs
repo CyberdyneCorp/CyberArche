@@ -6,16 +6,19 @@ use crate::kernel::CallerContext;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository};
 use crate::ports::sharing::{CommentRepository, ShareLinkRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
+use crate::use_cases::documents::ancestors;
 use crate::use_cases::members::ensure_another_owner;
 use crate::use_cases::notifications::NotificationDispatcher;
+use crate::use_cases::org_directory::OrgDirectoryUseCases;
 use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, ShareLinkId, UserId, WorkspaceId};
 use cyberarche_domain::memberships::{DocumentGrant, Role, WorkspaceMembership};
 use cyberarche_domain::notifications::Notification;
-use cyberarche_domain::sharing::{Comment, ShareLink, SharePermission};
+use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
 use indexmap::IndexSet;
 use regex::Regex;
+use std::cmp::Reverse;
 use std::sync::{Arc, LazyLock};
 
 /// Length of the comment excerpt in a mention notification.
@@ -34,6 +37,7 @@ pub struct SharingUseCases {
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGenerator>,
     pub notifications: Arc<NotificationDispatcher>,
+    pub org_directory: OrgDirectoryUseCases,
 }
 
 impl SharingUseCases {
@@ -50,8 +54,17 @@ impl SharingUseCases {
             .require_workspace(caller, workspace, Role::Owner)
             .await?;
         let existing = self.memberships.workspace_role(workspace, &user_id).await?;
-        if existing.is_some_and(|member| member.role == Role::Owner) && role != Role::Owner {
+        if existing
+            .as_ref()
+            .is_some_and(|member| member.role == Role::Owner)
+            && role != Role::Owner
+        {
             ensure_another_owner(&*self.memberships, workspace, &user_id).await?;
+        }
+        if existing.is_none() {
+            self.org_directory
+                .require_colleague(caller, &user_id)
+                .await?;
         }
         let membership = WorkspaceMembership {
             workspace_id: workspace.clone(),
@@ -63,7 +76,8 @@ impl SharingUseCases {
         Ok(membership)
     }
 
-    /// Overrides a user's inherited role on one document.
+    /// Overrides a user's inherited role on one document. Owners cannot lower
+    /// their own role, so a document never loses its last owner this way.
     pub async fn grant_on_document(
         &self,
         caller: &CallerContext,
@@ -72,15 +86,17 @@ impl SharingUseCases {
         role: Role,
     ) -> AppResult<DocumentGrant> {
         let document_id = self.with_role(caller, id, Role::Owner).await?.id;
-        self.grant(document_id, user_id, role).await
-    }
-
-    async fn grant(
-        &self,
-        document_id: DocumentId,
-        user_id: UserId,
-        role: Role,
-    ) -> AppResult<DocumentGrant> {
+        if user_id == caller.user_id && role != Role::Owner {
+            return Err(AppError::validation(
+                "you cannot lower your own role; another owner can",
+            ));
+        }
+        let existing = self.memberships.document_grant(id, &user_id).await?;
+        if existing.is_none() && user_id != caller.user_id {
+            self.org_directory
+                .require_colleague(caller, &user_id)
+                .await?;
+        }
         let grant = DocumentGrant {
             document_id,
             user_id,
@@ -89,6 +105,30 @@ impl SharingUseCases {
         };
         self.memberships.add_document_grant(&grant).await?;
         Ok(grant)
+    }
+
+    pub async fn list_document_grants(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+    ) -> AppResult<Vec<DocumentGrant>> {
+        self.require_owner(caller, id).await?;
+        self.memberships.list_document_grants(id).await
+    }
+
+    /// The user keeps what they inherit and what share links give them.
+    pub async fn remove_document_grant(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+        user: &UserId,
+    ) -> AppResult<()> {
+        self.require_owner(caller, id).await?;
+        if self.memberships.remove_document_grant(id, user).await? {
+            Ok(())
+        } else {
+            Err(AppError::not_found("grant not found"))
+        }
     }
 
     pub async fn create_share_link(
@@ -118,7 +158,7 @@ impl SharingUseCases {
         id: &DocumentId,
         link: &ShareLinkId,
     ) -> AppResult<ShareLink> {
-        self.with_role(caller, id, Role::Owner).await?;
+        self.require_owner(caller, id).await?;
         let link = self
             .share_links
             .get(link)
@@ -135,13 +175,14 @@ impl SharingUseCases {
         caller: &CallerContext,
         id: &DocumentId,
     ) -> AppResult<Vec<ShareLink>> {
-        self.with_role(caller, id, Role::Owner).await?;
+        self.require_owner(caller, id).await?;
         self.share_links.list_for_document(id).await
     }
 
-    /// Grants the caller the link's permission. Links work across tenants by
-    /// design. The document is checked first, so a link to a trashed or purged
-    /// document leaves no grant behind (security audit F-009).
+    /// Gives the caller the link's permission for as long as the link is usable.
+    /// Links work across tenants by design. The document is checked first, so a
+    /// link to a trashed or purged document leaves nothing behind (security audit
+    /// F-009).
     pub async fn open_share_link(
         &self,
         caller: &CallerContext,
@@ -160,12 +201,12 @@ impl SharingUseCases {
         let document = document
             .filter(|document| !document.trashed)
             .ok_or_else(not_found)?;
-        self.grant(
-            link.document_id,
-            caller.user_id.clone(),
-            link.permission.as_role(),
-        )
-        .await?;
+        let opening = ShareLinkOpening {
+            link,
+            user_id: caller.user_id.clone(),
+            opened_at: now,
+        };
+        self.share_links.add_opening(&opening).await?;
         Ok(document)
     }
 
@@ -192,7 +233,8 @@ impl SharingUseCases {
         Ok(comment)
     }
 
-    /// Notifies each mentioned workspace member once, and never the author.
+    /// Notifies each mentioned workspace member who may view the document once, and
+    /// never the author.
     async fn notify_mentions(
         &self,
         caller: &CallerContext,
@@ -208,7 +250,9 @@ impl SharingUseCases {
                 .memberships
                 .workspace_role(&document.workspace_id, &user)
                 .await?;
-            if member.is_none() {
+            let mentioned = CallerContext::new(user.clone(), caller.tenant_id.clone());
+            let role = self.access.document_role(&mentioned, document).await?;
+            if member.is_none() || role.is_none() {
                 continue;
             }
             let notification = Notification {
@@ -261,41 +305,99 @@ impl SharingUseCases {
         Ok(resolved)
     }
 
-    /// Documents the caller reaches only through a grant. Those open to them
-    /// through a workspace or teamspace role are not "shared with" them.
+    /// Documents the caller reaches only through a grant or a usable link, the
+    /// latest first. Those open to them through a workspace or teamspace role are
+    /// not "shared with" them, nor those that their workspace's tree shows.
     pub async fn list_shared_with_me(&self, caller: &CallerContext) -> AppResult<Vec<Document>> {
         let mut shared = Vec::new();
-        for grant in self
-            .memberships
-            .document_grants_for_user(&caller.user_id)
-            .await?
-        {
-            let document = self.documents.get_any_tenant(&grant.document_id).await?;
+        for id in self.reached_directly(&caller.user_id).await? {
+            let document = self.documents.get_any_tenant(&id).await?;
             let Some(document) = document.filter(|document| !document.trashed) else {
                 continue;
             };
-            let workspace = &document.workspace_id;
-            let inherited = match &document.teamspace_id {
-                Some(teamspace) => {
-                    self.access
-                        .inherited_role(caller, workspace, teamspace)
-                        .await?
-                }
-                None => self.access.workspace_role(caller, workspace).await?,
-            };
-            if inherited.is_none() {
+            if !self.is_listed_in_workspace(caller, &document).await? {
                 shared.push(document);
             }
         }
         Ok(shared)
     }
 
-    /// A live document of the caller's tenant, or of another tenant when the
-    /// caller has a role on it.
+    /// Whether the caller finds a document they may view in their own workspace. A
+    /// private one hangs in the tree below its ancestors, so a hidden ancestor
+    /// hides it, and private folders are seen only by their creator.
+    async fn is_listed_in_workspace(
+        &self,
+        caller: &CallerContext,
+        document: &Document,
+    ) -> AppResult<bool> {
+        let workspace = &document.workspace_id;
+        if let Some(teamspace) = &document.teamspace_id {
+            let access = &self.access;
+            let role = access.inherited_role(caller, workspace, teamspace).await?;
+            return Ok(role.is_some());
+        }
+        if self
+            .access
+            .workspace_role(caller, workspace)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        if document.created_by == caller.user_id {
+            return Ok(true);
+        }
+        let ancestors = ancestors(&*self.documents, document).await?;
+        let above = ancestors.len();
+        let visible = self.access.visible(caller, ancestors, above).await?;
+        Ok(document.folder_id.is_none() && visible.len() == above)
+    }
+
+    /// The documents of the user's grants and usable links, the latest first.
+    async fn reached_directly(&self, user: &UserId) -> AppResult<IndexSet<DocumentId>> {
+        let now = self.clock.now();
+        let grants = self.memberships.document_grants_for_user(user).await?;
+        let openings = self.share_links.openings_for_user(user).await?;
+        let granted = grants
+            .into_iter()
+            .map(|grant| (grant.granted_at, grant.document_id));
+        let opened = openings
+            .into_iter()
+            .filter(|opening| opening.link.is_usable(now))
+            .map(|opening| (opening.opened_at, opening.link.document_id));
+        let mut reached: Vec<_> = granted.chain(opened).collect();
+        reached.sort_by_key(|(since, _)| Reverse(*since));
+        Ok(reached.into_iter().map(|(_, document)| document).collect())
+    }
+
     async fn document(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
+        let document = self.live_or_trashed(caller, id).await?;
+        if document.trashed {
+            Err(not_found())
+        } else {
+            Ok(document)
+        }
+    }
+
+    /// Access can be taken away in the trash too, where editors still have some.
+    async fn require_owner(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
+        let document = self.live_or_trashed(caller, id).await?;
+        self.access
+            .require_document(caller, &document, Role::Owner)
+            .await?;
+        Ok(())
+    }
+
+    /// A document of the caller's tenant, or of another tenant when the
+    /// caller has a role on it.
+    async fn live_or_trashed(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+    ) -> AppResult<Document> {
         let own = self.documents.get(&caller.tenant_id, id).await?;
-        let document = match own {
-            Some(document) => document,
+        match own {
+            Some(document) => Ok(document),
             None => {
                 let document = self
                     .documents
@@ -303,13 +405,8 @@ impl SharingUseCases {
                     .await?
                     .ok_or_else(not_found)?;
                 let role = self.access.document_role(caller, &document).await?;
-                role.map(|_| document).ok_or_else(not_found)?
+                role.map(|_| document).ok_or_else(not_found)
             }
-        };
-        if document.trashed {
-            Err(not_found())
-        } else {
-            Ok(document)
         }
     }
 

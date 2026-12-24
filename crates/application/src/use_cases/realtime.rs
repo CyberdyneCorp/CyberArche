@@ -54,6 +54,13 @@ impl RealtimeUseCases {
         Ok((document, self.stored_state(id).await?))
     }
 
+    /// Fails when the caller may no longer view the document, for connections that
+    /// stay open.
+    pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
+        self.require(caller, id, Role::Viewer).await?;
+        Ok(())
+    }
+
     pub async fn can_edit(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<bool> {
         let (_, role) = self.require(caller, id, Role::Viewer).await?;
         Ok(role >= Role::Editor)
