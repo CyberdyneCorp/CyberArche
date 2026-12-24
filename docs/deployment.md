@@ -51,10 +51,17 @@ the workspace Members tab list the organization's users through CyberdyneAuth's
 `GET /api/v1/orgs/{org_id}/members` endpoint, called with the
 `cyberarche-backend` client-credentials token. That client must hold the
 `directory:read` grant on CyberdyneAuth (granted by an auth admin). Without it
-— or while CyberdyneAuth is unreachable — `GET /api/v1/org/users` returns 503
-and nobody new can be invited to a document, workspace or teamspace, because the
-backend cannot check that they belong to the organization. Existing access keeps
-working and can be changed and removed.
+— or while CyberdyneAuth is unreachable or does not know the organization —
+`GET /api/v1/org/users` returns 503. Nobody can then be given access to a
+document, workspace or teamspace, or a higher role there, because the backend
+cannot check that they belong to the organization. Existing access keeps working
+and can be lowered and removed.
+
+CyberdyneAuth cannot be asked for one user, so the check reads the list, 200 users
+at a time and at most 5,000. In a larger organization somebody further down gets
+503 unless the inviter found them by searching for their email in the minute
+before. Each api process remembers the members it has seen for 60 seconds, so for
+that long somebody who has just left can still be invited.
 
 The backend settings surface (`crates/server/src/settings.rs`, prefix
 `CYBERARCHE_`, the same for all roles) is larger than the list above. Settings not mapped in

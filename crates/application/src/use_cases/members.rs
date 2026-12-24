@@ -3,9 +3,10 @@
 use crate::authz::AccessControl;
 use crate::error::{AppError, AppResult};
 use crate::kernel::CallerContext;
-use crate::ports::identity::{Directory, DirectoryUser};
+use crate::ports::identity::DirectoryUser;
 use crate::ports::repositories::MembershipRepository;
 use crate::ports::telemetry::Clock;
+use crate::use_cases::org_directory::OrgDirectoryUseCases;
 use cyberarche_domain::DomainError;
 use cyberarche_domain::ids::{UserId, WorkspaceId};
 use cyberarche_domain::memberships::{Role, WorkspaceMembership};
@@ -43,7 +44,7 @@ pub struct WorkspaceMemberUseCases {
     pub memberships: Arc<dyn MembershipRepository>,
     pub access: AccessControl,
     pub clock: Arc<dyn Clock>,
-    pub directory: Option<Arc<dyn Directory>>,
+    pub org_directory: OrgDirectoryUseCases,
 }
 
 impl WorkspaceMemberUseCases {
@@ -85,6 +86,9 @@ impl WorkspaceMemberUseCases {
         if current.role == Role::Owner && role != Role::Owner {
             ensure_another_owner(&*self.memberships, workspace, user).await?;
         }
+        self.org_directory
+            .require_colleague(caller, user, Some(current.role), role)
+            .await?;
         let updated = WorkspaceMembership {
             role,
             granted_at: self.clock.now(),
@@ -127,7 +131,12 @@ impl WorkspaceMemberUseCases {
         caller: &CallerContext,
     ) -> AppResult<HashMap<String, DirectoryUser>> {
         let mut users = HashMap::new();
-        let Some(directory) = self.directory.as_ref().filter(|_| caller.has_org()) else {
+        let Some(directory) = self
+            .org_directory
+            .directory
+            .as_ref()
+            .filter(|_| caller.has_org())
+        else {
             return Ok(users);
         };
         let org = caller.tenant_id.as_str();

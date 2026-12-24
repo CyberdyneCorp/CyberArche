@@ -95,6 +95,10 @@ impl Directory for FailingDirectory {
     ) -> AppResult<DirectoryPage> {
         Err(DomainError::UpstreamUnavailable("down".to_owned()).into())
     }
+
+    async fn find_member(&self, _: &str, _: &str) -> AppResult<Option<DirectoryUser>> {
+        Err(DomainError::UpstreamUnavailable("down".to_owned()).into())
+    }
 }
 
 #[tokio::test]

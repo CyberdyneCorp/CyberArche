@@ -50,10 +50,10 @@ Done in its own pull request:
 
 Left:
 
-- [ ] 4.4 Verify also when a role is raised; today only a first role is checked
-- [ ] 4.5 `Directory::find_member` in port, memory and provider, with the 60 s memory of members and the 5,000 limit; use it in `require_colleague`
-- [ ] 4.6 An organization that the directory answers with 404 counts as unavailable, not as empty
-- [ ] 4.7 Tests: personal account, refused token, organization not found, not configured, raising a role during an outage
+- [x] 4.4 Verify also when a role is raised; today only a first role is checked
+- [x] 4.5 `Directory::find_member` in port, memory and provider, with the 60 s memory of members and the 5,000 limit; use it in `require_colleague`
+- [x] 4.6 An organization that the directory answers with 404 counts as unavailable, not as empty
+- [x] 4.7 Tests: personal account, refused token, organization not found, not configured, raising a role during an outage
 - [ ] 4.8 Remove typing a user id from the picker; show "The directory cannot be reached. Try again later."
 
 ## 5. Pull request: the editor knows its level

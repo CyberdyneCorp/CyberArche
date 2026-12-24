@@ -1,6 +1,7 @@
 use crate::world::*;
 use chrono::{DateTime, Duration, Utc};
 use cyberarche_application::kernel::CallerContext;
+use cyberarche_application::memory::MemoryDirectory;
 use cyberarche_application::ports::identity::{Directory, DirectoryPage, DirectoryUser};
 use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::telemetry::Clock;
@@ -9,7 +10,9 @@ use cyberarche_domain::DomainError;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::memberships::{DocumentGrant, Role};
 use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
+use cyberarche_domain::teamspaces::TeamspaceMembership;
 use cyberarche_domain::workspaces::Workspace;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 fn outsider() -> CallerContext {
@@ -775,6 +778,10 @@ impl Directory for UnreachableDirectory {
         let error: AppError = DomainError::UpstreamUnavailable("down".to_owned()).into();
         Err(error)
     }
+
+    async fn find_member(&self, _: &str, _: &str) -> AppResult<Option<DirectoryUser>> {
+        Err(DomainError::UpstreamUnavailable("down".to_owned()).into())
+    }
 }
 
 /// Regression: anyone could be given access while the directory was down.
@@ -813,6 +820,117 @@ async fn nobody_new_is_given_access_while_the_directory_cannot_answer() {
     };
     grants.add_document_grant(&existing).await.unwrap();
     grant(Role::Viewer).await.unwrap();
+}
+
+/// Regression: only a first role was checked. Somebody who has left the
+/// organization, or never was in it, could be given more.
+#[tokio::test]
+async fn a_role_is_raised_only_for_an_active_member() {
+    for (directory, failure) in [
+        (Arc::new(UnreachableDirectory) as Arc<dyn Directory>, "503"),
+        (Arc::new(MemoryDirectory::default()), "422"),
+    ] {
+        let world = World::with_directory(directory);
+        let workspace = world.workspace("WS").await;
+        let team = world.teamspace(&workspace, "Team").await;
+        let document = world.team_document(&team, "Doc").await;
+        let user = bob().user_id;
+        world.join(&workspace, &bob(), Role::Commenter).await;
+        let granted_at = world.clock.now();
+        let (memberships, teamspaces) = (&world.memberships, &world.teamspaces);
+        let grant = DocumentGrant {
+            document_id: document.id.clone(),
+            user_id: user.clone(),
+            role: Role::Commenter,
+            granted_at,
+        };
+        memberships.add_document_grant(&grant).await.unwrap();
+        let member = TeamspaceMembership {
+            teamspace_id: team.id.clone(),
+            user_id: user.clone(),
+            role: Role::Commenter,
+            granted_at,
+        };
+        teamspaces.teamspaces.add_member(&member).await.unwrap();
+
+        let set = async |role| {
+            let (alice, user) = (alice(), || user.clone());
+            let sharing = &world.sharing;
+            [
+                sharing
+                    .grant_on_document(&alice, &document.id, user(), role)
+                    .await
+                    .map(|_| ()),
+                sharing
+                    .invite_to_workspace(&alice, &workspace.id, user(), role)
+                    .await
+                    .map(|_| ()),
+                world
+                    .members
+                    .set_member_role(&alice, &workspace.id, &user(), role)
+                    .await
+                    .map(|_| ()),
+                teamspaces
+                    .add_member(&alice, &team.id, user(), role)
+                    .await
+                    .map(|_| ()),
+            ]
+        };
+        for raised in set(Role::Editor).await {
+            match failure {
+                "503" => assert_fails!(raised, UpstreamUnavailable),
+                _ => assert_fails!(raised, ValidationFailed),
+            }
+        }
+        let stored = memberships.document_grant(&document.id, &user).await;
+        assert_eq!(stored.unwrap().unwrap().role, Role::Commenter);
+        for lowered in set(Role::Viewer).await {
+            lowered.unwrap();
+        }
+    }
+}
+
+/// Regression: an owner of another organization could bring in people from there.
+#[tokio::test]
+async fn an_owner_from_outside_gives_nobody_more_access() {
+    let users = |ids: &[&str]| ids.iter().copied().map(person).collect::<Vec<_>>();
+    let directory = MemoryDirectory(HashMap::from([
+        ("acme".to_owned(), users(&["alice", "bob"])),
+        ("globex".to_owned(), users(&["zed", "yan"])),
+    ]));
+    let world = World::with_directory(Arc::new(directory));
+    let (_, document) = setup(&world).await;
+    world.grant(&document, &bob(), Role::Editor).await;
+    let owner = DocumentGrant {
+        document_id: document.id.clone(),
+        user_id: "zed".into(),
+        role: Role::Owner,
+        granted_at: world.clock.now(),
+    };
+    world.memberships.add_document_grant(&owner).await.unwrap();
+    let zed = caller("zed", "globex");
+    let grant = async |user: &str, role| {
+        let sharing = &world.sharing;
+        sharing
+            .grant_on_document(&zed, &document.id, user.into(), role)
+            .await
+    };
+    assert_fails!(grant("yan", Role::Viewer).await, ValidationFailed);
+    assert_fails!(grant("bob", Role::Owner).await, ValidationFailed);
+    // What they could do otherwise is not decided yet and stays.
+    grant("bob", Role::Viewer).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_personal_account_has_nobody_to_invite() {
+    let world = World::with_directory(Arc::new(UnreachableDirectory));
+    let solo = caller("solo", "solo");
+    let workspace = world.workspaces.create(&solo, "Mine").await.unwrap();
+    let invited = world
+        .sharing
+        .invite_to_workspace(&solo, &workspace.id, bob().user_id, Role::Viewer)
+        .await;
+    assert_fails!(invited, ValidationFailed);
 }
 
 /// Regression: workspaces and teamspaces accepted any user id.

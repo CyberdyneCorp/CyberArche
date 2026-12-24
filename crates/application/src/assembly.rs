@@ -365,7 +365,7 @@ impl UseCases {
                 memberships: rows.memberships.clone(),
                 access: access.clone(),
                 clock: clock.clone(),
-                directory: services.directory.clone(),
+                org_directory: org_directory.clone(),
             },
             org_directory: org_directory.clone(),
             snapshots: SnapshotUseCases {

@@ -362,7 +362,9 @@ impl World {
                 memberships: memberships.clone(),
                 access: access.clone(),
                 clock: clock.clone(),
-                directory: Some(directory.clone()),
+                org_directory: OrgDirectoryUseCases {
+                    directory: Some(directory.clone()),
+                },
             },
             documents: document_cases,
             folders: FolderUseCases {

@@ -2,12 +2,11 @@
 
 use crate::error::{AppError, AppResult};
 use crate::kernel::CallerContext;
-use crate::ports::identity::{Directory, DirectoryPage, DirectoryUser};
+use crate::ports::identity::{Directory, DirectoryPage};
 use cyberarche_domain::DomainError;
 use cyberarche_domain::ids::UserId;
+use cyberarche_domain::memberships::Role;
 use std::sync::Arc;
-
-const LOOKUP_PAGE_SIZE: usize = 200;
 
 #[derive(Clone)]
 pub struct OrgDirectoryUseCases {
@@ -31,35 +30,42 @@ impl OrgDirectoryUseCases {
                 page_size,
             });
         }
-        let Some(directory) = &self.directory else {
-            let message = "user directory is not configured".to_owned();
-            return Err(DomainError::UpstreamUnavailable(message).into());
-        };
-        directory
+        self.directory()?
             .list_org_users(caller.tenant_id.as_str(), search, page, page_size)
             .await
     }
 
-    /// Fails unless the directory lists the user as active in the caller's
-    /// organization. Without an answer nobody is let in: a person who cannot be
-    /// checked may be an outsider.
-    pub async fn require_colleague(&self, caller: &CallerContext, user: &UserId) -> AppResult<()> {
-        let mut seen = 0;
-        for page in 1.. {
-            let listed = self
-                .list_org_users(caller, None, page, LOOKUP_PAGE_SIZE)
-                .await?;
-            let is_colleague = |known: &DirectoryUser| known.is_active && known.id == user.as_str();
-            if listed.users.iter().any(is_colleague) {
-                return Ok(());
-            }
-            seen += listed.users.len();
-            if listed.users.is_empty() || seen >= listed.total {
-                break;
-            }
+    /// Fails unless the user may get `role` in the caller's organization, when they
+    /// have `current` there. More access is only for active members, and without an
+    /// answer from the directory nobody gets any: a person who cannot be checked may
+    /// be an outsider. Less access never needs the directory.
+    pub async fn require_colleague(
+        &self,
+        caller: &CallerContext,
+        user: &UserId,
+        current: Option<Role>,
+        role: Role,
+    ) -> AppResult<()> {
+        if Some(role) <= current {
+            return Ok(());
         }
-        Err(AppError::validation(
-            "only active members of your organization can be given access",
-        ))
+        if !caller.has_org() {
+            return Err(not_a_colleague());
+        }
+        let org = caller.tenant_id.as_str();
+        let member = self.directory()?.find_member(org, user.as_str()).await?;
+        let member = member.filter(|member| member.is_active);
+        member.map(|_| ()).ok_or_else(not_a_colleague)
     }
+
+    fn directory(&self) -> AppResult<&dyn Directory> {
+        let message = || "user directory is not configured".to_owned();
+        let directory = self.directory.as_deref();
+        Ok(directory.ok_or_else(|| DomainError::UpstreamUnavailable(message()))?)
+    }
+}
+
+/// The same for everyone, so that it does not tell which accounts exist.
+pub(crate) fn not_a_colleague() -> AppError {
+    AppError::validation("only active members of your organization can be given access")
 }

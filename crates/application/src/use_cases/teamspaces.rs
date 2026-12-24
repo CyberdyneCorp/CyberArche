@@ -95,11 +95,11 @@ impl TeamspaceUseCases {
     ) -> AppResult<TeamspaceMembership> {
         let teamspace_id = self.with_role(caller, id, Role::Owner).await?.id;
         let members = self.teamspaces.members(id).await?;
-        if !members.iter().any(|member| member.user_id == user_id) {
-            self.org_directory
-                .require_colleague(caller, &user_id)
-                .await?;
-        }
+        let current = members.iter().find(|member| member.user_id == user_id);
+        let current = current.map(|member| member.role);
+        self.org_directory
+            .require_colleague(caller, &user_id, current, role)
+            .await?;
         let granted_at = self.clock.now();
         let membership = TeamspaceMembership {
             teamspace_id,

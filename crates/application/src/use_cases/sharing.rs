@@ -9,7 +9,7 @@ use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::use_cases::documents::{Ancestry, in_order, reachable};
 use crate::use_cases::members::ensure_another_owner;
 use crate::use_cases::notifications::NotificationDispatcher;
-use crate::use_cases::org_directory::OrgDirectoryUseCases;
+use crate::use_cases::org_directory::{OrgDirectoryUseCases, not_a_colleague};
 use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, ShareLinkId, UserId, WorkspaceId};
@@ -62,11 +62,10 @@ impl SharingUseCases {
         {
             ensure_another_owner(&*self.memberships, workspace, &user_id).await?;
         }
-        if existing.is_none() {
-            self.org_directory
-                .require_colleague(caller, &user_id)
-                .await?;
-        }
+        let current = existing.map(|member| member.role);
+        self.org_directory
+            .require_colleague(caller, &user_id, current, role)
+            .await?;
         let membership = WorkspaceMembership {
             workspace_id: workspace.clone(),
             user_id,
@@ -87,20 +86,25 @@ impl SharingUseCases {
         user_id: UserId,
         role: Role,
     ) -> AppResult<DocumentGrant> {
-        let document_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let document = self.with_role(caller, id, Role::Owner).await?;
         if user_id == caller.user_id && role != Role::Owner {
             return Err(AppError::validation(
                 "you cannot lower your own role; another owner can",
             ));
         }
         let existing = self.memberships.document_grant(id, &user_id).await?;
-        if existing.is_none() && user_id != caller.user_id {
+        let current = existing.map(|grant| grant.role);
+        if user_id != caller.user_id {
+            // The colleagues of an owner from elsewhere are outsiders here.
+            if document.tenant_id != caller.tenant_id && Some(role) > current {
+                return Err(not_a_colleague());
+            }
             self.org_directory
-                .require_colleague(caller, &user_id)
+                .require_colleague(caller, &user_id, current, role)
                 .await?;
         }
         let grant = DocumentGrant {
-            document_id,
+            document_id: document.id,
             user_id,
             role,
             granted_at: self.clock.now(),

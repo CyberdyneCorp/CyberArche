@@ -238,7 +238,13 @@ Members seen in any directory answer, including the search the picker just made,
 are remembered for 60 s, so an invitation normally costs no extra request. Only
 members are remembered, never absence. An `id` filter upstream can replace the
 paging later without changing the port. An HTTP 404 for the organization, which
-the adapter reads as an empty list today, counts as unavailable here.
+the adapter used to read as an empty list, counts as unavailable, also for the
+listing of users, and so does an answer without a list of members.
+
+The check asks for the organization of the caller. An owner of another
+organization, who holds a direct grant from earlier, can therefore give nobody more
+access: the colleagues of that owner are outsiders to the document. Their own grant
+is not touched.
 
 It covers folder and document grants, and also workspace invites and teamspace
 members: checking only the first two would leave the larger doors open.
