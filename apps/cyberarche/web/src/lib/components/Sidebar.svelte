@@ -234,19 +234,22 @@
 		}
 	];
 
-	/** How a folder came under "Shared with me"; null for folders of the workspace. */
-	type Shared = { role: ShareRole; topmost: boolean } | null;
-	const inShared = (shared: Shared): Shared => shared && { ...shared, topmost: false };
+	/** The role on a folder under "Shared with me", and on the shared folder that
+	 * contains it, if any; null for folders of the workspace. */
+	type Shared = { role: ShareRole; container: ShareRole | null } | null;
+	/** A folder inside can have a share of its own, which gives a stronger role. */
+	const inShared = (folder: Folder, shared: Shared): Shared =>
+		shared && { role: folder.role ?? shared.role, container: shared.role };
 	const mayEdit = (shared: Shared) => !shared || canEdit(shared.role);
 
-	/** Without what a share does not allow. Someone with Write may delete the folders
-	 * in a shared one, and only an owner the shared folder itself. */
+	/** Without what a share does not allow. Deleting a folder needs Owner on it, or
+	 * Write on the folder that contains it. */
 	function folderMenu(fn: FolderNode, shared: Shared): MenuItem[] {
 		const isOwner = !shared || shared.role === 'owner';
 		const allowed: Record<string, boolean> = {
 			'folder-add-folder': mayEdit(shared),
 			'folder-share': isOwner,
-			'folder-delete': isOwner || (mayEdit(shared) && !shared?.topmost)
+			'folder-delete': isOwner || canEdit(shared.container)
 		};
 		return allFolderActions(fn).filter((item) => allowed[item.testid ?? ''] ?? true);
 	}
@@ -703,7 +706,9 @@
 			</div>
 			{#if fn.expanded}
 				<div class="children">
-					{@render folderList(inside, inShared(shared))}
+					{#each inside as child (child.folder.id)}
+						{@render folderList([child], inShared(child.folder, shared))}
+					{/each}
 					{#each fn.documents as doc (doc.id)}
 						{@render docRow(doc, 'folder-doc', mayEdit(shared))}
 					{/each}
@@ -762,7 +767,7 @@
 		<nav class="section" class:grow={!isMember} aria-label="Shared with me">
 			<h2>Shared with me</h2>
 			{#each teamspaces.sharedFolders as { node, role } (node.folder.id)}
-				{@render folderList([node], { role, topmost: true })}
+				{@render folderList([node], { role, container: null })}
 			{/each}
 			{#each teamspaces.shared as doc (doc.id)}
 				<a

@@ -86,6 +86,7 @@ Left:
 - [x] 7.4 `/share/[id]` page that opens a link and goes to the document, if it still does not exist
 - [x] 7.5 Images and uploads through the document
 - [x] 7.6 Browser test: share a folder, open a nested document as the other person, remove the share, see the editor close
+- [x] 7.7 After review: a nested folder is offered by its own role; tests for returning after sign-in, row pages, uploads and people without a workspace role
 
 ## 8. Pull request: annotations in the backend
 

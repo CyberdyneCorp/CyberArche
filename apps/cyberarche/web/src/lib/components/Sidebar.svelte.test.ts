@@ -238,6 +238,36 @@ describe('Sidebar', () => {
 			expect(await menuOf('inner')).toContain('Delete folder');
 		});
 
+		// Regression: the folder inside had the role of the outer one.
+		it('offers what a stronger share of a folder inside allows', async () => {
+			const inner = (role: string) => ({
+				...share('viewer'),
+				'workspaces/ws-1/folders': [
+					folder('top', null, { ...theirs, role: 'viewer' }),
+					folder('inner', 'top', { ...theirs, role: role as Folder['role'] }),
+					folder('deep', 'inner', { ...theirs, role: role as Folder['role'] })
+				],
+				'folders/inner/documents': [doc('draft', { folder_id: 'inner', ...theirs })]
+			});
+			backend(inner('editor'));
+			await render();
+			await expand('top');
+			await expand('inner');
+			expect(row('top').querySelector('[data-testid="folder-add-page"]')).toBeNull();
+			expect(row('inner').querySelector('[data-testid="folder-add-page"]')).not.toBeNull();
+			expect(all('doc-trash')).toHaveLength(1); // that of "draft", not of "plan"
+			expect(await menuOf('inner')).toEqual(['New folder', 'Open graph', 'Export (ZIP)']);
+			expect(await menuOf('deep')).toContain('Delete folder');
+
+			unmount(instance!);
+			backend(inner('owner'));
+			await render();
+			await expand('top');
+			const menu = await menuOf('inner');
+			expect(menu).toContain('Share');
+			expect(menu).toContain('Delete folder');
+		});
+
 		// Regression: it was listed as private too.
 		it('does not list a document of someone else as private', async () => {
 			const plan = doc('plan', theirs);
@@ -272,6 +302,17 @@ describe('Sidebar', () => {
 			await render();
 			expect(all('nothing-shared')).toHaveLength(1);
 		});
+	});
+
+	// Regression: it was in no list, because its parent is not shown there.
+	it('lists an own private document below one that is elsewhere', async () => {
+		const taken = doc('taken', { parent_id: 'hidden' });
+		backend({
+			'documents?workspace_id=ws-1': [doc('mine')],
+			'workspaces/ws-1/private': [doc('mine'), taken]
+		});
+		await render();
+		expect(names('tree-doc')).toEqual(['▤ mine', '▤ taken']);
 	});
 
 	it('opens the Share dialog of a folder', async () => {

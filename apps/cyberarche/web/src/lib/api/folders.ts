@@ -13,15 +13,16 @@ export interface Folder {
 	created_at: string;
 	/** Whose private folder it is; null in a teamspace. */
 	owner_id?: string | null;
+	/** The caller's role on it. Creating, renaming and moving do not answer it. */
+	role?: ShareRole;
 }
 
-/** One folder as read by id, with the caller's role on it. */
 export interface FolderWithRole extends Folder {
 	role: ShareRole;
 }
 
 export const listFolders = (workspaceId: string) =>
-	get<Folder[]>(`/api/v1/workspaces/${workspaceId}/folders`);
+	get<FolderWithRole[]>(`/api/v1/workspaces/${workspaceId}/folders`);
 
 export const createFolder = (
 	workspaceId: string,
@@ -49,7 +50,7 @@ export const moveFolder = (
 
 /** The folders directly inside one. */
 export const folderChildren = (folderId: string) =>
-	get<Folder[]>(`/api/v1/folders/${folderId}/folders`);
+	get<FolderWithRole[]>(`/api/v1/folders/${folderId}/folders`);
 
 export const deleteFolder = (folderId: string) => del<void>(`/api/v1/folders/${folderId}`);
 
