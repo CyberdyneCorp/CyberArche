@@ -100,11 +100,10 @@ async fn people_without_access_see_no_annotations() {
     assert_fails!(annotations.list(&bob(), &document.id).await, NotFound);
 }
 
-/// Links work across organizations, as they do for comments.
 #[tokio::test]
 async fn a_link_gives_what_its_permission_includes() {
     let (world, _, document) = annotated_by(Role::Viewer).await;
-    let guest = caller("mallory", "globex");
+    let guest = carol();
     for (permission, may_create) in [
         (SharePermission::Comment, false),
         (SharePermission::Edit, true),

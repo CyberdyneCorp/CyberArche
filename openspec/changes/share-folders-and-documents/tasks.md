@@ -15,14 +15,14 @@ may be swapped or run in parallel. 8 needs only 1 and 5.
 - [x] 1.8 Fill title search pages in batches and decide access for full-text search at once; regression tests with more hidden matches than the page size
 - [x] 1.9 Document the rollback step for `annotator` in `docs/deployment.md`
 
-## 2. Pull request: the strongest access wins (needs decision 1)
+## 2. Pull request: the strongest access wins (decision 1: yes)
 
 - [ ] 2.1 Add a read-only SQL report of document grants lower than the inherited role, with workspace, document and user ids; the operator runs it and the product owner sees the result before release
 - [ ] 2.2 Change the combination function; replace the tests of the override
 - [ ] 2.3 Regression test: a creator who holds a viewer grant on their own private document is its owner
 - [ ] 2.4 Share dialog: explain that a lower role here does not reduce access from elsewhere
 
-## 3. Pull request: owners, placement and moves (needs decision 2)
+## 3. Pull request: owners, placement and moves (decision 2: only an owner)
 
 - [ ] 3.1 Add a read-only SQL report: documents whose teamspace differs from their folder's, documents and folders inside another person's private folder, folders deeper than 10
 - [ ] 3.2 Migration 0025: `owner_id` on `documents` and `folders`, filled from `created_by`; `folder_id` of matching sub-documents
@@ -43,6 +43,10 @@ Done by `fix-sharing-access`:
 - [x] 4.1 Verify people who get a first role on a document, workspace or teamspace, by paging through the directory (`OrgDirectoryUseCases::require_colleague`)
 - [x] 4.2 Tests: member, inactive, unknown, more than one page, outage; lowering a role during an outage
 - [x] 4.3 State in `docs/deployment.md` that sharing needs the `directory:read` permission
+
+Done in its own pull request:
+
+- [x] 4.9 Share links open only for people of the document's organization, and openings stored for others give nothing
 
 Left:
 

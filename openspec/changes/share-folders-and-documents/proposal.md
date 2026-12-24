@@ -57,8 +57,8 @@ access.
 - Inviting people outside the organization, or by email before they have an
   account.
 - Groups as recipients of a share.
-- Links to folders, and links with the annotate level. Links to documents keep
-  working across organizations.
+- Links to folders, and links with the annotate level. Links to documents
+  open only within the organization.
 - Sharing database collections. Their access stays by workspace role.
 - Annotations on images, tables, drawings or across several blocks.
 - Pyloros. The change `pyloros-permissions` moves the checks there, and every rule

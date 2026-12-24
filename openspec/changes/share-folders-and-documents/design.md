@@ -73,8 +73,9 @@ role = strongest of
 ```
 
 A folder follows the same rule without the last two terms. For a document of
-another organization only the document grant and links count, as today: folder
-grants and inheritance never cross organizations.
+another organization only the document grant counts: folder grants, inheritance
+and links never cross organizations. Openings that people outside stored before
+links were limited stay in the table and give nothing.
 
 This ends document grants that lower a role. Reasons: with folder grants, "the
 document grant replaces" would let a Read share on one document take away the
@@ -477,7 +478,14 @@ updated_at}`.
 
 ## Open Questions
 
-- Decision 1 (end of lowering grants) must be answered before pull request 2.
-- Decision 2 (who may move items out) must be answered before pull request 3.
-- Decision 3 (outside people who already have access; workspace invites) must be
-  answered before pull request 4.
+Decided by the product owner on 2026-12-24:
+
+- Decision 1: the strongest access always wins (D-2).
+- Decision 2: only an owner of an item may move it out of a shared folder or a
+  teamspace (the table of moves above).
+- Share links open only for people of the document's organization.
+
+Open:
+
+- Decision 3: what happens to people outside the organization who already hold a
+  direct grant, among them those who opened a link before migration 0022.

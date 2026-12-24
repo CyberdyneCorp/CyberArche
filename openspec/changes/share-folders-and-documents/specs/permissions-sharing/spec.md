@@ -13,7 +13,7 @@ that contain it, at any depth; `owner`, when a private folder that contains it i
 theirs; their document-level grant; and the usable share links they opened. No
 source SHALL lower the access that another gives. A document with no teamspace
 SHALL be private: a workspace role SHALL NOT grant access to it. For a document of
-another organization only the document-level grant and share links SHALL count.
+another organization only the document-level grant SHALL count.
 
 #### Scenario: Inherited access within a teamspace
 - **WHEN** a user has `editor` on a workspace and no document-level grant
@@ -82,6 +82,42 @@ caller: a grant issued to another user SHALL NOT appear.
 - **GIVEN** a document granted to user A
 - **WHEN** user B requests the shared-with-me listing
 - **THEN** the document SHALL NOT appear for user B
+
+### Requirement: Shareable links
+The system SHALL support shareable links scoped to a permission level
+(`view`, `comment`, `edit`), which MAY be revoked and MAY expire. Opening a
+usable link SHALL give the user its permission on the document for as long as the
+link is usable, and SHALL NOT create a document-level grant. Opening a link SHALL
+NOT lower the access the user has otherwise. Opening the same link again SHALL
+change nothing. Links SHALL work only for users of the document's organization,
+including links that others opened before this rule.
+
+#### Scenario: Open a view link
+- **WHEN** a recipient in the organization opens a valid `view` share link
+- **THEN** the system SHALL grant read-only access to the shared document
+
+#### Scenario: A link does not open outside the organization
+- **WHEN** a user of another organization opens a usable link
+- **THEN** the system SHALL refuse as for an invalid link and store nothing
+
+#### Scenario: A link opened outside the organization before
+- **GIVEN** a user of another organization who opened a link while that was possible
+- **WHEN** they access the document without a document-level grant
+- **THEN** they SHALL have no access, on every surface
+
+#### Scenario: Revoke a link
+- **WHEN** an owner revokes a share link
+- **THEN** subsequent use of that link SHALL be denied
+
+#### Scenario: Revoking a link ends the access it gave
+- **GIVEN** a user whose only access to a document is a link they opened
+- **WHEN** an owner revokes the link, or it expires
+- **THEN** the next access check for that user SHALL fail, on every surface
+
+#### Scenario: A creator opens their own link
+- **GIVEN** a private document and a `view` link to it
+- **WHEN** the creator of the document opens the link
+- **THEN** the creator SHALL still be its owner
 
 ### Requirement: Comment mentions notify workspace members
 

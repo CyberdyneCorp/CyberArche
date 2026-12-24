@@ -182,12 +182,14 @@ impl AccessControl {
         documents: &[&Document],
     ) -> AppResult<Vec<Option<Role>>> {
         let mut access = self.standing_access(caller, documents).await?;
-        // No link gives more than this.
+        // Links count only within the organization, and none gives more than this.
         let most = Some(SharePermission::Edit.as_role());
         let improvable = documents
             .iter()
             .zip(&access)
-            .filter(|(_, access)| access.role() < most)
+            .filter(|(document, access)| {
+                document.tenant_id == caller.tenant_id && access.role() < most
+            })
             .map(|(document, _)| document.id.clone());
         let links = self.link_roles(caller, &distinct(improvable)).await?;
         for (document, access) in documents.iter().zip(&mut access) {
