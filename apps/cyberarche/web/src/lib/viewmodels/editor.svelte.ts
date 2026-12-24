@@ -80,6 +80,7 @@ export function createEditor(
 	// The server refused an edit or the connection; holds until it tells a role.
 	let denied = $state(false);
 	const readOnly = $derived(denied || !canEdit(role));
+	let accessEnded = $state(false);
 	let unsentEdits = $state(false);
 	let ready = $state(false);
 	let annotationsRevision = $state(0);
@@ -131,6 +132,7 @@ export function createEditor(
 		denied = true;
 		closeEditing();
 	};
+	provider.onAccessEnded = () => (accessEnded = true);
 	provider.onAccess = (next) => {
 		role = next;
 		denied = false;
@@ -214,6 +216,10 @@ export function createEditor(
 		/** Increments when the annotations have to be read again. */
 		get annotationsRevision() {
 			return annotationsRevision;
+		},
+		/** The caller may not read the document any more. */
+		get accessEnded() {
+			return accessEnded;
 		},
 		/** The document on screen has edits that the server will not take. */
 		get unsentEdits() {

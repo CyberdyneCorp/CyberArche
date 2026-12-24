@@ -4,9 +4,9 @@ import { ApiError } from './http';
 import {
 	createFolder,
 	deleteFolder,
+	folderChildren,
 	folderDocuments,
 	getFolder,
-	listFolderAccess,
 	listFolders,
 	listPrivate,
 	moveFolder,
@@ -193,13 +193,13 @@ describe('folders API', () => {
 		expect(JSON.parse(String(init.body))).toEqual(body);
 	});
 
-	it('getFolder and listFolderAccess GET by id', async () => {
+	it('getFolder and folderChildren GET by id', async () => {
 		const fetchMock = mockFetch(200, []);
 		vi.stubGlobal('fetch', fetchMock);
 
 		await getFolder('f-1');
 		expect(lastCall(fetchMock)[0]).toBe('/api/v1/folders/f-1');
-		await listFolderAccess('f-1');
-		expect(lastCall(fetchMock)[0]).toBe('/api/v1/folders/f-1/access');
+		await folderChildren('f-1');
+		expect(lastCall(fetchMock)[0]).toBe('/api/v1/folders/f-1/folders');
 	});
 });

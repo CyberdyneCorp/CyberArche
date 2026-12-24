@@ -19,6 +19,7 @@
 	import ShareDialog from '$lib/components/ShareDialog.svelte';
 	import UnsentEditsNotice from '$lib/components/UnsentEditsNotice.svelte';
 	import { historyModal } from '$lib/viewmodels/historyModal.svelte';
+	import { createAccess, type AccessVM } from '$lib/viewmodels/access.svelte';
 	import { createAgentPanel, type AgentPanelVM } from '$lib/viewmodels/agent.svelte';
 	import { createAnnotations, type AnnotationsVM } from '$lib/viewmodels/annotations.svelte';
 	import { createConnectors, type ConnectorsVM } from '$lib/viewmodels/connectors.svelte';
@@ -75,7 +76,8 @@
 	let annotations = $state<AnnotationsVM | null>(null);
 	let annotationsOpen = $state(false);
 	let sharing = $state<SharingVM | null>(null);
-	let shareOpen = $state(false);
+	let shareAccess = $state<AccessVM | null>(null);
+	let problem = $state<string | null>(null);
 	let exportOpen = $state(false);
 
 	let connectors = $state<ConnectorsVM | null>(null);
@@ -88,7 +90,8 @@
 		});
 		const connectorsVm = createConnectors(workspaceId);
 		connectors = connectorsVm;
-		connectorsVm.load();
+		// Someone without a role in the workspace has no connectors.
+		void Promise.resolve(connectorsVm.load()).catch(() => {});
 	});
 
 	// On its own: the loads above run again when the access token is refreshed,
@@ -99,6 +102,16 @@
 		void sharingVm.load();
 	});
 
+	function problemOf(error: unknown): string {
+		const refused = error instanceof ApiError && [403, 404].includes(error.status);
+		return refused
+			? 'This document does not exist, or you do not have access to it.'
+			: 'The document could not be loaded. Reload the page to try again.';
+	}
+
+	// Edits that were not saved stay on screen, so that they can be copied.
+	const closed = $derived(editor?.accessEnded === true && !editor.unsentEdits);
+
 	// Depends only on documentId — never on `editor`, which it writes
 	// (reading it here would loop the effect through create/destroy).
 	$effect(() => {
@@ -107,6 +120,8 @@
 		let cancelled = false;
 		doc = null;
 		crumbs = [];
+		problem = null;
+		shareAccess = null;
 
 		// Load the breadcrumb path in parallel; a failure leaves crumbs empty and
 		// the header falls back to just the title.
@@ -127,6 +142,8 @@
 				editor = instance;
 				annotations = createAnnotations(instance);
 			}
+		}).catch((error) => {
+			if (!cancelled) problem = problemOf(error);
 		});
 
 		return () => {
@@ -142,6 +159,10 @@
 		void editor?.annotationsRevision;
 		void annotations?.load();
 	});
+
+	function openShare() {
+		if (doc) shareAccess = createAccess({ kind: 'document', id: doc.id, name: doc.title });
+	}
 
 	const readOnly = $derived(editor?.readOnly ?? true);
 
@@ -170,7 +191,11 @@
 	});
 </script>
 
-{#if doc}
+{#if closed || problem}
+	<div class="loading" role="alert" data-testid="document-closed">
+		{problem ?? 'You no longer have access to this document.'}
+	</div>
+{:else if doc}
 	<div class="split">
 	<article class="doc">
 		<header class="topbar">
@@ -224,7 +249,7 @@
 				<button
 					class="btn btn-primary share"
 					data-testid="share-open"
-					onclick={() => (shareOpen = true)}>Share</button
+					onclick={openShare}>Share</button
 				>
 				<button
 					class="agent-toggle"
@@ -274,11 +299,12 @@
 			onclose={() => (agentOpen = false)}
 		/>
 	{/if}
-	{#if shareOpen && sharing}
-		<ShareDialog {sharing} onclose={() => (shareOpen = false)} />
+	{#if shareAccess}
+		<ShareDialog access={shareAccess} onclose={() => (shareAccess = null)} />
 	{/if}
 	{#if exportOpen}
 		<ExportDialog
+			documentId={doc.id}
 			title={doc.title}
 			blocks={editor?.blocks ?? []}
 			onclose={() => (exportOpen = false)}

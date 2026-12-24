@@ -35,7 +35,8 @@
 				await documentTree.open(workspaceId);
 			}
 			// Index the workspace's documents for wikilink resolution + Cmd+K.
-			linkIndex.load(workspaceId);
+			if (documentTree.isMember) void linkIndex.load(workspaceId);
+			else linkIndex.clear();
 			const vm = createTeamspaces(workspaceId);
 			teamspaces = vm;
 			await vm.load();
@@ -43,6 +44,7 @@
 	});
 
 	function onWindowKeydown(event: KeyboardEvent) {
+		if (!documentTree.isMember) return; // searching needs a role in the workspace
 		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
 			event.preventDefault();
 			commandPalette.toggle();

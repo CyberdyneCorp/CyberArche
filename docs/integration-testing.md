@@ -73,9 +73,10 @@ What it verifies:
 ## Browser test with two people
 
 `apps/cyberarche/web/e2e/09-access-levels.spec.ts` changes what one person may do
-while both have a document open. It needs a second account in the same
-organization, in `CYBERARCHE_IT_OTHER_EMAIL` and `CYBERARCHE_IT_OTHER_PASSWORD`, and
-is skipped without it.
+while both have a document open, and `11-folder-sharing.spec.ts` shares a folder and
+a link with someone who has no role in the workspace. They need a second account in
+the same organization, in `CYBERARCHE_IT_OTHER_EMAIL` and
+`CYBERARCHE_IT_OTHER_PASSWORD`, and are skipped without it.
 
 ## Known limitations
 

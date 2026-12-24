@@ -302,6 +302,8 @@ owner removes it, as today.
   because edits written to a connection that was already dead look sent. The same
   notice covers edits refused before the new role was told. If Write comes back
   while the page is still open, the edits are sent.
+- When Read is lost the page closes the document and says so. Only with edits that
+  were not saved does it stay on screen, so that they can be copied.
 - Someone who lost all access gets no state to compare with. The server sends every
   stored update to all clients, also to the one it came from, so the provider keeps
   the last local update until it comes back. If access ends before that, the notice
@@ -456,7 +458,10 @@ documents, so they decide access for all of them at once and need no such limit.
 stored blocks refer to that file; otherwise 404. `POST /documents/{id}/files`
 needs Write on the document and stores the file in its workspace. The workspace
 endpoints stay. The web app loads and uploads through the document, translating
-the stored workspace address, so existing documents need no rewrite.
+the stored workspace address, so existing documents need no rewrite. When the
+document does not serve a file, the web app tries the stored address, which helps
+members of the workspace with content that came from another one. An image that was
+just added is asked for again after a moment, because its block may not be stored yet.
 
 Someone with Write could add a reference to a file of the workspace whose id they
 know. Ids are random and only seen by people who could open the file, so this is
@@ -470,12 +475,20 @@ checked on every request.
 - "Shared with me" lists shared folders (topmost ones only) and documents with a
   direct share or usable link. A document reached through a shared folder is found
   in that folder and not listed twice.
+- `/share/{id}` opens a link and goes to its document. Someone who is not signed in
+  does that first and comes back; only addresses of the app itself are accepted for that.
 - The breadcrumb leaves out everything the caller cannot read: the workspace without
   a role in it, the teamspace, folders above a shared one, and parent documents.
 - A mention notifies a person of the document's organization who can read the
   document, whatever gives them access.
-- Pages of a workspace where the caller has no role show the shared items, and do
-  not ask for its tree and trash.
+- Pages of a workspace where the caller has no role show the shared items, and leave
+  out what needs a role: creating, search, chat, collections, private space, trash.
+  No answer of the API tells the caller's role in a workspace, so the web app asks
+  for the tree and takes a 403 as having none.
+- The private space lists only what the caller owns. A private item of someone else
+  that is shared with them is found under "Shared with me".
+- Folders inside a shared folder of the open workspace come with the folder list. Of
+  another workspace they are read level by level as the folders are opened.
 - Workspace search, chat and the knowledge base keep needing a workspace role.
 
 ## HTTP contract

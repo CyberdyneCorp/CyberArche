@@ -1,5 +1,6 @@
 import { del, get, post } from './http';
 import type { Document } from './documents';
+import type { FolderWithRole } from './folders';
 
 export type ShareRole = 'owner' | 'editor' | 'annotator' | 'commenter' | 'viewer';
 export type SharePermission = 'view' | 'comment' | 'edit';
@@ -13,9 +14,8 @@ export interface ShareLink {
 	revoked: boolean;
 }
 
-/** An explicit role on one document. Access through a share link is separate
- * and never listed here. */
-export interface DocumentGrant {
+/** A role that a person was given on one document or folder. */
+export interface AccessGrant {
 	user_id: string;
 	role: ShareRole;
 	granted_at: string;
@@ -49,15 +49,26 @@ export interface Comment {
 export const inviteToWorkspace = (workspaceId: string, userId: string, role: ShareRole) =>
 	post(`/api/v1/workspaces/${workspaceId}/invites`, { user_id: userId, role });
 
-/** Grants the role, replacing the one the user already has on the document. */
-export const grantOnDocument = (documentId: string, userId: string, role: ShareRole) =>
-	post<DocumentGrant>(`/api/v1/documents/${documentId}/grants`, { user_id: userId, role });
+/** What can be shared with a person: a document, or a folder with everything in it. */
+export interface ShareTarget {
+	kind: 'document' | 'folder';
+	id: string;
+}
 
-export const listDocumentGrants = (documentId: string) =>
-	get<DocumentGrant[]>(`/api/v1/documents/${documentId}/grants`);
+const urlOf = ({ kind, id }: ShareTarget) => `/api/v1/${kind}s/${id}`;
 
-export const removeDocumentGrant = (documentId: string, userId: string) =>
-	del<void>(`/api/v1/documents/${documentId}/grants/${encodeURIComponent(userId)}`);
+/** Grants the role, replacing the one the user was already given there. */
+export const grantAccess = (target: ShareTarget, userId: string, role: ShareRole) =>
+	post<AccessGrant>(`${urlOf(target)}/grants`, { user_id: userId, role });
+
+export const listGrants = (target: ShareTarget) => get<AccessGrant[]>(`${urlOf(target)}/grants`);
+
+export const removeGrant = (target: ShareTarget, userId: string) =>
+	del<void>(`${urlOf(target)}/grants/${encodeURIComponent(userId)}`);
+
+/** Everyone with access, and from where. For owners in its organization. */
+export const listAccess = (target: ShareTarget) =>
+	get<PersonAccess[]>(`${urlOf(target)}/access`);
 
 export const createShareLink = (documentId: string, permission: SharePermission) =>
 	post<ShareLink>(`/api/v1/documents/${documentId}/share-links`, { permission });
@@ -67,6 +78,10 @@ export const listShareLinks = (documentId: string) =>
 
 export const revokeShareLink = (documentId: string, linkId: string) =>
 	del<ShareLink>(`/api/v1/documents/${documentId}/share-links/${linkId}`);
+
+/** Opens a link for the caller, who then has its permission on the document. */
+export const openShareLink = (linkId: string) =>
+	post<{ document_id: string; title: string }>(`/api/v1/share-links/${linkId}/open`);
 
 export const addComment = (documentId: string, blockId: string, body: string) =>
 	post<Comment>(`/api/v1/documents/${documentId}/comments`, { block_id: blockId, body });
@@ -80,3 +95,6 @@ export const resolveComment = (documentId: string, commentId: string) =>
 /** Documents reachable only through a document-level grant or a usable link
  * (permissions-sharing spec: shared-with-me listing). */
 export const listSharedWithMe = () => get<Document[]>('/api/v1/shared');
+
+/** The topmost folders reachable only through a folder grant. */
+export const listSharedFolders = () => get<FolderWithRole[]>('/api/v1/shared/folders');

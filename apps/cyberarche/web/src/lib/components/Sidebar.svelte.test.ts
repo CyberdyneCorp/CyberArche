@@ -41,6 +41,8 @@ const doc = (id: string, more: Partial<Document> = {}): Document => ({
 	...more
 });
 
+const REFUSED = Symbol('403');
+
 /** Answers GETs from `data` by the end of the path, and records everything else. */
 function backend(data: Record<string, unknown>) {
 	const sent: [string, unknown][] = [];
@@ -53,11 +55,12 @@ function backend(data: Record<string, unknown>) {
 		'fetch',
 		vi.fn(async (url: string, init?: RequestInit) => {
 			const path = url.replace('/api/v1/', '');
+			if (path.startsWith('org/users')) return reply({ users: [], total: 0 });
 			if (init?.method === 'POST') {
 				sent.push([path, JSON.parse(String(init.body))]);
 				return path in data ? reply({ detail: data[path] }, 403) : reply(doc('created'));
 			}
-			return reply(data[path] ?? []);
+			return data[path] === REFUSED ? reply({}, 403) : reply(data[path] ?? []);
 		})
 	);
 	return sent;
@@ -196,5 +199,90 @@ describe('Sidebar', () => {
 		await drag(all('folder-doc')[0].closest('[draggable]')!, row('one'));
 
 		expect(sent).toEqual([['documents/filed/location', { folder_id: 'one' }]]);
+	});
+
+	describe('shared with me', () => {
+		const theirs = { owner_id: 'bob' };
+		const section = () => target.querySelector<HTMLElement>('nav[aria-label="Shared with me"]');
+		const menuOf = async (name: string) => {
+			await click(row(name).querySelector('[data-testid="folder-menu"]')!);
+			const labels = [...target.querySelectorAll('[data-testid="context-menu"] button')];
+			return labels.map((item) => item.textContent!.trim());
+		};
+		const share = (role: string) => ({
+			'shared/folders': [{ ...folder('top', null, theirs), role }],
+			'workspaces/ws-1/folders': [folder('top', null, theirs), folder('inner', 'top', theirs)],
+			'folders/top/documents': [doc('plan', { folder_id: 'top', ...theirs })]
+		});
+
+		it('opens a shared folder and offers a reader nothing to change', async () => {
+			backend(share('viewer'));
+			await render();
+			await expand('top');
+
+			expect(section()!.contains(row('inner'))).toBe(true);
+			expect(target.querySelector('[data-testid="document-tree"]')!.textContent).not.toContain('top');
+			expect(names('folder-doc')).toEqual(['▤ plan']);
+			for (const testid of ['folder-add-page', 'doc-add-child', 'doc-trash']) {
+				expect(all(testid)).toEqual([]);
+			}
+			expect(await menuOf('top')).toEqual(['Open graph', 'Export (ZIP)']);
+		});
+
+		it('offers an editor to delete the folders inside, not the shared one', async () => {
+			backend(share('editor'));
+			await render();
+			await expand('top');
+			expect(all('folder-add-page')).toHaveLength(2);
+			expect(await menuOf('top')).toEqual(['New folder', 'Open graph', 'Export (ZIP)']);
+			expect(await menuOf('inner')).toContain('Delete folder');
+		});
+
+		// Regression: it was listed as private too.
+		it('does not list a document of someone else as private', async () => {
+			const plan = doc('plan', theirs);
+			backend({ shared: [plan], 'documents?workspace_id=ws-1': [plan, doc('mine')] });
+			await render();
+			expect(names('tree-doc')).toEqual(['▤ mine']);
+			expect(names('shared-doc')).toEqual(['👤 plan']);
+		});
+
+		it('links to the workspace of the document', async () => {
+			backend({ shared: [doc('plan', { workspace_id: 'ws-2', ...theirs })] });
+			await render();
+			expect(all('shared-doc')[0].getAttribute('href')).toBe('/w/ws-2/d/plan');
+		});
+
+		it('is all there is without a role in the workspace', async () => {
+			const refused = { 'documents?workspace_id=ws-1': REFUSED, 'workspaces/ws-1/private': REFUSED };
+			backend({ ...share('viewer'), ...refused });
+			await documentTree.open('ws-other');
+			await render();
+
+			expect(names('folder-name')).toEqual(['top']);
+			for (const testid of ['new-document', 'open-search', 'new-teamspace', 'new-collection', 'document-tree']) {
+				expect(all(testid)).toEqual([]);
+			}
+			const asked = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+			expect(asked).not.toContain('/api/v1/workspaces/ws-1/collections');
+		});
+
+		it('says so when there is nothing', async () => {
+			backend({ 'documents?workspace_id=ws-1': REFUSED });
+			await render();
+			expect(all('nothing-shared')).toHaveLength(1);
+		});
+	});
+
+	it('opens the Share dialog of a folder', async () => {
+		backend({
+			'workspaces/ws-1/folders': [folder('one')],
+		});
+		await render();
+		await click(row('one').querySelector('[data-testid="folder-menu"]')!);
+		all('folder-share')[0].dispatchEvent(new Event('mousedown', { bubbles: true }));
+		await settle();
+		expect(all('share-dialog')[0].textContent).toContain('Share “one”');
+		expect(all('invite-user')).toHaveLength(1);
 	});
 });

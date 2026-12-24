@@ -7,6 +7,7 @@
 	import { colorFor, type EditorVM } from '$lib/viewmodels/editor.svelte';
 	import { documentTree } from '$lib/viewmodels/document-tree.svelte';
 	import { linkIndex } from '$lib/viewmodels/link-index.svelte';
+	import { toasts } from '$lib/viewmodels/toasts.svelte';
 	import type { AnnotationsVM } from '$lib/viewmodels/annotations.svelte';
 	import type { SharingVM } from '$lib/viewmodels/sharing.svelte';
 	import LinkMenu from './LinkMenu.svelte';
@@ -190,9 +191,13 @@
 		}
 		const title = el.getAttribute('data-wikilink');
 		if (!title || editor.readOnly) return;
-		const created = await documentTree.create(title);
-		await linkIndex.refresh();
-		goto(`/w/${created.workspace_id}/d/${created.id}`);
+		try {
+			const created = await documentTree.create(title);
+			await linkIndex.refresh();
+			await goto(`/w/${created.workspace_id}/d/${created.id}`);
+		} catch (error) {
+			toasts.error(`Couldn't create “${title}”: ${(error as Error).message}`);
+		}
 	}
 
 	function hasComments(blockId: string): boolean {

@@ -1,7 +1,7 @@
 /** Folders + private documents (add-folders-and-private). */
 import { del, get, patch, post } from './http';
 import type { Document } from './documents';
-import type { PersonAccess } from './sharing';
+import type { ShareRole } from './sharing';
 
 export interface Folder {
 	id: string;
@@ -13,6 +13,11 @@ export interface Folder {
 	created_at: string;
 	/** Whose private folder it is; null in a teamspace. */
 	owner_id?: string | null;
+}
+
+/** One folder as read by id, with the caller's role on it. */
+export interface FolderWithRole extends Folder {
+	role: ShareRole;
 }
 
 export const listFolders = (workspaceId: string) =>
@@ -33,7 +38,7 @@ export const createFolder = (
 export const renameFolder = (folderId: string, name: string) =>
 	patch<Folder>(`/api/v1/folders/${folderId}`, { name });
 
-export const getFolder = (folderId: string) => get<Folder>(`/api/v1/folders/${folderId}`);
+export const getFolder = (folderId: string) => get<FolderWithRole>(`/api/v1/folders/${folderId}`);
 
 /** Moves a folder with everything in it. Without a place it goes to the caller's
  * private space. */
@@ -42,9 +47,9 @@ export const moveFolder = (
 	place: { parent_folder_id?: string; teamspace_id?: string }
 ) => post<Folder>(`/api/v1/folders/${folderId}/location`, place);
 
-/** Who has access, and from where. For owners only. */
-export const listFolderAccess = (folderId: string) =>
-	get<PersonAccess[]>(`/api/v1/folders/${folderId}/access`);
+/** The folders directly inside one. */
+export const folderChildren = (folderId: string) =>
+	get<Folder[]>(`/api/v1/folders/${folderId}/folders`);
 
 export const deleteFolder = (folderId: string) => del<void>(`/api/v1/folders/${folderId}`);
 

@@ -326,7 +326,7 @@ describe('SettingsModal', () => {
 
 		const rows = target.querySelectorAll('[data-testid="org-roster-row"]');
 		// Existing member shows a role chip, not Add controls.
-		expect(rows[0].textContent).toContain('owner');
+		expect(rows[0].textContent).toContain('Owner');
 		expect(target.querySelectorAll('[data-testid="org-roster-add"]')).toHaveLength(1);
 		expect(target.querySelectorAll('[data-testid="org-roster-add-role"]')).toHaveLength(1);
 	});

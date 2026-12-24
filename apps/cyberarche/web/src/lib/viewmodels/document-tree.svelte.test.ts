@@ -377,4 +377,29 @@ describe('document tree ViewModel', () => {
 		expect(tree.trash).toEqual([]);
 		expect(tree.roots).toEqual([]);
 	});
+
+	it('knows whether the caller has a role in the workspace', async () => {
+		let status = 200;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => ({
+				ok: status < 400,
+				status,
+				json: async () => [DOC('d-1', 'One')]
+			})) as unknown as typeof fetch
+		);
+		const tree = createDocumentTree();
+		expect(tree.isMember).toBeNull();
+		await tree.open('ws-1');
+		expect(tree.isMember).toBe(true);
+
+		status = 403;
+		const opening = tree.open('ws-2');
+		expect(tree.isMember).toBeNull();
+		await opening;
+		expect([tree.isMember, tree.roots, tree.trash]).toEqual([false, [], []]);
+
+		status = 500;
+		await expect(tree.open('ws-2')).rejects.toThrow(/500/);
+	});
 });

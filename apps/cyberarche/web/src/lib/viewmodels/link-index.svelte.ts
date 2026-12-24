@@ -17,6 +17,11 @@ export function createLinkIndex() {
 			workspaceId = ws;
 			docs = await searchDocuments(ws, '', 500);
 		},
+		/** Forget everything, for a workspace the caller has no role in. */
+		clear() {
+			workspaceId = null;
+			docs = [];
+		},
 		async refresh() {
 			if (workspaceId) docs = await searchDocuments(workspaceId, '', 500);
 		},

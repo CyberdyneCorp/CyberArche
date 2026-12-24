@@ -78,12 +78,12 @@ Left:
 
 ## 7. Pull request: folder sharing in the web app
 
-- [ ] 7.1 Share dialog for a folder or a document with the levels Read, Comment, Write, Owner, and people with inherited access
-- [ ] 7.2 "Share" on folder rows; shared folders under "Shared with me"
-- [ ] 7.3 Workspace pages for a person without a workspace role
-- [ ] 7.4 `/share/[id]` page that opens a link and goes to the document, if it still does not exist
-- [ ] 7.5 Images and uploads through the document
-- [ ] 7.6 Browser test: share a folder, open a nested document as the other person, remove the share, see the editor close
+- [x] 7.1 Share dialog for a folder or a document with the levels Read, Comment, Annotate, Write, Owner, and people with inherited access
+- [x] 7.2 "Share" on folder rows; shared folders under "Shared with me"
+- [x] 7.3 Workspace pages for a person without a workspace role
+- [x] 7.4 `/share/[id]` page that opens a link and goes to the document, if it still does not exist
+- [x] 7.5 Images and uploads through the document
+- [x] 7.6 Browser test: share a folder, open a nested document as the other person, remove the share, see the editor close
 
 ## 8. Pull request: annotations in the backend
 

@@ -6,7 +6,6 @@ import { strongest } from '$lib/access';
 import { getDocument } from '$lib/api/documents';
 import {
 	getFolder,
-	listFolderAccess,
 	moveFolder,
 	moveToPrivate,
 	moveToTeamspace,
@@ -14,14 +13,12 @@ import {
 	type Folder
 } from '$lib/api/folders';
 import { ApiError } from '$lib/api/http';
+import { listAccess, type ShareTarget } from '$lib/api/sharing';
 import type { Teamspace } from '$lib/api/teamspaces';
 import { dialogs } from './dialogs.svelte';
 import { toasts } from './toasts.svelte';
 
-export interface MovedItem {
-	kind: 'document' | 'folder';
-	id: string;
-}
+export type MovedItem = ShareTarget;
 
 /** Neither a folder nor a teamspace: the private space of the person who moves. */
 export interface Destination {
@@ -69,7 +66,7 @@ const sameScope = (a: Place, b: Place) =>
 /** The people a folder, or one above it, is shared with, each with their role. */
 async function sharedWith(folderId: string | null): Promise<string> {
 	if (!folderId) return '';
-	const people = (await listFolderAccess(folderId)).map(({ user_id, sources }) => {
+	const people = (await listAccess({ kind: 'folder', id: folderId })).map(({ user_id, sources }) => {
 		const roles = sources.filter((s) => s.kind === 'folder').map((s) => s.role);
 		return roles.length ? `${user_id} ${strongest(roles)}` : '';
 	});

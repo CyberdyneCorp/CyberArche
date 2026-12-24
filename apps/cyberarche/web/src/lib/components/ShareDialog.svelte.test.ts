@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dialogs } from '$lib/viewmodels/dialogs.svelte';
 import { configureAuth } from '$lib/api/http';
 import { createSession } from '$lib/viewmodels/session.svelte';
-import { createSharing, type SharingVM } from '$lib/viewmodels/sharing.svelte';
+import { createAccess, type AccessVM, type Person } from '$lib/viewmodels/access.svelte';
 
 // The dialog spins up two org-directory view-models on mount (picker search and
 // email lookup); stub them so it mounts without touching the network.
@@ -27,31 +27,35 @@ const USER = (id: string, email: string | null = `${id}@acme.dev`) => ({
 	is_active: true
 });
 
-const GRANT = (user_id: string, role = 'viewer') => ({
-	user_id,
-	role,
-	granted_at: '2026-01-01T00:00:00Z'
-});
+const GRANT = (
+	user_id: string,
+	granted: Person['granted'] = 'viewer',
+	elsewhere: Person['elsewhere'] = []
+): Person => ({ user_id, role: granted ?? elsewhere[0].role, granted, elsewhere });
 
-function sharingStub(overrides: Record<string, unknown> = {}) {
+const FROM_FOLDER = { kind: 'folder', id: 'f-1', name: 'Plans', role: 'editor' } as const;
+const DOCUMENT = { kind: 'document', id: 'doc-1', name: 'Doc' } as const;
+
+function accessStub(overrides: Record<string, unknown> = {}) {
 	return {
-		documentId: 'doc-1',
-		grants: [],
+		target: DOCUMENT,
+		given: [],
+		inherited: [],
+		complete: true,
 		links: [],
-		comments: [],
 		error: null,
 		invited: null,
 		busy: false,
 		canManage: true,
-		loadAccess: vi.fn(),
+		load: vi.fn(),
 		grant: vi.fn().mockResolvedValue(true),
 		setRole: vi.fn().mockResolvedValue(true),
-		removeGrant: vi.fn().mockResolvedValue(true),
+		remove: vi.fn().mockResolvedValue(true),
 		linkUrl: () => '',
 		createLink: vi.fn(),
 		revokeLink: vi.fn(),
 		...overrides
-	} as unknown as SharingVM;
+	} as unknown as AccessVM;
 }
 
 describe('ShareDialog', () => {
@@ -81,9 +85,9 @@ describe('ShareDialog', () => {
 		vi.unstubAllGlobals();
 	});
 
-	function render(sharing: SharingVM) {
+	function render(access: AccessVM) {
 		const onclose = vi.fn();
-		instance = mount(ShareDialog, { target, props: { sharing, onclose } });
+		instance = mount(ShareDialog, { target, props: { access, onclose } });
 		flushSync();
 		return { onclose };
 	}
@@ -123,8 +127,8 @@ describe('ShareDialog', () => {
 
 	it('searches the directory as you type and invites the picked user', () => {
 		orgUsersStub.current.users = [USER('u-ada', 'ada@acme.dev'), USER('u-bob', 'bob@acme.dev')];
-		const sharing = sharingStub();
-		render(sharing);
+		const access = accessStub();
+		render(access);
 
 		expect(input().getAttribute('role')).toBe('combobox');
 		type('ada');
@@ -140,14 +144,14 @@ describe('ShareDialog', () => {
 		expect(input().value).toBe('ada@acme.dev');
 
 		submitInvite();
-		expect(sharing.grant).toHaveBeenCalledWith('u-ada', 'editor');
+		expect(access.grant).toHaveBeenCalledWith('u-ada', 'editor');
 	});
 
 	it('gives someone the level Annotate, now or later', () => {
 		orgUsersStub.current.users = [USER('u-ada')];
-		const grants = [{ user_id: 'u-bob', role: 'viewer', granted_at: '2026-01-01T00:00:00Z' }];
-		const sharing = sharingStub({ grants });
-		render(sharing);
+		const given = [GRANT('u-bob')];
+		const access = accessStub({ given });
+		render(access);
 
 		type('ada');
 		find<HTMLButtonElement>('invite-user-option')!.click();
@@ -159,15 +163,15 @@ describe('ShareDialog', () => {
 		};
 		choose('invite-role');
 		submitInvite();
-		expect(sharing.grant).toHaveBeenCalledWith('u-ada', 'annotator');
+		expect(access.grant).toHaveBeenCalledWith('u-ada', 'annotator');
 		choose('grant-role');
-		expect(sharing.setRole).toHaveBeenCalledWith('u-bob', 'annotator');
+		expect(access.setRole).toHaveBeenCalledWith('u-bob', 'annotator');
 	});
 
 	it('selecting with the keyboard fills the invite target', () => {
 		orgUsersStub.current.users = [USER('u-ada'), USER('u-bob')];
-		const sharing = sharingStub();
-		render(sharing);
+		const access = accessStub();
+		render(access);
 
 		type('a');
 		const field = input();
@@ -176,32 +180,32 @@ describe('ShareDialog', () => {
 		flushSync();
 
 		submitInvite();
-		expect(sharing.grant).toHaveBeenCalledWith('u-bob', 'editor');
+		expect(access.grant).toHaveBeenCalledWith('u-bob', 'editor');
 	});
 
 	it('says that the directory cannot be reached, and offers no other way to invite', () => {
 		orgUsersStub.current.unavailable = true;
-		const sharing = sharingStub();
-		render(sharing);
+		const access = accessStub();
+		render(access);
 
 		expect(find('invite-user-problem')!.textContent).toBe(
 			'The directory cannot be reached. Try again later.'
 		);
 		type('raw-user-1');
 		submitInvite();
-		expect(sharing.grant).not.toHaveBeenCalled();
+		expect(access.grant).not.toHaveBeenCalled();
 		expect(target.textContent).not.toMatch(/user id/i);
 	});
 
 	it('does not invite without a selected target', () => {
 		orgUsersStub.current.users = [USER('u-ada')];
-		const sharing = sharingStub();
-		render(sharing);
+		const access = accessStub();
+		render(access);
 
 		type('ada');
 		submitInvite();
 
-		expect(sharing.grant).not.toHaveBeenCalled();
+		expect(access.grant).not.toHaveBeenCalled();
 	});
 
 	it('inviting from a document never calls the workspace invite', async () => {
@@ -214,7 +218,7 @@ describe('ShareDialog', () => {
 			})
 		);
 		orgUsersStub.current.users = [USER('carol', null)];
-		render(createSharing('doc-1'));
+		render(createAccess(DOCUMENT));
 		await settle();
 
 		pick('carol');
@@ -229,7 +233,7 @@ describe('ShareDialog', () => {
 
 	it('keeps the picked person when the invitation fails', async () => {
 		orgUsersStub.current.users = [USER('carol', null)];
-		render(sharingStub({ grant: vi.fn().mockResolvedValue(false) }));
+		render(accessStub({ grant: vi.fn().mockResolvedValue(false) }));
 
 		pick('carol');
 		submitInvite();
@@ -239,7 +243,7 @@ describe('ShareDialog', () => {
 	});
 
 	it('states what an invitation covers and what revoking a link does', () => {
-		render(sharingStub());
+		render(accessStub());
 
 		expect(find('invite-scope')!.textContent).toContain('this document only');
 		expect(find('link-scope')!.textContent).toContain('removes the access it gave');
@@ -249,10 +253,10 @@ describe('ShareDialog', () => {
 	it('lists people by directory email, or by id when it is unknown', () => {
 		orgUsersStub.directory.users = [USER('u-ada', 'ada@acme.dev'), USER('u-anon', null)];
 		render(
-			sharingStub({ grants: [GRANT('u-ada', 'editor'), GRANT('u-anon'), GRANT('u-outside')] })
+			accessStub({ given: [GRANT('u-ada', 'editor'), GRANT('u-anon'), GRANT('u-outside')] })
 		);
 
-		const rows = [...target.querySelectorAll('[data-testid="document-grant"]')];
+		const rows = [...target.querySelectorAll('[data-testid="access-given"]')];
 		expect(rows.map((row) => row.querySelector('.who')!.textContent)).toEqual([
 			'ada@acme.dev',
 			'u-anon',
@@ -274,18 +278,18 @@ describe('ShareDialog', () => {
 	}
 
 	it('changes a role', async () => {
-		const sharing = sharingStub({ grants: [GRANT('u-ada')] });
-		render(sharing);
+		const access = accessStub({ given: [GRANT('u-ada')] });
+		render(access);
 
 		pickRole('editor');
 		await settle();
 
-		expect(sharing.setRole).toHaveBeenCalledWith('u-ada', 'editor');
+		expect(access.setRole).toHaveBeenCalledWith('u-ada', 'editor');
 	});
 
 	it('restores the role select when the change is rejected', async () => {
 		render(
-			sharingStub({ grants: [GRANT('u-ada')], setRole: vi.fn().mockResolvedValue(false) })
+			accessStub({ given: [GRANT('u-ada')], setRole: vi.fn().mockResolvedValue(false) })
 		);
 
 		const select = pickRole('owner');
@@ -295,26 +299,26 @@ describe('ShareDialog', () => {
 	});
 
 	it('asks before removing a person', async () => {
-		const sharing = sharingStub({ grants: [GRANT('u-ada')] });
-		render(sharing);
+		const access = accessStub({ given: [GRANT('u-ada')] });
+		render(access);
 
 		find('grant-remove')!.click();
 		expect(dialogs.current?.message).toContain('u-ada');
 		dialogs.cancel();
 		await settle();
-		expect(sharing.removeGrant).not.toHaveBeenCalled();
+		expect(access.remove).not.toHaveBeenCalled();
 
 		find('grant-remove')!.click();
 		dialogs.accept();
 		await settle();
-		expect(sharing.removeGrant).toHaveBeenCalledWith('u-ada');
+		expect(access.remove).toHaveBeenCalledWith('u-ada');
 	});
 
 	it('explains to a non-owner that the owner manages access, without an error', () => {
-		const sharing = sharingStub({ canManage: false });
-		render(sharing);
+		const access = accessStub({ canManage: false });
+		render(access);
 
-		expect(sharing.loadAccess).toHaveBeenCalledOnce();
+		expect(access.load).toHaveBeenCalledOnce();
 		expect(find('owner-only')!.textContent).toContain('Only an owner');
 		expect(find('invite-user')).toBeNull();
 		expect(find('create-link')).toBeNull();
@@ -324,14 +328,14 @@ describe('ShareDialog', () => {
 	});
 
 	it('shows a failure to load access', () => {
-		render(sharingStub({ canManage: null, error: 'offline' }));
+		render(accessStub({ canManage: null, error: 'offline' }));
 
 		expect(target.querySelector('[role="alert"]')!.textContent).toBe('offline');
 		expect(find('owner-only')).toBeNull();
 	});
 
 	it('Escape closes the dialog, but not while a confirmation is open', () => {
-		const { onclose } = render(sharingStub({ grants: [GRANT('u-ada')] }));
+		const { onclose } = render(accessStub({ given: [GRANT('u-ada')] }));
 		const escape = () =>
 			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
 
@@ -347,8 +351,8 @@ describe('ShareDialog', () => {
 	// Regression: the confirmation never had the focus, so Escape did nothing.
 	it('Escape closes only the confirmation, and gives the focus back', async () => {
 		const confirmation = mount(ConfirmDialog, { target });
-		const sharing = sharingStub({ grants: [GRANT('u-ada')] });
-		const { onclose } = render(sharing);
+		const access = accessStub({ given: [GRANT('u-ada')] });
+		const { onclose } = render(access);
 		const remove = find('grant-remove')!;
 		remove.focus();
 		remove.click();
@@ -363,7 +367,7 @@ describe('ShareDialog', () => {
 		expect(find('confirm-dialog')).toBeNull();
 		expect(document.activeElement).toBe(remove);
 		expect(onclose).not.toHaveBeenCalled();
-		expect(sharing.removeGrant).not.toHaveBeenCalled();
+		expect(access.remove).not.toHaveBeenCalled();
 		unmount(confirmation);
 	});
 
@@ -378,7 +382,7 @@ describe('ShareDialog', () => {
 			status: code,
 			json: async () => body
 		});
-		let grantLoads = 0;
+		let loads = 0;
 		vi.stubGlobal(
 			'fetch',
 			vi.fn(async (url: string, init?: RequestInit) => {
@@ -388,16 +392,16 @@ describe('ShareDialog', () => {
 				}
 				if (expired) return reply({ detail: 'expired' }, 401);
 				if (init?.method === 'POST') {
-					return reply(status === 201 ? GRANT('carol') : { detail: 'nope' }, status);
+					return reply(status === 201 ? {} : { detail: 'nope' }, status);
 				}
-				if (url.endsWith('/grants')) grantLoads += 1;
+				if (url.endsWith('/access')) loads += 1;
 				return reply([]);
 			})
 		);
 		const session = createSession();
 		await session.tryRefresh();
 		orgUsersStub.current.users = [USER('carol', null)];
-		render(createSharing('doc-1'));
+		render(createAccess(DOCUMENT));
 		await settle();
 
 		pick('carol');
@@ -409,7 +413,56 @@ describe('ShareDialog', () => {
 		const shown = testid ? find(testid) : target.querySelector('[role="alert"]');
 		expect(shown!.textContent).toContain(text);
 		// Once on opening, and once after the change.
-		expect(grantLoads).toBe(2);
+		expect(loads).toBe(2);
 		configureAuth({ getAccessToken: () => null, tryRefresh: async () => false });
+	});
+
+	it('shows who has access and from where', () => {
+		orgUsersStub.directory.users = [USER('u-ada'), USER('u-bob')];
+		render(
+			accessStub({
+				given: [GRANT('u-ada', 'viewer', [FROM_FOLDER])],
+				inherited: [
+					GRANT('u-bob', null, [
+						FROM_FOLDER,
+						{ kind: 'link', id: 'l', name: null, role: 'viewer' }
+					])
+				]
+			})
+		);
+
+		const [given, inherited] = [find('access-given')!, find('access-inherited')!];
+		expect(given.textContent).toContain('Also: Write from the folder “Plans”');
+		expect(inherited.textContent).toContain('u-bob@acme.dev');
+		expect(inherited.querySelector('.chip')!.textContent).toBe('Write');
+		expect(inherited.textContent).toContain(
+			'Write from the folder “Plans” · Read from a share link'
+		);
+		expect(inherited.querySelector('select, button')).toBeNull();
+	});
+
+	it.each<[string, Partial<Record<string, unknown>>, Person, string]>([
+		['nothing', {}, GRANT('u-ada'), 'no longer have access'],
+		['a folder', {}, GRANT('u-ada', 'viewer', [FROM_FOLDER]), 'still have access: Write from the folder “Plans”'],
+		['what cannot be known', { complete: false }, GRANT('u-ada'), 'from elsewhere stays']
+	])('says before removing a person that %s is left', (_, state, person, text) => {
+		render(accessStub({ given: [person], ...state }));
+		find('grant-remove')!.click();
+		expect(dialogs.current?.message).toContain(text);
+	});
+
+	it('a folder is shared with everything in it, and has no links', () => {
+		render(accessStub({ target: { kind: 'folder', id: 'f-1', name: 'Plans' } }));
+
+		expect(target.querySelector('h2')!.textContent).toBe('Share “Plans”');
+		expect(find('invite-scope')!.textContent).toMatch(/everything in this folder.*added\s+later/s);
+		expect(find('create-link')).toBeNull();
+		const levels = [...find<HTMLSelectElement>('invite-role')!.options].map((o) => o.text);
+		expect(levels).toEqual(['Read', 'Comment', 'Annotate', 'Write', 'Owner']);
+	});
+
+	it('says that access from elsewhere is not known', () => {
+		render(accessStub({ complete: false }));
+		expect(find('incomplete')).not.toBeNull();
 	});
 });

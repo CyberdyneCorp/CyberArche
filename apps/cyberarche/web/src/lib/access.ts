@@ -3,7 +3,16 @@
 
 import type { ShareRole } from '$lib/api/sharing';
 
-const WEAKEST_FIRST: ShareRole[] = ['viewer', 'commenter', 'annotator', 'editor', 'owner'];
+/** What the levels are called on screen. */
+export const ROLE_LABELS: Record<ShareRole, string> = {
+	viewer: 'Read',
+	commenter: 'Comment',
+	annotator: 'Annotate',
+	editor: 'Write',
+	owner: 'Owner'
+};
+
+export const WEAKEST_FIRST: ShareRole[] = ['viewer', 'commenter', 'annotator', 'editor', 'owner'];
 
 export const strongest = (roles: ShareRole[]): ShareRole =>
 	roles.reduce((best, role) => (reaches(role, best) ? role : best));

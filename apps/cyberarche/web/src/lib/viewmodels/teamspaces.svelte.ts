@@ -4,12 +4,15 @@
 import { createDocument, type Document } from '$lib/api/documents';
 import {
 	createFolder,
+	folderChildren,
 	folderDocuments,
 	listFolders,
 	listPrivate,
-	type Folder
+	type Folder,
+	type FolderWithRole
 } from '$lib/api/folders';
-import { listSharedWithMe } from '$lib/api/sharing';
+import { ApiError } from '$lib/api/http';
+import { listSharedFolders, listSharedWithMe, type ShareRole } from '$lib/api/sharing';
 import {
 	addFavorite,
 	createTeamspace,
@@ -19,12 +22,19 @@ import {
 	teamspaceDocuments,
 	type Teamspace
 } from '$lib/api/teamspaces';
+import { session } from './session.svelte';
 
 export interface TeamspaceNode {
 	teamspace: Teamspace;
 	documents: Document[];
 	expanded: boolean;
 	loaded: boolean;
+}
+
+/** A folder shared with the caller, whose role also covers what is inside. */
+export interface SharedFolder {
+	node: FolderNode;
+	role: ShareRole;
 }
 
 export interface FolderNode {
@@ -34,15 +44,62 @@ export interface FolderNode {
 	loaded: boolean;
 }
 
+/** The private space lists what the caller owns. Items of others that they can open
+ * are found under "Shared with me". */
+export const isOwn = (item: { owner_id?: string | null }) =>
+	item.owner_id == null || item.owner_id === session.userId;
+
+/** The private documents of a workspace, or none for someone without a role in it. */
+async function listOwn(workspaceId: string): Promise<Document[]> {
+	try {
+		return await listPrivate(workspaceId);
+	} catch (error) {
+		if (error instanceof ApiError && error.status === 403) return [];
+		throw error;
+	}
+}
+
 export function createTeamspaces(workspaceId: string) {
 	let nodes = $state<TeamspaceNode[]>([]);
 	let favorites = $state<Document[]>([]);
 	let shared = $state<Document[]>([]);
 	let privateDocs = $state<Document[]>([]);
 	let folderNodes = $state<FolderNode[]>([]);
+	let sharedFolders = $state<FolderWithRole[]>([]);
 	let error = $state<string | null>(null);
 
+	const folderIds = $derived(new Set(folderNodes.map((n) => n.folder.id)));
 	const favoriteIds = $derived(new Set(favorites.map((d) => d.id)));
+
+	/** The list of the workspace has all its folders. For a shared folder of another
+	 * workspace, the ones inside are asked for when it is opened. */
+	const childrenElsewhere = async (folder: Folder): Promise<Folder[]> =>
+		folder.workspace_id === workspaceId ? [] : folderChildren(folder.id);
+
+	/** Nodes for `folders`; those that were loaded before are read again. */
+	async function toNodes(
+		folders: Folder[],
+		before: Map<string, FolderNode>
+	): Promise<FolderNode[]> {
+		const nested = await Promise.all(
+			folders.map(async (folder): Promise<FolderNode[]> => {
+				const prev = before.get(folder.id);
+				const expanded = prev?.expanded ?? false;
+				if (!prev?.loaded) return [{ folder, documents: [], expanded, loaded: false }];
+				const [documents, inside] = await Promise.all([
+					folderDocuments(folder.id),
+					childrenElsewhere(folder)
+				]);
+				const node = { folder, documents, expanded, loaded: true };
+				return [node, ...(await toNodes(inside, before))];
+			})
+		);
+		return nested.flat();
+	}
+
+	/** Whether a folder has its place at the top of its section. */
+	const isTopmost = ({ folder }: FolderNode) =>
+		folder.parent_folder_id === null || !folderIds.has(folder.parent_folder_id);
 
 	async function addFolder(create: () => Promise<Folder>): Promise<Folder | null> {
 		error = null;
@@ -74,8 +131,18 @@ export function createTeamspaces(workspaceId: string) {
 		/** Top-level folders in a scope: a teamspace id, or null for private. */
 		foldersFor(teamspaceId: string | null): FolderNode[] {
 			return folderNodes.filter(
-				(n) => n.folder.teamspace_id === teamspaceId && n.folder.parent_folder_id === null
+				(n) =>
+					n.folder.teamspace_id === teamspaceId &&
+					isTopmost(n) &&
+					(teamspaceId !== null || isOwn(n.folder))
 			);
+		},
+		/** The topmost folders reachable only through a share. */
+		get sharedFolders(): SharedFolder[] {
+			return sharedFolders.flatMap(({ id, role }) => {
+				const node = folderNodes.find((n) => n.folder.id === id);
+				return node ? [{ node, role }] : [];
+			});
 		},
 		childFolders(folderId: string): FolderNode[] {
 			return folderNodes.filter((n) => n.folder.parent_folder_id === folderId);
@@ -94,11 +161,12 @@ export function createTeamspaces(workspaceId: string) {
 		},
 
 		async load() {
-			const [teamspaces, favs, sharedDocs, priv, folders] = await Promise.all([
+			const [teamspaces, favs, sharedDocs, sharedTop, priv, folders] = await Promise.all([
 				listTeamspaces(workspaceId),
 				listFavorites(),
 				listSharedWithMe(),
-				listPrivate(workspaceId),
+				listSharedFolders(),
+				listOwn(workspaceId),
 				listFolders(workspaceId)
 			]);
 			// Preserve expansion across reloads, and refresh the documents of any
@@ -121,20 +189,11 @@ export function createTeamspaces(workspaceId: string) {
 			favorites = favs;
 			shared = sharedDocs;
 			privateDocs = priv;
-			const prevF = new Map(folderNodes.map((n) => [n.folder.id, n]));
-			folderNodes = await Promise.all(
-				folders.map(async (folder) => {
-					const prev = prevF.get(folder.id);
-					if (prev?.loaded) {
-						return {
-							folder,
-							documents: await folderDocuments(folder.id),
-							expanded: prev.expanded,
-							loaded: true
-						};
-					}
-					return { folder, documents: [], expanded: prev?.expanded ?? false, loaded: false };
-				})
+			sharedFolders = sharedTop;
+			const known = new Set(folders.map((folder) => folder.id));
+			folderNodes = await toNodes(
+				[...folders, ...sharedTop.filter((folder) => !known.has(folder.id))],
+				new Map(folderNodes.map((n) => [n.folder.id, n]))
 			);
 		},
 
@@ -142,10 +201,11 @@ export function createTeamspaces(workspaceId: string) {
 			const node = folderNodes.find((n) => n.folder.id === folderId);
 			if (!node) return;
 			node.expanded = !node.expanded;
-			if (node.expanded && !node.loaded) {
-				node.documents = await folderDocuments(folderId);
-				node.loaded = true;
-			}
+			if (!node.expanded || node.loaded) return;
+			const inside = await childrenElsewhere(node.folder);
+			await vm.reloadFolder(folderId);
+			const added = inside.filter((folder) => !folderIds.has(folder.id));
+			folderNodes = [...folderNodes, ...(await toNodes(added, new Map()))];
 		},
 
 		/** Create a folder in a teamspace, or in the private space. */

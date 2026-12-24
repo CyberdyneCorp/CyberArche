@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getBlob } from '$lib/api/http';
+	import { loadFile } from '$lib/api/files';
 	import type { BlockData } from '$lib/editor/registry';
 	import {
 		blobToDataUrl,
@@ -14,10 +14,11 @@
 	import { toasts } from '$lib/viewmodels/toasts.svelte';
 
 	let {
+		documentId,
 		title,
 		blocks,
 		onclose
-	}: { title: string; blocks: BlockData[]; onclose: () => void } = $props();
+	}: { documentId: string; title: string; blocks: BlockData[]; onclose: () => void } = $props();
 
 	let format = $state<ExportFormat>('pdf');
 	let busy = $state(false);
@@ -28,7 +29,7 @@
 		const map = new Map<string, string>();
 		for (const url of internalImageUrls(blocks)) {
 			try {
-				map.set(url, await blobToDataUrl(await getBlob(url)));
+				map.set(url, await blobToDataUrl(await loadFile(documentId, url)));
 			} catch {
 				/* fall back to the URL if the image can't be fetched */
 			}

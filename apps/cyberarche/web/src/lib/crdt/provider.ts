@@ -87,6 +87,8 @@ export class ArcheProvider {
 	onStatus: (status: ProviderStatus) => void = () => {};
 	onPeers: (peers: PresencePeer[]) => void = () => {};
 	onDenied: () => void = () => {};
+	/** The caller may no longer read the document, or never could. */
+	onAccessEnded: () => void = () => {};
 	/** The server told the caller's role: once per connection, and on a change. */
 	onAccess: (role: ShareRole) => void = () => {};
 	/** The highlights and notes of the document changed; they travel over HTTP. */
@@ -199,6 +201,7 @@ export class ArcheProvider {
 
 		if (event.code === CLOSE_FORBIDDEN) {
 			this.deny(); // no role on this document — retrying cannot help
+			this.onAccessEnded();
 			return;
 		}
 

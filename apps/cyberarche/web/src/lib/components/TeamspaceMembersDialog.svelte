@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	/** Manage a teamspace's members (teamspace-export-and-members): invite a member
 	 * of the organization with a role, list members, remove them. */
+	import { ROLE_LABELS, WEAKEST_FIRST } from '$lib/access';
 	import { ApiError } from '$lib/api/http';
 	import { accessErrorMessage } from '$lib/api/orgUsers';
 	import {
@@ -102,21 +103,19 @@
 				onselect={(userId) => (inviteTarget = userId)}
 			/>
 			<select class="input role" bind:value={inviteRole} data-testid="ts-invite-role">
-				<option value="editor">Editor</option>
-				<option value="annotator">Annotator</option>
-				<option value="commenter">Commenter</option>
-				<option value="viewer">Viewer</option>
-				<option value="owner">Owner</option>
+				{#each WEAKEST_FIRST as role (role)}
+					<option value={role}>{ROLE_LABELS[role]}</option>
+				{/each}
 			</select>
 			<button class="btn" type="submit" disabled={!inviteTarget || busy} data-testid="ts-invite">Invite</button>
 		</form>
-		<p class="hint">Editors and owners can author documents in this teamspace.</p>
+		<p class="hint">People with Write or Owner can author documents in this teamspace.</p>
 
 		<div class="list">
 			{#each members as m (m.user_id)}
 				<div class="member" data-testid="ts-member">
 					<span class="who" title={m.user_id}>{emails.get(m.user_id) ?? m.user_id}</span>
-					<span class="role">{m.role}</span>
+					<span class="role">{ROLE_LABELS[m.role]}</span>
 					{#if m.role !== 'owner'}
 						<button class="rm" aria-label="Remove" onclick={() => remove(m.user_id)}>Remove</button>
 					{/if}
@@ -216,7 +215,6 @@
 	.role {
 		font-size: 11.5px;
 		color: var(--tx2);
-		text-transform: capitalize;
 	}
 	.rm {
 		font-size: 12px;

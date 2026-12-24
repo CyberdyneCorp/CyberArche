@@ -10,9 +10,16 @@
 </script>
 
 <div class="empty-state">
-	<p>Select a document from the sidebar, or</p>
-	<button class="btn btn-primary" onclick={newDocument}>＋ New document</button>
-	<p class="hint">Type <kbd>/</kbd> in a document to insert blocks — text, code, LaTeX, Mermaid, tables, whiteboards.</p>
+	{#if documentTree.isMember === false}
+		<p data-testid="shared-only">
+			You are not a member of this workspace. What people shared with you is in the sidebar under
+			“Shared with me”.
+		</p>
+	{:else}
+		<p>Select a document from the sidebar, or</p>
+		<button class="btn btn-primary" onclick={newDocument}>＋ New document</button>
+		<p class="hint">Type <kbd>/</kbd> in a document to insert blocks — text, code, LaTeX, Mermaid, tables, whiteboards.</p>
+	{/if}
 </div>
 
 <style>
