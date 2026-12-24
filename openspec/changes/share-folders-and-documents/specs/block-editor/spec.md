@@ -1,0 +1,22 @@
+# block-editor Specification (delta)
+
+## ADDED Requirements
+
+### Requirement: The editor follows the caller's level
+The editor SHALL be read-only until it knows the caller's role, and while that role
+is below `editor`. Read-only SHALL cover the title, block text, block controls,
+adding, moving and deleting blocks, pasting, dropping and shortcuts. Actions for
+comments and annotations SHALL be offered from `commenter` and `annotator`.
+
+#### Scenario: A reader cannot type
+- **WHEN** a user with `viewer` opens a document
+- **THEN** the title and blocks SHALL NOT accept input
+- **AND** the controls that change content SHALL NOT be shown
+
+#### Scenario: No change before the role is known
+- **WHEN** an empty document is opened and the role has not arrived
+- **THEN** the editor SHALL NOT add a paragraph or send an update
+
+#### Scenario: An annotator selects text
+- **WHEN** a user with `annotator` selects text in a block
+- **THEN** the menu SHALL offer highlight and note, and no formatting

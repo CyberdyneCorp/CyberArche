@@ -1,0 +1,431 @@
+# Design: share-folders-and-documents
+
+## Context
+
+`AccessControl` decides every document access. A document in a teamspace gives
+the stronger of the workspace and teamspace role; a document without one belongs
+to its creator; a document grant replaces both. `fix-sharing-access` adds a term:
+the strongest link the caller opened and that is still usable.
+
+Facts that shape this design:
+
+- Folders carry a teamspace or are private to their creator. They have no grants
+  and cannot be moved.
+- `place_in_folder` checks Editor on the document and that the folder exists in
+  the tenant. It checks neither access to the folder nor its workspace. `move_to`
+  does not check access to the new parent document. Creating a sub-document does
+  not check its parent either.
+- `move_to_private` hands the document to its creator, whoever moves it.
+- `AccessControl::visible` asks up to three queries per document. The folder list
+  asks one per folder.
+- Block text is a plain string in `data.text`, replaced as a whole, so a CRDT
+  relative position cannot point into it.
+- The directory lists members by page and filters by email only. It has no
+  lookup by id.
+- Files are served by workspace role, so a person with only a document share sees
+  broken images.
+- The editor learns that it is read-only after the server refuses its first
+  update, and `ArcheProvider` sends its state as soon as it connects.
+
+## Goals / Non-Goals
+
+**Goals**
+
+- One rule for access, evaluated in one place, for one object or many.
+- Rules a relationship graph can express: access is only ever added.
+- Removing a grant takes effect at the next check, and for open editors within
+  the 20 s tick of `fix-sharing-access`.
+
+**Non-Goals**: see the proposal.
+
+## Decisions
+
+### D-1: Levels are roles
+
+| Shown | Role | Adds |
+| --- | --- | --- |
+| Read | `viewer` | open, export, see comments and annotations |
+| Comment | `commenter` | add and resolve comments |
+| Annotate | `annotator` (new) | highlights and notes on selected text |
+| Write | `editor` | change content, title and place |
+| Owner | `owner` | share, see who has access, manage links |
+
+`Role` stays one ordered enum, so `require(role)` keeps working. Migration 0023
+widens the role check of `workspace_memberships`, `teamspace_memberships` and
+`document_grants`, so the same value is valid wherever a role is accepted.
+
+Older code returns an internal error for an unknown stored role. The version that
+reads `annotator` is therefore deployed before the interface offers it (tasks,
+pull request 1 before 9). To go back past it, set those rows to `commenter` first.
+
+### D-2: The strongest access wins
+
+For a document in the caller's organization:
+
+```
+role = strongest of
+  the workspace and teamspace role      when the item is in a teamspace
+  owner                                 when it is private and the caller owns it
+  the caller's grants on the folders above it
+  owner                                 when the caller owns a private folder above it
+  the caller's grant on the document
+  the caller's usable opened links
+```
+
+A folder follows the same rule without the last two terms. For a document of
+another organization only the document grant and links count, as today: folder
+grants and inheritance never cross organizations.
+
+This ends document grants that lower a role. Reasons: with folder grants, "the
+document grant replaces" would let a Read share on one document take away the
+Write that a folder gave later; a person cannot predict it; and Pyloros has no
+denials, so the rule could not move there.
+
+*Alternatives.* Keep the override only for existing rows: two rules forever, and
+still not expressible. Add a "restricted" flag that cuts inheritance: possible
+later, as a document with no container and only direct grants, which is what a
+private document already is.
+
+**Effect on existing data.** Some people gain access on release. Before it, an
+operator runs the read-only report of task 2.1 that lists each grant lower than
+the inherited role. Rows of two kinds are expected: deliberate restrictions, whose
+owner should move the document to a private folder, and leftovers of links opened
+before 0022, which are harmless. Creators who became viewers of their own private
+document by opening its link get Owner back.
+
+### D-3: A private item has an owner, stored in `owner_id`
+
+Today "private" means `created_by = caller`. In a shared private folder that would
+make whoever creates a document there its owner: the folder's owner could neither
+see it nor remove that person's access.
+
+Migration 0024 adds `documents.owner_id` and `folders.owner_id`, filled from
+`created_by`. The column is nullable and read as
+`COALESCE(owner_id, created_by)`, so the previous version can still insert rows.
+`owner_id` counts only while the item has no teamspace.
+
+- Created or placed in a private folder: the folder's owner becomes the owner.
+- Moved to the caller's private space: the caller becomes the owner (who may do
+  this is in D-4).
+- Moved to a teamspace: the column is kept but not used.
+
+This matches teamspaces, where creating a document does not make its creator an
+owner, and it survives deletion of the folder: the trashed documents keep their
+owner, although `folder_id` becomes null.
+
+`created_by` stays as authorship. *Alternative*: derive the owner from the topmost
+folder. Rejected, since deleting the folder would hand the documents back to
+people who had lost access.
+
+### D-4: Creating and moving
+
+A document takes the container (teamspace, folder, owner) of the place it is
+created in or moved to, and its sub-documents move with it. So "everything inside
+the folder" needs only the document's own `folder_id`, never the chain of parent
+documents, which can be 50 long.
+
+| Action | Needs |
+| --- | --- |
+| Create in a folder, or a sub-folder | Write on the folder |
+| Create a sub-document | Write on the parent; Owner when the parent is private and in no folder |
+| Create in the private space or a teamspace | as today (workspace editor; teamspace editor) |
+| Move within one teamspace, or within folders of one owner | Write on the item, on the container it leaves and on the one it enters |
+| Move to another teamspace, another owner's folder or the private space | Owner on the item, and Write on the destination |
+| Delete a folder | Write on what contains it, or Owner on it |
+| Purge a document | Write on its container, or Owner on it |
+
+Write on one document alone therefore never lets anyone take it away from the
+others. Owner is needed to leave the scope because the move ends access for people
+who had it through that scope, and can make the caller the owner.
+
+- Source and destination must be in the same workspace: 422 otherwise. A
+  destination the caller cannot read answers 404.
+- Direct grants and links stay on the moved item. Inherited access is replaced by
+  that of the new place. The web app asks for confirmation when the container
+  changes: "People with access to X will lose it; people with access to Y will get
+  it."
+- A person who moves a private document into someone else's private folder gives
+  the document to that owner. The same dialog says so.
+- An owner grant on a single document gives the right to move it out. That is what
+  Owner means.
+- Sub-documents of the moved document that are in another container already stay
+  there, and keep their parent link.
+- The move, its sub-documents and the depth check run in one transaction that
+  first locks the workspace row, so that two concurrent moves cannot create a
+  cycle or exceed the limit. This needs one repository method
+  (`FolderRepository::relocate`, `DocumentRepository::relocate`); the port has no
+  transactions of its own.
+
+**Existing rows.** Migration 0024 sets `folder_id` on a sub-document when it is
+null, the parent has a folder, and both have the same teamspace and owner. No
+folder grant exists yet, so nobody's access changes. All other mismatches
+(a document whose teamspace differs from its folder's, or that sits in the private
+folder of someone else) are left alone and listed by the report of task 3.1.
+
+### D-5: Nesting limit
+
+Folders nest at most 10 deep (a top-level folder is level 1). Pyloros follows 16
+relationships. The longest path is document, 10 folders, teamspace, workspace and
+person, which is 13 steps; 14 folders would be the hard maximum, and the rest is
+room for one more kind of container. Creating or moving beyond the limit answers
+422. Deeper folders that exist already keep working, cannot grow, and are listed
+by the report. Reading walks at most 64 levels, so a damaged row cannot loop.
+
+### D-6: Folder grants
+
+```sql
+CREATE TABLE folder_grants (
+    folder_id  TEXT NOT NULL REFERENCES folders (id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL,
+    role       TEXT NOT NULL CHECK (role IN ('owner','editor','annotator','commenter','viewer')),
+    granted_by TEXT NOT NULL,
+    granted_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (folder_id, user_id)
+);
+CREATE INDEX folder_grants_by_user ON folder_grants (user_id);
+```
+
+Only an owner shares or sees who has access, as for documents. The private owner
+is not a grant and cannot be removed. Removing someone's grant leaves what they
+have by other ways, so the dialog must show it: `GET .../access` lists people with
+access and where it comes from.
+
+A document share covers that document and not its sub-documents, which is how
+document grants and links work today. To share a tree, share a folder.
+
+### D-7: Invitations are verified by the server
+
+`Directory` gets `find_member(org_id, user_id) -> Option<DirectoryUser>`.
+
+- Found and active: the grant is stored.
+- Not found or inactive: 422, "not a member of this organization". The answer is
+  the same for an unknown id, so it cannot be used to probe accounts.
+- The directory is unreachable, refuses the service token or is not configured:
+  503 `UpstreamUnavailable`, nothing stored. The other choice, accepting the id and
+  checking later, would break the rule that outsiders cannot be invited exactly
+  when nobody can tell.
+- A personal account without an organization: 422, since it has nobody to invite.
+
+The check applies when a person gets access or a higher role than the stored one.
+Lowering and removing never need the directory, so access can be cut during an
+outage.
+
+The upstream has no lookup by id, so the adapter pages through active members,
+200 at a time, up to 5,000. Past that it answers 503 rather than "not a member".
+Members seen in any directory answer, including the search the picker just made,
+are remembered for 60 s, so an invitation normally costs no extra request. Only
+members are remembered, never absence. An `id` filter upstream can replace the
+paging later without changing the port. An HTTP 404 for the organization, which
+the adapter reads as an empty list today, counts as unavailable here.
+
+It covers folder and document grants, and also workspace invites and teamspace
+members: checking only the first two would leave the larger doors open.
+
+Existing grants to people outside the organization stay valid and visible to the
+owner. Someone who leaves the organization signs in with another tenant, so
+workspace, teamspace and folder access stop; a document grant stays until the
+owner removes it, as today.
+
+### D-8: The client knows the level before the first edit
+
+- `GET /documents/{id}` and `GET /folders/{id}` return `role`.
+- The live connection sends a text message `{"type":"access","role":"viewer"}`
+  before the first document state, and again when the periodic check finds another
+  role. A role below Read closes the connection as today.
+- The web provider sends local state only after an `access` message of `editor` or
+  above. If none came before the first state, the server is an older one and the
+  role of the document response is used.
+- Until the role is known, and below `editor`, nothing in the page is editable:
+  title, text, gutter, "Add a block", drag, paste, slash menu, and no empty
+  paragraph is added to an empty document.
+- Edits made offline by someone who lost Write are not sent. They stay on screen
+  with a notice and a "Copy text" action, and are dropped on reload.
+
+The server check on every update stays. The client state is only for display.
+
+### D-9: Annotations
+
+```sql
+CREATE TABLE annotations (
+    id          TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL REFERENCES documents (id) ON DELETE CASCADE,
+    author_id   TEXT NOT NULL,
+    anchor      JSONB NOT NULL,
+    colour      TEXT NOT NULL,
+    note        TEXT,
+    created_at  TIMESTAMPTZ NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX annotations_by_document ON annotations (document_id, created_at, id);
+```
+
+An annotation is a highlight, with an optional note. Everyone who can read the
+document sees it, like comments. Annotators and above create; the author changes
+their own while still an annotator; the author or an owner deletes. Discussion
+stays in comments, so notes have no replies.
+
+**Anchor**
+
+```json
+{"block_id": "b1", "start": 12, "end": 27,
+ "quote": "selected source", "prefix": "up to 32 before", "suffix": "up to 32 after"}
+```
+
+Offsets count Unicode code points of `data.text`, the stored source with its inline
+markup, so Rust and the browser agree. A selection lies in one block and holds 1
+to 1,000 characters.
+
+On creation the server reads the block. The quote must be there: if it is not at
+`start` but occurs elsewhere in the block, the server stores the corrected
+offsets; if it does not occur, it answers 409 and the client selects again.
+
+**Finding the text again.** The client resolves anchors whenever blocks change:
+
+1. The quote at the stored offsets.
+2. Otherwise the quote elsewhere in the block, choosing the occurrence whose
+   surroundings match prefix and suffix best, then the nearest.
+3. Otherwise the text between prefix and suffix in that block, when both are there
+   in order and the gap is at most twice the quote's length. Shown as "text
+   changed". This keeps a highlight when a word inside it is corrected.
+4. Otherwise the quote in another block, only when the surroundings match and it is
+   the single match. This covers splitting and joining paragraphs.
+5. Otherwise the annotation is detached: listed in the side panel with its quote,
+   and never deleted by the system. Its author can attach it to a new selection.
+
+Nothing is written when an anchor resolves differently, so readers cause no writes
+and two people never race. The original anchor stays, which also makes undo and
+restoring a version re-attach it. Resolution is a pure function with a shared set
+of test cases.
+
+*Alternatives.* Marks inside the CRDT need Write. Yjs relative positions need the
+text to be `Y.Text`, which would mean converting every document.
+
+**Display.** The highlight is painted over the rendered text through a map from
+source offsets to rendered nodes, produced by the inline renderer. It is a
+display layer: no change to block data. The map also turns a selection in a
+read-only rendered block into source offsets, which today's selection menu cannot.
+
+**Live refresh.** After a change the use case publishes a control frame with
+`{"type":"annotations_changed"}` on the document's channel, without the note.
+Clients then fetch the list again. Older clients ignore unknown messages.
+
+Limits: note 8 KiB, 1,000 annotations per document, colours `yellow`, `green`,
+`blue`, `pink`. Copies, templates and exports do not carry annotations; purging a
+document deletes them.
+
+### D-10: One evaluation, for one or many
+
+`AccessControl::document_roles(caller, &[Document]) -> Vec<Option<Role>>` runs at
+most five queries for any number of documents, and `document_role` calls it with
+one:
+
+1. workspace roles of the caller (`= ANY`)
+2. teamspace roles
+3. document grants
+4. usable opened links
+5. folders above the documents' folders, in one recursive query that also returns
+   the caller's grants and the private owner
+
+`folder_roles` uses 1, 2 and 5. Combining the rows is a pure function in the
+domain crate, which the next change also uses to compare answers. Lists, search,
+trash, children, links, favourites and shared-with-me use the bulk form. Loops
+over `document_role` are removed. Batches are 500 ids.
+
+Full-text and title search ask for candidates in batches until the page is full
+or 1,000 candidates were looked at, so hidden matches do not leave a page short.
+
+### D-11: Files of a document
+
+`GET /documents/{id}/files/{file_id}` needs Read on the document, and that its
+stored blocks refer to that file; otherwise 404. `POST /documents/{id}/files`
+needs Write on the document and stores the file in its workspace. The workspace
+endpoints stay. The web app loads and uploads through the document, translating
+the stored workspace address, so existing documents need no rewrite.
+
+Someone with Write could add a reference to a file of the workspace whose id they
+know. Ids are random and only seen by people who could open the file, so this is
+accepted. The check reads the blocks, so its answer is kept for 30 s per document
+and file.
+
+### D-12: What a person with only a share sees
+
+- "Shared with me" lists shared folders (topmost ones only) and documents with a
+  direct share or usable link. A document reached through a shared folder is found
+  in that folder and not listed twice.
+- The breadcrumb starts at the first element the caller can read. Names of folders
+  above a shared one are not returned.
+- Pages of a workspace where the caller has no role show the shared items, and do
+  not ask for its tree and trash.
+- Workspace search, chat and the knowledge base keep needing a workspace role.
+
+## HTTP contract
+
+All paths start with `/api/v1`. Errors keep the form `{"error","detail"}`: 401, 403
+`NotAuthorized`, 404 `NotFound`, 409 `Conflict`, 422 `ValidationFailed`, 503
+`UpstreamUnavailable`. An item the caller cannot read answers as today for
+documents. `role` is one of `viewer`, `commenter`, `annotator`, `editor`, `owner`.
+
+| Request | Needs | Answer |
+| --- | --- | --- |
+| `GET /folders/{id}` | Read | 200 folder with `role`, `owner_id` |
+| `GET /folders/{id}/folders` | Read | 200 `[folder]`, direct children |
+| `GET /folders/{id}/documents` | Read | as today |
+| `GET /folders/{id}/grants` | Owner | 200 `[{user_id, role, granted_by, granted_at}]`, oldest first |
+| `POST /folders/{id}/grants` `{user_id, role}` | Owner | 201 grant; repeating changes the role; 422 not a member; 503 directory |
+| `DELETE /folders/{id}/grants/{user_id}` | Owner | 204; 404 when there is none |
+| `GET /folders/{id}/access`, `GET /documents/{id}/access` | Owner | 200 `[{user_id, role, sources: [{kind, id, name, role}]}]` |
+| `POST /folders/{id}/location` `{parent_folder_id?, teamspace_id?}` | D-4 | 200 folder; neither field: private space; both: 422 |
+| `POST /documents/{id}/location` `{folder_id?, teamspace_id?}` | D-4 | as today, with the new checks |
+| `POST /workspaces/{id}/documents` with `folder_id` | D-4 | 201 document; a `teamspace_id` that differs from the folder's: 422 |
+| `POST /documents/{id}/grants` | Owner | as today, plus 422 not a member and 503 directory |
+| `GET /documents/{id}` | Read | adds `role`, `owner_id` |
+| `GET /shared/folders` | signed in | 200 `[folder with role]` |
+| `GET /documents/{id}/files/{file_id}` | Read | 200 bytes; 404 |
+| `POST /documents/{id}/files` | Write | 201, as the workspace upload |
+| `GET /documents/{id}/annotations` | Read | 200 `[annotation]`, oldest first |
+| `POST /documents/{id}/annotations` `{anchor, colour, note?}` | Annotate | 201; 409 quote not found; 422 limits |
+| `PATCH /documents/{id}/annotations/{aid}` `{colour?, note?, anchor?}` | author with Annotate | 200; `note: null` clears it |
+| `DELETE /documents/{id}/annotations/{aid}` | author, or Owner | 204 |
+
+`sources.kind` is `workspace`, `teamspace`, `folder`, `document`, `private_owner`
+or `link`. `name` is null when the caller cannot read that source. The folder
+object is today's plus `owner_id`, and `role` where stated. List responses other
+than shared folders do not carry `role`.
+
+An annotation is `{id, document_id, author_id, anchor, colour, note, created_at,
+updated_at}`.
+
+## Risks / Trade-offs
+
+- [People gain access when lowering ends] → report first, and a separate pull
+  request that needs the product owner's agreement.
+- [Directory outage blocks new shares] → accepted as the meaning of "cannot be
+  invited"; removing and lowering still work.
+- [Moving out of a teamspace now needs Owner, where Editor was enough] → product
+  owner decision; it can be relaxed for teamspaces alone.
+- [A heavily rewritten paragraph detaches annotations] → visible with their quote,
+  and attachable by hand.
+- [Widening role checks locks three small tables for a moment] → `NOT VALID` then
+  `VALIDATE` is not needed at this size; check row counts first.
+- [The recursive query on every check] → indexed by primary key, at most 10 steps;
+  measure `document_roles` for 1 and 500 documents before and after.
+
+## Migration Plan
+
+1. `0023_annotator_role.sql`, `0024_item_owners.sql`, `0025_folder_grants.sql`,
+   `0026_annotations.sql`, each with the pull request that needs it. Renumber if
+   others land first.
+2. Each step can be rolled back by deploying the previous version; columns and
+   tables stay unused. Two exceptions: `annotator` rows (D-1), and the previous
+   version ignores `folder_grants`, so people lose shared folders until the new
+   version is back. It never shows more than it should, except that private items
+   are again judged by `created_by`.
+3. Going back to the retired Python backend ends with the first migration after
+   0021, as `docs/deployment.md` says.
+
+## Open Questions
+
+- Decision 1 (end of lowering grants) must be answered before pull request 2.
+- Decision 2 (who may move items out) must be answered before pull request 3.
+- Decision 3 (outside people who already have access; workspace invites) must be
+  answered before pull request 4.
