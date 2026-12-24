@@ -766,7 +766,7 @@ async fn a_grant_that_an_outsider_holds_gives_nothing() {
 
 /// Memberships from before someone changed organization stay stored.
 #[tokio::test]
-async fn only_a_document_grant_counts_in_another_organization() {
+async fn no_role_counts_in_another_organization() {
     let world = World::default();
     let (workspace, document) = setup(&world).await;
     let private = world.document(&workspace, "Private").await;
@@ -776,17 +776,6 @@ async fn only_a_document_grant_counts_in_another_organization() {
     assert_eq!(role(outsider(), &document).await, None);
     let alice_elsewhere = caller("alice", "globex");
     assert_eq!(role(alice_elsewhere, &private).await, None);
-
-    let grant = DocumentGrant {
-        document_id: document.id.clone(),
-        user_id: outsider().user_id,
-        role: Role::Commenter,
-        granted_at: world.clock.now(),
-    };
-    world.memberships.add_document_grant(&grant).await.unwrap();
-    assert_eq!(role(outsider(), &document).await, Some(Role::Commenter));
-    let shared = world.sharing.list_shared_with_me(&outsider()).await;
-    assert_eq!(ids(&shared.unwrap()), [&document.id]);
 }
 
 struct UnreachableDirectory;
@@ -917,7 +906,7 @@ async fn a_role_is_raised_only_for_an_active_member() {
 
 /// Regression: an owner of another organization could bring in people from there.
 #[tokio::test]
-async fn an_owner_from_outside_gives_nobody_more_access() {
+async fn an_owner_from_outside_changes_nobodys_access() {
     let users = |ids: &[&str]| ids.iter().copied().map(person).collect::<Vec<_>>();
     let directory = MemoryDirectory(HashMap::from([
         ("acme".to_owned(), users(&["alice", "bob"])),
@@ -940,10 +929,10 @@ async fn an_owner_from_outside_gives_nobody_more_access() {
             .grant_on_document(&zed, &document.id, user.into(), role)
             .await
     };
-    assert_fails!(grant("yan", Role::Viewer).await, ValidationFailed);
-    assert_fails!(grant("bob", Role::Owner).await, ValidationFailed);
-    // What they could do otherwise is not decided yet and stays.
-    grant("bob", Role::Viewer).await.unwrap();
+    assert_fails!(grant("yan", Role::Viewer).await, NotFound);
+    for role in [Role::Owner, Role::Viewer] {
+        assert_fails!(grant("bob", role).await, NotFound);
+    }
 }
 
 #[tokio::test]

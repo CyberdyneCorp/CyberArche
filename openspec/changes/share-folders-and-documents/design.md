@@ -229,12 +229,9 @@ Rules that follow from this:
 - An owner cannot lower their own grant. Another owner can.
 - The access list shows what is stored: members of the workspace and teamspace when
   the item is in one, grants, private owners and usable opened links. It cannot tell
-  who has left the organization meanwhile, or opened a link from another one, so such
-  a person can be listed although the source gives them nothing. Only a direct grant
-  works from another organization.
-- `GET /documents/{id}/access` finds documents of the caller's organization only. An
-  owner from outside, who holds a grant from earlier, gets 404 and does not learn who
-  works there.
+  who has left the organization meanwhile, or holds a grant or link from another one,
+  so such a person can be listed although the source gives them nothing.
+- `GET /documents/{id}/access` finds documents of the caller's organization only.
 
 A document share covers that document and not its sub-documents, which is how
 document grants and links work today. To share a tree, share a folder.

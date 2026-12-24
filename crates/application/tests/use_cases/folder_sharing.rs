@@ -522,7 +522,7 @@ async fn members_of_the_teamspace_are_sources_of_access() {
     assert_eq!(names, ["Doc"]);
 }
 
-/// An outsider with an owner grant from earlier keeps it, and learns nothing new.
+/// An outsider with an owner grant from earlier has nothing through it.
 #[tokio::test]
 async fn an_owner_from_outside_does_not_see_who_has_access() {
     let shared = Shared::new().await;
@@ -530,7 +530,7 @@ async fn an_owner_from_outside_does_not_see_who_has_access() {
     shared.world.grant(document, &bob(), Role::Owner).await;
     let elsewhere = bob_other_tenant();
     let role = shared.role(&elsewhere, document).await;
-    assert_eq!(role, Some(Role::Owner));
+    assert_eq!(role, None);
     let access = &shared.world.access_list;
     let listed = access.for_document(&elsewhere, &document.id).await;
     assert_fails!(listed, NotFound);

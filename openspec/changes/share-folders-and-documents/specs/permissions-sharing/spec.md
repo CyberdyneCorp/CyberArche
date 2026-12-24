@@ -195,7 +195,7 @@ directory.
 #### Scenario: An owner of another organization
 - **GIVEN** a user of another organization who holds an `owner` grant on a document
 - **WHEN** they invite someone of their own organization
-- **THEN** the system SHALL answer with a validation error
+- **THEN** the system SHALL answer as for a document that does not exist
 
 #### Scenario: Personal account
 - **WHEN** a user without an organization invites someone
