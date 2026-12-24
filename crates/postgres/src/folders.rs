@@ -1,11 +1,12 @@
 use crate::PostgresFolders;
-use crate::database::{Columns, Record, Statement, all_in, commit, execute_in, lock_moves};
+use crate::database::{Columns, Record, Statement, all_in, commit, execute_in, lock_moves, texts};
 use anyhow::Context;
 use async_trait::async_trait;
 use cyberarche_application::AppResult;
 use cyberarche_application::ports::folders::FolderRepository;
-use cyberarche_domain::folders::Folder;
+use cyberarche_domain::folders::{Folder, GrantedFolder};
 use cyberarche_domain::ids::{FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
+use cyberarche_domain::memberships::FolderGrant;
 use cyberarche_domain::placement::{FolderMove, Scope};
 use sqlx::query;
 
@@ -25,6 +26,27 @@ impl Record for Folder {
             created_at: row.get("created_at")?,
             teamspace_id: row.optional_id("teamspace_id")?,
             parent_folder_id: row.optional_id("parent_folder_id")?,
+        })
+    }
+}
+
+impl Record for GrantedFolder {
+    fn read(row: &Columns) -> AppResult<Self> {
+        Ok(Self {
+            folder: Folder::read(row)?,
+            grant: row.optional_role("granted_role")?,
+        })
+    }
+}
+
+impl Record for FolderGrant {
+    fn read(row: &Columns) -> AppResult<Self> {
+        Ok(Self {
+            folder_id: row.id("folder_id")?,
+            user_id: row.id("user_id")?,
+            role: row.role()?,
+            granted_by: row.id("granted_by")?,
+            granted_at: row.get("granted_at")?,
         })
     }
 }
@@ -138,5 +160,77 @@ impl FolderRepository for PostgresFolders {
         let delete = delete.bind(id.as_str()).bind(tenant.as_str());
         self.0.execute(delete).await?;
         Ok(())
+    }
+
+    async fn with_above(
+        &self,
+        tenant: &TenantId,
+        folders: &[FolderId],
+        user: &UserId,
+    ) -> AppResult<Vec<GrantedFolder>> {
+        if folders.is_empty() {
+            return Ok(Vec::new());
+        }
+        // UNION drops folders that were found before, so a cycle ends too. Joining
+        // folders and grants after a recursion over ids alone was measured to be much
+        // slower on a large table.
+        let select = query(
+            "WITH RECURSIVE above AS (
+                 SELECT * FROM folders WHERE id = ANY($1) AND tenant_id = $2
+                 UNION
+                 SELECT f.* FROM folders f JOIN above ON f.id = above.parent_folder_id
+                 WHERE f.tenant_id = $2
+             )
+             SELECT above.*, (
+                 SELECT role FROM folder_grants g
+                 WHERE g.folder_id = above.id AND g.user_id = $3
+             ) AS granted_role
+             FROM above",
+        );
+        let select = select.bind(texts(folders)).bind(tenant.as_str());
+        self.0.all(select.bind(user.as_str())).await
+    }
+
+    async fn add_grant(&self, grant: &FolderGrant) -> AppResult<()> {
+        let upsert = query(
+            "INSERT INTO folder_grants (folder_id, user_id, role, granted_by, granted_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (folder_id, user_id) DO UPDATE
+                 SET role = EXCLUDED.role, granted_by = EXCLUDED.granted_by,
+                     granted_at = EXCLUDED.granted_at",
+        )
+        .bind(grant.folder_id.as_str())
+        .bind(grant.user_id.as_str())
+        .bind(grant.role.as_str())
+        .bind(grant.granted_by.as_str())
+        .bind(grant.granted_at);
+        self.0.execute(upsert).await?;
+        Ok(())
+    }
+
+    async fn grant(&self, folder: &FolderId, user: &UserId) -> AppResult<Option<FolderGrant>> {
+        let select = query("SELECT * FROM folder_grants WHERE folder_id = $1 AND user_id = $2");
+        let select = select.bind(folder.as_str()).bind(user.as_str());
+        self.0.first(select).await
+    }
+
+    async fn list_grants(&self, folders: &[FolderId]) -> AppResult<Vec<FolderGrant>> {
+        let select = query(
+            "SELECT * FROM folder_grants
+             WHERE folder_id = ANY($1) ORDER BY granted_at, user_id",
+        );
+        self.0.all(select.bind(texts(folders))).await
+    }
+
+    async fn grants_for_user(&self, user: &UserId) -> AppResult<Vec<FolderGrant>> {
+        let select =
+            query("SELECT * FROM folder_grants WHERE user_id = $1 ORDER BY granted_at DESC");
+        self.0.all(select.bind(user.as_str())).await
+    }
+
+    async fn remove_grant(&self, folder: &FolderId, user: &UserId) -> AppResult<bool> {
+        let delete = query("DELETE FROM folder_grants WHERE folder_id = $1 AND user_id = $2");
+        let delete = delete.bind(folder.as_str()).bind(user.as_str());
+        Ok(self.0.execute(delete).await? > 0)
     }
 }

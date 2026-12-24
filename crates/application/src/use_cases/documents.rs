@@ -10,7 +10,7 @@ use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::use_cases::placement::{Leaving, Placement, Target};
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
-use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId};
+use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
 use cyberarche_domain::placement::{Container, DocumentMove};
 use std::collections::{HashMap, HashSet};
@@ -39,6 +39,10 @@ impl PathCrumb {
             id: id.to_owned(),
             label: label.to_owned(),
         }
+    }
+
+    fn folder(folder: &Folder) -> Self {
+        Self::new("folder", folder.id.as_str(), &folder.name)
     }
 
     fn document(document: &Document) -> Self {
@@ -221,13 +225,19 @@ impl DocumentUseCases {
     }
 
     /// The breadcrumb, outermost first: workspace, teamspace, folders, ancestor
-    /// documents, then the document itself. Folders and ancestors that the caller
-    /// may not view are left out.
+    /// documents, then the document itself. What the caller may not view is left out.
     pub async fn path(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Vec<PathCrumb>> {
         let document = self.with_role(caller, id, Role::Viewer).await?;
         let tenant = &caller.tenant_id;
         let mut crumbs = Vec::new();
-        if let Some(workspace) = self.workspaces.get(tenant, &document.workspace_id).await? {
+        let workspace = &document.workspace_id;
+        if self
+            .access
+            .workspace_role(caller, workspace)
+            .await?
+            .is_some()
+            && let Some(workspace) = self.workspaces.get(tenant, workspace).await?
+        {
             crumbs.push(PathCrumb::new(
                 "workspace",
                 workspace.id.as_str(),
@@ -235,6 +245,11 @@ impl DocumentUseCases {
             ));
         }
         if let Some(id) = &document.teamspace_id
+            && self
+                .access
+                .inherited_role(caller, workspace, id)
+                .await?
+                .is_some()
             && let Some(teamspace) = self.teamspaces.get(tenant, id).await?
         {
             crumbs.push(PathCrumb::new(
@@ -243,14 +258,9 @@ impl DocumentUseCases {
                 &teamspace.name,
             ));
         }
-        let folders = self
-            .folder_chain(tenant, document.folder_id.clone())
-            .await?;
-        for folder in &folders {
-            if self.access.folder_role(caller, folder).await?.is_some() {
-                crumbs.push(PathCrumb::new("folder", folder.id.as_str(), &folder.name));
-            }
-        }
+        let folders = self.folder_chain(caller, document.folder_id.as_ref());
+        let folders = folders.await?;
+        crumbs.extend(folders.iter().map(PathCrumb::folder));
         let ancestry = Ancestry::load(&*self.documents, &[&document]).await?;
         let ancestors = ancestry.of(&document).into_iter().cloned().collect();
         let ancestors = self.access.visible(caller, ancestors).await?;
@@ -259,21 +269,19 @@ impl DocumentUseCases {
         Ok(crumbs)
     }
 
+    /// The folder and those that contain it, the outermost first, without those that
+    /// the caller may not view.
     async fn folder_chain(
         &self,
-        tenant: &TenantId,
-        mut next: Option<FolderId>,
+        caller: &CallerContext,
+        folder: Option<&FolderId>,
     ) -> AppResult<Vec<Folder>> {
-        let mut chain = Vec::new();
-        while let Some(id) = next.take().filter(|_| chain.len() < MAX_CHAIN) {
-            let Some(folder) = self.folders.get(tenant, &id).await? else {
-                break;
-            };
-            next.clone_from(&folder.parent_folder_id);
-            chain.push(folder);
-        }
+        let innermost: Vec<_> = folder.cloned().into_iter().collect();
+        let above = self.access.folders_above(caller, &innermost).await?;
+        let chain = above.chain(folder).take(MAX_CHAIN);
+        let mut chain: Vec<_> = chain.map(|item| item.folder.clone()).collect();
         chain.reverse();
-        Ok(chain)
+        self.access.visible_folders(caller, chain).await
     }
 
     /// The children that the caller may view.

@@ -83,9 +83,17 @@ impl Columns {
     }
 
     pub fn role(&self) -> AppResult<Role> {
-        let role: String = self.get("role")?;
-        Ok(Role::parse(&role).ok_or_else(|| anyhow!("unknown stored role {role}"))?)
+        parse_role(&self.get::<String>("role")?)
     }
+
+    pub fn optional_role(&self, name: &str) -> AppResult<Option<Role>> {
+        let role: Option<String> = self.get(name)?;
+        role.as_deref().map(parse_role).transpose()
+    }
+}
+
+fn parse_role(role: &str) -> AppResult<Role> {
+    Ok(Role::parse(role).ok_or_else(|| anyhow!("unknown stored role {role}"))?)
 }
 
 /// Runs `statement` as part of `transaction`.

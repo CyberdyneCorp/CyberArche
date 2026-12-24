@@ -49,8 +49,9 @@ fn bob() -> CallerContext {
     CallerContext::new("bob", "acme")
 }
 
-/// For each number a teamspace with a live and a trashed document, and a private
-/// document that bob has a grant on and a link to, below one hidden from him.
+/// For each number a teamspace with a live and a trashed document, a private
+/// document that bob has a grant on and a link to, below one hidden from him, and a
+/// private folder shared with him, with a folder and in that a document.
 fn rows(count: usize) -> String {
     let document = |id: &str, parent: &str, teamspace: &str, trashed: bool| {
         format!(
@@ -89,6 +90,18 @@ fn rows(count: usize) -> String {
          SELECT 'link-' || n, 'shared-' || n, 'comment', 'alice', now() FROM numbers;
          INSERT INTO share_link_openings (share_link_id, document_id, user_id, opened_at)
          SELECT 'link-' || n, 'shared-' || n, 'bob', now() FROM numbers;
+         INSERT INTO folders (id, workspace_id, tenant_id, name, created_by, owner_id,
+             created_at, parent_folder_id)
+         SELECT kind || n, 'ws', 'acme', kind, 'alice', 'alice', now(),
+             CASE kind WHEN 'inner-' THEN 'outer-' || n END
+         FROM numbers, unnest(ARRAY['outer-', 'inner-']) AS kind;
+         INSERT INTO folder_grants (folder_id, user_id, role, granted_by, granted_at)
+         SELECT 'outer-' || n, 'bob', 'viewer', 'alice', now() FROM numbers;
+         INSERT INTO documents (id, workspace_id, tenant_id, title, position, created_by,
+             owner_id, created_at, updated_at, folder_id)
+         SELECT 'filed-' || n, 'ws', 'acme', 'Plan filed', n, 'alice', 'alice',
+             now(), now(), 'inner-' || n
+         FROM numbers;
          COMMIT;",
         documents.concat()
     )
@@ -144,6 +157,10 @@ async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
     note("favorites", found.unwrap().len());
     let found = cases.sharing.list_shared_with_me(&bob).await;
     note("shared with me", found.unwrap().len());
+    let found = cases.folders.list_for_workspace(&bob, &workspace).await;
+    note("folders", found.unwrap().len());
+    let found = cases.folder_sharing.list_shared_with_me(&bob).await;
+    note("shared folders", found.unwrap().len());
     let target = DocumentId::from("team-1");
     let found = cases.links.backlinks(&bob, &target).await;
     note("backlinks", found.unwrap().len());
@@ -162,6 +179,6 @@ async fn the_number_of_queries_does_not_depend_on_the_number_of_documents() {
         assert_eq!(queries, queries_for_more, "{list}");
         assert_eq!(few * 200, *more, "{list}");
     }
-    // Grants, workspaces, teamspaces and links.
-    assert_eq!(one[0], ("roles", 2, 4));
+    // Grants, workspaces, teamspaces, folders and links.
+    assert_eq!(one[0], ("roles", 3, 5));
 }

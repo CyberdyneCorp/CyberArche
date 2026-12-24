@@ -118,6 +118,19 @@ impl ShareLinkRepository for PostgresShareLinks {
         self.0.all(select).await
     }
 
+    async fn openings_for_document(
+        &self,
+        document: &DocumentId,
+    ) -> AppResult<Vec<ShareLinkOpening>> {
+        let select = query(
+            "SELECT link.*, opening.user_id, opening.opened_at
+             FROM share_link_openings opening
+             JOIN share_links link ON link.id = opening.share_link_id
+             WHERE opening.document_id = $1 ORDER BY opening.opened_at, opening.user_id",
+        );
+        self.0.all(select.bind(document.as_str())).await
+    }
+
     async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>> {
         let select = query(
             "SELECT link.*, opening.user_id, opening.opened_at

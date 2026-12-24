@@ -19,7 +19,43 @@ fn team(workspace: Option<Role>, teamspace: Option<Role>) -> Place {
 }
 
 fn access(place: Place, grant: Option<Role>, link: Option<Role>) -> Option<Role> {
-    DocumentAccess { place, grant, link }.role()
+    let folders = None;
+    DocumentAccess {
+        place,
+        folders,
+        grant,
+        link,
+    }
+    .role()
+}
+
+/// Every other source together with a role on a folder above the document.
+#[test]
+fn the_stronger_of_a_folder_and_another_source_counts() {
+    let with = |place, grant, link, folder| {
+        let folders = Some(folder);
+        let access = DocumentAccess {
+            place,
+            folders,
+            grant,
+            link,
+        };
+        access.role()
+    };
+    let none = team(None, None);
+    for folder in ROLES {
+        assert_eq!(with(none, None, None, folder), Some(folder));
+        let owned = Place::Private { is_owner: true };
+        assert_eq!(with(owned, None, None, folder), Some(Role::Owner));
+        for other in ROLES {
+            let expected = Some(folder.max(other));
+            let some = Some(other);
+            assert_eq!(with(team(some, None), None, None, folder), expected);
+            assert_eq!(with(team(None, some), None, None, folder), expected);
+            assert_eq!(with(none, some, None, folder), expected);
+            assert_eq!(with(none, None, some, folder), expected);
+        }
+    }
 }
 
 #[test]

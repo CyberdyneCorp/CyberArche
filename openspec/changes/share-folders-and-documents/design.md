@@ -207,6 +207,24 @@ is not a grant and cannot be removed. Removing someone's grant leaves what they
 have by other ways, so the dialog must show it: `GET .../access` lists people with
 access and where it comes from.
 
+Rules that follow from this:
+
+- Folders are found in the caller's organization only, so a grant ends when a person
+  changes organization, and never reaches a document of another one.
+- Owning a private folder gives Owner on everything inside, also on items of others
+  that were misplaced there before 0025. The report of task 3.1 lists them.
+- A grant on a folder in a teamspace adds to the roles of that teamspace, like a
+  document grant.
+- An owner cannot lower their own grant. Another owner can.
+- The access list shows what is stored: members of the workspace and teamspace when
+  the item is in one, grants, private owners and usable opened links. It cannot tell
+  who has left the organization meanwhile, or opened a link from another one, so such
+  a person can be listed although the source gives them nothing. Only a direct grant
+  works from another organization.
+- `GET /documents/{id}/access` finds documents of the caller's organization only. An
+  owner from outside, who holds a grant from earlier, gets 404 and does not learn who
+  works there.
+
 A document share covers that document and not its sub-documents, which is how
 document grants and links work today. To share a tree, share a folder.
 
@@ -390,7 +408,8 @@ one:
 5. folders above the documents' folders, in one recursive query that also returns
    the caller's grants and the private owner
 
-Pull request 1 has the first four; the folders come with their grants. Links are
+Pull request 1 has the first four; the folders come with their grants. Folders are
+only asked for when a document has one. Links are
 only asked for where they could add to the role. `folder_roles` uses 1, 2 and 5.
 
 Combining the rows is a pure function in the domain crate, `DocumentAccess::role`,
@@ -403,6 +422,18 @@ batches, as batches would make the number of queries grow with the list.
 Two things still grow, and neither decides access: full-text search and backlinks
 read the content of each document they look into, and shared-with-me asks once per
 level of parent documents.
+
+Measured for `document_roles` with a release build, a local PostgreSQL 200 times
+each, 50,000 folders in chains of 10 and a grant on the outermost (median, 95th
+percentile):
+
+| Documents | In no folder | All in one folder, 10 deep | Each in its own chain of 10 |
+|---|---|---|---|
+| 1 | 0.1 ms, 0.2 ms | 0.4 ms, 0.5 ms | |
+| 500 | 0.3 ms, 0.4 ms | 0.5 ms, 0.7 ms | 21 ms, 26 ms |
+
+The last case reads 5,000 folders. A list from few folders costs little more than one
+from none.
 
 Title search across workspaces asks for candidates in batches until the page is
 full or 1,000 candidates were looked at, so hidden matches do not leave a page
@@ -419,16 +450,20 @@ the stored workspace address, so existing documents need no rewrite.
 
 Someone with Write could add a reference to a file of the workspace whose id they
 know. Ids are random and only seen by people who could open the file, so this is
-accepted. The check reads the blocks, so its answer is kept for 30 s per document
-and file.
+accepted. The check reads the blocks, so a reference that was found is kept for 30 s
+per document and file. That it is missing is not kept, since the block of an image
+that was just uploaded may be stored a moment later. Access to the document is
+checked on every request.
 
 ### D-12: What a person with only a share sees
 
 - "Shared with me" lists shared folders (topmost ones only) and documents with a
   direct share or usable link. A document reached through a shared folder is found
   in that folder and not listed twice.
-- The breadcrumb starts at the first element the caller can read. Names of folders
-  above a shared one are not returned.
+- The breadcrumb leaves out everything the caller cannot read: the workspace without
+  a role in it, the teamspace, folders above a shared one, and parent documents.
+- A mention notifies a person of the document's organization who can read the
+  document, whatever gives them access.
 - Pages of a workspace where the caller has no role show the shared items, and do
   not ask for its tree and trash.
 - Workspace search, chat and the knowledge base keep needing a workspace role.
@@ -484,7 +519,7 @@ updated_at}`.
 - [Widening role checks locks three small tables for a moment] → `NOT VALID` then
   `VALIDATE` is not needed at this size; check row counts first.
 - [The recursive query on every check] → indexed by primary key, at most 10 steps;
-  measure `document_roles` for 1 and 500 documents before and after.
+  measured in D-10.
 
 ## Migration Plan
 

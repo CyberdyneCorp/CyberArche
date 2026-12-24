@@ -22,6 +22,7 @@ mod connectors;
 mod document_import;
 mod documents;
 mod files;
+mod folder_sharing;
 mod folders;
 mod google_workspace;
 mod health;

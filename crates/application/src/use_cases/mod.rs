@@ -1,5 +1,6 @@
 //! Use cases, one module per capability.
 
+pub mod access_list;
 pub mod agent;
 pub mod agent_persona;
 pub mod annotations;
@@ -12,6 +13,7 @@ pub mod document_import;
 pub mod documents;
 pub mod excalidraw_scene;
 pub mod files;
+pub mod folder_sharing;
 pub mod folders;
 pub mod google_workspace;
 pub mod knowledge;

@@ -37,6 +37,7 @@ use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::ports::templates::TemplateRepository;
 use crate::ports::web_media::WebMedia;
+use crate::use_cases::access_list::AccessListUseCases;
 use crate::use_cases::agent::AgentUseCases;
 use crate::use_cases::agent_persona::AgentPersonaUseCases;
 use crate::use_cases::annotations::AnnotationUseCases;
@@ -46,7 +47,8 @@ use crate::use_cases::collections::CollectionUseCases;
 use crate::use_cases::connectors::ConnectorUseCases;
 use crate::use_cases::document_import::ImportUseCases;
 use crate::use_cases::documents::DocumentUseCases;
-use crate::use_cases::files::FileUseCases;
+use crate::use_cases::files::{FileReferences, FileUseCases};
+use crate::use_cases::folder_sharing::FolderSharingUseCases;
 use crate::use_cases::folders::FolderUseCases;
 use crate::use_cases::google_workspace::GoogleWorkspaceUseCases;
 use crate::use_cases::knowledge::KnowledgeUseCases;
@@ -191,6 +193,8 @@ pub struct UseCases {
     pub collections: Arc<CollectionUseCases>,
     pub collection_reminders: CollectionReminderUseCases,
     pub folders: FolderUseCases,
+    pub folder_sharing: FolderSharingUseCases,
+    pub access_list: AccessListUseCases,
     pub files: FileUseCases,
     pub links: LinksUseCases,
     pub search: Arc<SearchUseCases>,
@@ -221,6 +225,7 @@ impl Core {
             rows.memberships.clone(),
             rows.teamspaces.clone(),
             rows.share_links.clone(),
+            rows.folders.clone(),
             services.clock.clone(),
         );
         let placement = Placement {
@@ -450,6 +455,24 @@ impl UseCases {
                 dispatcher: dispatcher.clone(),
                 ids: ids.clone(),
             },
+            folder_sharing: FolderSharingUseCases {
+                folders: rows.folders.clone(),
+                placement: placement.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+                org_directory,
+            },
+            access_list: AccessListUseCases {
+                documents: rows.documents.clone(),
+                folders: rows.folders.clone(),
+                workspaces: rows.workspaces.clone(),
+                memberships: rows.memberships.clone(),
+                teamspaces: rows.teamspaces.clone(),
+                share_links: rows.share_links.clone(),
+                placement: placement.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+            },
             folders: FolderUseCases {
                 folders: rows.folders.clone(),
                 documents: rows.documents.clone(),
@@ -460,8 +483,12 @@ impl UseCases {
             },
             files: FileUseCases {
                 blobs: services.blobs.clone(),
+                documents: rows.documents.clone(),
+                realtime: realtime.clone(),
                 access: access.clone(),
+                clock: clock.clone(),
                 ids: ids.clone(),
+                references: FileReferences::default(),
             },
             links: LinksUseCases {
                 documents: rows.documents.clone(),

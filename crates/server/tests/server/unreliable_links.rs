@@ -56,6 +56,13 @@ impl ShareLinkRepository for UnreliableLinks {
         }
     }
 
+    async fn openings_for_document(
+        &self,
+        document: &DocumentId,
+    ) -> AppResult<Vec<ShareLinkOpening>> {
+        self.stored.openings_for_document(document).await
+    }
+
     async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>> {
         self.stored.openings_for_user(user).await
     }

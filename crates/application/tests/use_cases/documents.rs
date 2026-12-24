@@ -455,11 +455,8 @@ async fn path_leaves_out_what_the_caller_may_not_view() {
         world.grant(shared, &bob(), Role::Viewer).await;
     }
     let crumbs = documents.path(&bob(), &child.id).await.unwrap();
-    let expected = [
-        ("workspace", "Docs"),
-        ("document", "Open top"),
-        ("document", "Child"),
-    ];
+    // The workspace neither, since bob has no role in it.
+    let expected = [("document", "Open top"), ("document", "Child")];
     assert_eq!(labels(&crumbs), expected);
     let all = documents.path(&alice(), &child.id).await.unwrap();
     assert_eq!(all.len(), 5);

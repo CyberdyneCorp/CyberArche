@@ -49,7 +49,7 @@ Current behavior is spec-driven; each item below maps to a capability under
   **search** (⌘K), and **workspace chat** (Q&A grounded in the workspace).
 - **Collaboration** — realtime CRDT editing, live cursors/presence, comments,
   **version history** with diff/restore, sharing & permissions (Owner/Editor/
-  Commenter/Viewer + shareable links), teamspaces, folders, favorites, and a
+  Commenter/Viewer on workspaces, teamspaces, folders and documents + shareable links), teamspaces, folders, favorites, and a
   **breadcrumb path** (workspace / teamspace / folder / parent documents) for
   navigating an open document's location.
 - **Notifications** — an in-app inbox with per-user preferences, delivery

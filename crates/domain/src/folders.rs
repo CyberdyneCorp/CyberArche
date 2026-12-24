@@ -3,6 +3,7 @@
 
 use crate::error::{DomainError, DomainResult};
 use crate::ids::{FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
+use crate::memberships::Role;
 use crate::placement::{Container, Scope};
 use crate::text::valid_name;
 use chrono::{DateTime, Utc};
@@ -11,8 +12,8 @@ use std::collections::HashSet;
 pub const MAX_NAME_LENGTH: usize = 120;
 /// How deep folders may nest; a folder in no other is at level 1.
 pub const MAX_DEPTH: usize = 10;
-/// Where counting levels ends, so that damaged rows cannot hang it.
-const MAX_WALK: usize = 64;
+/// Where following parents ends, so that damaged rows cannot hang it.
+pub const MAX_WALK: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
@@ -72,6 +73,21 @@ impl Folder {
     pub fn rename(mut self, name: &str) -> DomainResult<Self> {
         self.name = valid_name("folder", name, MAX_NAME_LENGTH)?;
         Ok(self)
+    }
+}
+
+/// A folder with the grant that a user has on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrantedFolder {
+    pub folder: Folder,
+    pub grant: Option<Role>,
+}
+
+impl GrantedFolder {
+    /// What the folder itself gives the user on it and on all that is inside.
+    pub fn role(&self, user: &UserId) -> Option<Role> {
+        let is_owner = self.folder.private_owner() == Some(user);
+        is_owner.then_some(Role::Owner).max(self.grant)
     }
 }
 

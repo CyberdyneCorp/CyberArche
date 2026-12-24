@@ -8,6 +8,7 @@ use cyberarche_application::ports::crdt::CrdtEngine;
 use cyberarche_application::ports::identity::{Directory, DirectoryUser};
 use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::telemetry::Clock;
+use cyberarche_application::use_cases::access_list::AccessListUseCases;
 use cyberarche_application::use_cases::agent::AgentUseCases;
 use cyberarche_application::use_cases::agent_persona::AgentPersonaUseCases;
 use cyberarche_application::use_cases::annotations::AnnotationUseCases;
@@ -15,6 +16,8 @@ use cyberarche_application::use_cases::collections::CollectionUseCases;
 use cyberarche_application::use_cases::connectors::ConnectorUseCases;
 use cyberarche_application::use_cases::document_import::ImportUseCases;
 use cyberarche_application::use_cases::documents::{CreateDocument, DocumentUseCases};
+use cyberarche_application::use_cases::files::{FileReferences, FileUseCases};
+use cyberarche_application::use_cases::folder_sharing::FolderSharingUseCases;
 use cyberarche_application::use_cases::folders::FolderUseCases;
 use cyberarche_application::use_cases::google_workspace::GoogleWorkspaceUseCases;
 use cyberarche_application::use_cases::knowledge::KnowledgeUseCases;
@@ -118,6 +121,9 @@ pub struct World {
     pub members: WorkspaceMemberUseCases,
     pub documents: Arc<DocumentUseCases>,
     pub folders: FolderUseCases,
+    pub files: FileUseCases,
+    pub folder_sharing: FolderSharingUseCases,
+    pub access_list: AccessListUseCases,
     pub teamspaces: TeamspaceUseCases,
     pub favorites: FavoriteUseCases,
     pub sharing: SharingUseCases,
@@ -157,6 +163,7 @@ impl World {
         let clock = Arc::new(FixedClock::default());
         let ids = Arc::new(SequentialIds::default());
         let workspaces = Arc::new(MemoryWorkspaces::default());
+        let workspace_rows = workspaces.clone();
         let memberships = Arc::new(MemoryMemberships::default());
         let documents = Arc::new(MemoryDocuments::default());
         let folders = Arc::new(MemoryFolders::of(documents.clone()));
@@ -167,6 +174,7 @@ impl World {
             memberships.clone(),
             teamspaces.clone(),
             share_links.clone(),
+            folders.clone(),
             clock.clone(),
         );
         let snapshots = Arc::new(MemorySnapshots::default());
@@ -367,6 +375,35 @@ impl World {
                 },
             },
             documents: document_cases,
+            files: FileUseCases {
+                blobs: blobs.clone(),
+                documents: documents.clone(),
+                realtime: realtime.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+                ids: ids.clone(),
+                references: FileReferences::default(),
+            },
+            folder_sharing: FolderSharingUseCases {
+                folders: folders.clone(),
+                placement: placement.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+                org_directory: OrgDirectoryUseCases {
+                    directory: Some(directory.clone()),
+                },
+            },
+            access_list: AccessListUseCases {
+                documents: documents.clone(),
+                folders: folders.clone(),
+                workspaces: workspace_rows,
+                memberships: memberships.clone(),
+                teamspaces: teamspaces.clone(),
+                share_links: share_links.clone(),
+                placement: placement.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+            },
             folders: FolderUseCases {
                 folders: folders.clone(),
                 documents: documents.clone(),

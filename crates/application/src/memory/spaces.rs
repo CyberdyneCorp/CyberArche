@@ -5,15 +5,19 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use anyhow::Context;
 use async_trait::async_trait;
-use cyberarche_domain::folders::Folder;
+use cyberarche_domain::folders::{Folder, GrantedFolder};
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
+use cyberarche_domain::memberships::FolderGrant;
 use cyberarche_domain::placement::FolderMove;
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
+use indexmap::IndexMap;
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 #[derive(Debug, Default)]
 pub struct MemoryFolders {
     folders: Table<FolderId, Folder>,
+    grants: Table<(FolderId, UserId), FolderGrant>,
     documents: Arc<MemoryDocuments>,
 }
 
@@ -21,8 +25,8 @@ impl MemoryFolders {
     /// Folders whose documents move with them.
     pub fn of(documents: Arc<MemoryDocuments>) -> Self {
         Self {
-            folders: Table::default(),
             documents,
+            ..Self::default()
         }
     }
 
@@ -80,10 +84,63 @@ impl FolderRepository for MemoryFolders {
 
     async fn delete(&self, tenant: &TenantId, id: &FolderId) -> AppResult<()> {
         if self.get(tenant, id).await?.is_some() {
-            self.folders
+            let removed = self
+                .folders
                 .remove_tree(id, |folder| folder.parent_folder_id.as_ref());
+            self.grants
+                .retain(|grant| !removed.contains(&grant.folder_id));
         }
         Ok(())
+    }
+
+    async fn with_above(
+        &self,
+        tenant: &TenantId,
+        folders: &[FolderId],
+        user: &UserId,
+    ) -> AppResult<Vec<GrantedFolder>> {
+        let mut above = IndexMap::new();
+        let mut next = folders.to_vec();
+        while let Some(id) = next.pop() {
+            let folder = self.get(tenant, &id).await?;
+            let Some(folder) = folder.filter(|_| !above.contains_key(&id)) else {
+                continue;
+            };
+            next.extend(folder.parent_folder_id.clone());
+            let grant = self.grants.get(&(id.clone(), user.clone()));
+            let grant = grant.map(|grant| grant.role);
+            above.insert(id, GrantedFolder { folder, grant });
+        }
+        Ok(above.into_values().collect())
+    }
+
+    async fn add_grant(&self, grant: &FolderGrant) -> AppResult<()> {
+        let key = (grant.folder_id.clone(), grant.user_id.clone());
+        self.grants.put(key, grant.clone());
+        Ok(())
+    }
+
+    async fn grant(&self, folder: &FolderId, user: &UserId) -> AppResult<Option<FolderGrant>> {
+        Ok(self.grants.get(&(folder.clone(), user.clone())))
+    }
+
+    async fn list_grants(&self, folders: &[FolderId]) -> AppResult<Vec<FolderGrant>> {
+        let mut grants = self
+            .grants
+            .select(|grant| folders.contains(&grant.folder_id));
+        grants.sort_by_key(|grant| (grant.granted_at, grant.user_id.clone()));
+        Ok(grants)
+    }
+
+    async fn grants_for_user(&self, user: &UserId) -> AppResult<Vec<FolderGrant>> {
+        let mut grants = self.grants.select(|grant| grant.user_id == *user);
+        grants.sort_by_key(|grant| Reverse(grant.granted_at));
+        Ok(grants)
+    }
+
+    async fn remove_grant(&self, folder: &FolderId, user: &UserId) -> AppResult<bool> {
+        let removed = self.grants.remove(&(folder.clone(), user.clone()));
+        Ok(removed.is_some())
     }
 }
 

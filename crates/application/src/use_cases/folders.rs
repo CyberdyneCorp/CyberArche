@@ -89,23 +89,26 @@ impl FolderUseCases {
         self.folders.relocate(&FolderMove { folder, to }).await
     }
 
-    /// Teamspace folders the caller can access, plus their own private ones.
+    /// The folders that the caller can access: those of their teamspaces, their own
+    /// private ones and those shared with them.
     pub async fn list_for_workspace(
         &self,
         caller: &CallerContext,
         workspace: &WorkspaceId,
     ) -> AppResult<Vec<Folder>> {
-        let mut visible = Vec::new();
-        for folder in self
+        let folders = self
             .folders
-            .list_for_workspace(&caller.tenant_id, workspace)
-            .await?
-        {
-            if self.access.folder_role(caller, &folder).await?.is_some() {
-                visible.push(folder);
-            }
-        }
-        Ok(visible)
+            .list_for_workspace(&caller.tenant_id, workspace);
+        self.access.visible_folders(caller, folders.await?).await
+    }
+
+    /// The folder and what the caller may do with it.
+    pub async fn get_with_role(
+        &self,
+        caller: &CallerContext,
+        id: &FolderId,
+    ) -> AppResult<(Folder, Role)> {
+        self.placement.visible_folder(caller, id).await
     }
 
     pub async fn rename(
@@ -146,6 +149,7 @@ impl FolderUseCases {
         self.folders.delete(tenant, id).await
     }
 
+    /// The folders directly inside one that the caller may view.
     pub async fn children(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Vec<Folder>> {
         let (parent, _) = self.placement.visible_folder(caller, id).await?;
         let mut folders = self
@@ -153,7 +157,7 @@ impl FolderUseCases {
             .list_for_workspace(&caller.tenant_id, &parent.workspace_id)
             .await?;
         folders.retain(|folder| folder.parent_folder_id.as_ref() == Some(id));
-        Ok(folders)
+        self.access.visible_folders(caller, folders).await
     }
 
     async fn editable(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Folder> {

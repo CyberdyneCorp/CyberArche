@@ -67,14 +67,14 @@ Left:
 
 ## 6. Pull request: folder sharing in the backend (needs 2, 3, 4)
 
-- [ ] 6.1 Migration 0026: `folder_grants`; repository with contract tests
-- [ ] 6.2 Folder grants in the folders-above query and in `folder_roles`; the folder list uses the bulk form
-- [ ] 6.3 Grant endpoints, `access` for folders and documents, `GET /folders/{id}` with `role`, `GET /folders/{id}/folders`, `GET /shared/folders`
-- [ ] 6.4 Tests: nested folder and document, removal, tenant boundary, sub-document, moved item, trashed item, each level over HTTP, live connection and MCP
-- [ ] 6.5 Files through a document
-- [ ] 6.6 Breadcrumb limited to what the caller can read
-- [ ] 6.7 Mentions notify anyone who can read the document
-- [ ] 6.8 Measure `document_roles` for 1 and 500 documents, with folders 10 deep; record the numbers in the pull request
+- [x] 6.1 Migration 0026: `folder_grants`; repository with contract tests
+- [x] 6.2 Folder grants in the folders-above query and in `folder_roles`; the folder list uses the bulk form
+- [x] 6.3 Grant endpoints, `access` for folders and documents, `GET /folders/{id}` with `role`, `GET /folders/{id}/folders`, `GET /shared/folders`
+- [x] 6.4 Tests: nested folder and document, removal, tenant boundary, sub-document, moved item, trashed item, each level over HTTP, live connection and MCP
+- [x] 6.5 Files through a document
+- [x] 6.6 Breadcrumb limited to what the caller can read
+- [x] 6.7 Mentions notify anyone who can read the document
+- [x] 6.8 Measure `document_roles` for 1 and 500 documents, with folders 10 deep; record the numbers in the pull request
 
 ## 7. Pull request: folder sharing in the web app
 

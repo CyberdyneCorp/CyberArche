@@ -18,6 +18,12 @@ pub trait ShareLinkRepository: Send + Sync {
         documents: &[DocumentId],
         user: &UserId,
     ) -> AppResult<Vec<ShareLink>>;
+    /// Everyone who opened a link to the document, oldest first, with the present
+    /// state of each link.
+    async fn openings_for_document(
+        &self,
+        document: &DocumentId,
+    ) -> AppResult<Vec<ShareLinkOpening>>;
     /// Newest first, with the present state of each link.
     async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>>;
 }

@@ -236,11 +236,24 @@ COMMIT;
 
 The migration itself stays, and is not applied again.
 
+## Migration `0026`: folder grants
+
+It only adds the table `folder_grants`. A role on a folder covers everything inside
+it, and so does owning a private folder: its owner now also has `owner` on items of
+other people that were already misfiled inside. Run `db/reports/misplaced_items.sql`
+before the release and look at the rows with `other_owner`, whose `folder_owner_id`
+gains that access. Rows with `other_teamspace` become readable for the people the
+folder is shared with later.
+
+Going back needs no step. Older versions ignore the table, so people lose the shared
+folders until the new version is back, when the grants apply again.
+
 ## Going back past migration `0023`
 
 Migration `0023` allows the role `annotator`. Versions from before it answer with
 an internal error wherever they read such a row, for example in the list of
-members. Before deploying one of them, count those rows:
+members. Before deploying one of them, count those rows. Those in `folder_grants`
+(migration `0026`) can stay, as these versions do not read that table:
 
 ```sql
 SELECT 'workspace' AS place, count(*) FROM workspace_memberships WHERE role = 'annotator'
@@ -294,8 +307,7 @@ follows from the code and has not been tested. Sharing changes, though:
   in the list of grants after the return to the Rust backend.
 
 Migrations `0023` and `0025` need the steps of the sections above first, and `0024`
-none. This
-follows from the code and has not been tested either.
+and `0026` none. This follows from the code and has not been tested either.
 
 This holds until a migration changes or removes something the Python code uses, or
 a stored format changes.

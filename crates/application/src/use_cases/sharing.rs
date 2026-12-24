@@ -1,6 +1,6 @@
 //! Invites, grants, share links and comments (permissions-sharing spec).
 
-use crate::authz::AccessControl;
+use crate::authz::{AccessControl, distinct};
 use crate::error::{AppError, AppResult};
 use crate::kernel::CallerContext;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository};
@@ -242,8 +242,8 @@ impl SharingUseCases {
         Ok(comment)
     }
 
-    /// Notifies each mentioned workspace member who may view the document once, and
-    /// never the author.
+    /// Notifies each mentioned person who may view the document once, and never the
+    /// author.
     async fn notify_mentions(
         &self,
         caller: &CallerContext,
@@ -255,18 +255,16 @@ impl SharingUseCases {
             .map(|found| found[1].into())
             .collect();
         for user in mentioned.into_iter().filter(|user| *user != caller.user_id) {
-            let member = self
-                .memberships
-                .workspace_role(&document.workspace_id, &user)
-                .await?;
-            let mentioned = CallerContext::new(user.clone(), caller.tenant_id.clone());
+            // Mentions are for people of the document's organization, also in the
+            // comment of someone from elsewhere.
+            let mentioned = CallerContext::new(user.clone(), document.tenant_id.clone());
             let role = self.access.document_role(&mentioned, document).await?;
-            if member.is_none() || role.is_none() {
+            if role.is_none() {
                 continue;
             }
             let notification = Notification {
                 id: self.ids.new_id().into(),
-                tenant_id: caller.tenant_id.clone(),
+                tenant_id: document.tenant_id.clone(),
                 recipient_id: user,
                 kind: "mention".to_owned(),
                 actor_id: caller.user_id.clone(),
@@ -316,7 +314,8 @@ impl SharingUseCases {
 
     /// Documents the caller reaches only through a grant or a usable link, the
     /// latest first. Those open to them through a workspace or teamspace role are
-    /// not "shared with" them, nor those that their workspace's tree shows.
+    /// not "shared with" them, nor those that their workspace's tree shows, nor those
+    /// in a folder that is shared with them, which is listed instead.
     pub async fn list_shared_with_me(&self, caller: &CallerContext) -> AppResult<Vec<Document>> {
         let reached = self.reached_directly(&caller.user_id).await?;
         let reached: Vec<_> = reached.into_iter().collect();
@@ -332,8 +331,8 @@ impl SharingUseCases {
             .collect())
     }
 
-    /// Those of the documents that the caller finds in their own workspaces and may
-    /// view. A private one hangs in the tree below its ancestors, so a hidden
+    /// Those of the documents that the caller finds in a folder open to them, or in
+    /// their own workspaces and may view. A private one hangs in the tree below its ancestors, so a hidden
     /// ancestor hides it, and private folders are seen only by their owner.
     async fn listed_in_workspaces(
         &self,
@@ -341,7 +340,15 @@ impl SharingUseCases {
         documents: &[Document],
     ) -> AppResult<HashSet<DocumentId>> {
         let all: Vec<_> = documents.iter().collect();
-        let spaces = self.access.space_roles(caller, &all).await?;
+        let workspaces = documents.iter().map(|found| found.workspace_id.clone());
+        let teamspaces = documents
+            .iter()
+            .filter_map(|found| found.teamspace_id.clone());
+        let (workspaces, teamspaces) = (distinct(workspaces), distinct(teamspaces));
+        let spaces = self.access.roles_in(caller, &workspaces, &teamspaces);
+        let spaces = spaces.await?;
+        let folders = distinct(documents.iter().filter_map(|found| found.folder_id.clone()));
+        let folders = self.access.folders_above(caller, &folders).await?;
         let private = all
             .iter()
             .filter(|document| document.teamspace_id.is_none());
@@ -350,7 +357,7 @@ impl SharingUseCases {
         let above = ancestry.documents();
         let visible = self.access.visible(caller, above).await?;
         let visible: HashSet<_> = visible.iter().map(|document| &document.id).collect();
-        let is_listed = |document: &&Document| match spaces.place(caller, document) {
+        let is_in_tree = |document: &Document| match spaces.place(caller, document) {
             Place::Elsewhere => false,
             place @ Place::Teamspace { .. } => place.role().is_some(),
             Place::Private { is_owner } => {
@@ -360,6 +367,9 @@ impl SharingUseCases {
                         || document.folder_id.is_none()
                             && ancestors.all(|ancestor| visible.contains(&ancestor.id)))
             }
+        };
+        let is_listed = |document: &&Document| {
+            folders.role(document.folder_id.as_ref()).is_some() || is_in_tree(document)
         };
         let listed = documents.iter().filter(is_listed);
         Ok(listed.map(|document| document.id.clone()).collect())

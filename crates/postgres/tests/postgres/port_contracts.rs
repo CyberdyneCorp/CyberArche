@@ -19,7 +19,7 @@ use cyberarche_domain::connectors::Connector;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{FolderId, UserId};
-use cyberarche_domain::memberships::{DocumentGrant, Role, WorkspaceMembership};
+use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
 use cyberarche_domain::placement::{Container, DocumentMove, FolderMove, Scope};
 use cyberarche_domain::sharing::{ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_domain::teamspaces::TeamspaceMembership;
@@ -648,6 +648,12 @@ async fn share_link_opening_contract() {
         );
         let openings = repository.openings_for_user(&bob()).await.unwrap();
         assert_eq!(openings, [second.clone(), first.clone()]);
+        let third = opening(&one, carol(), 2);
+        let of_document = async || {
+            let openings = repository.openings_for_document(&"d-1".into()).await;
+            openings.unwrap()
+        };
+        assert_eq!(of_document().await, std::slice::from_ref(&first));
         let nobody = repository.openings_for_user(&carol()).await.unwrap();
         assert!(nobody.is_empty());
 
@@ -657,6 +663,9 @@ async fn share_link_opening_contract() {
         assert_eq!(opened("d-1", bob()).await, std::slice::from_ref(&revoked));
         let openings = repository.openings_for_user(&bob()).await.unwrap();
         assert_eq!(openings, [second, opening(&revoked, bob(), 0)]);
+        repository.add_opening(&third).await.unwrap();
+        let both = [opening(&revoked, bob(), 0), opening(&revoked, carol(), 2)];
+        assert_eq!(of_document().await, both);
     }
 }
 
@@ -917,6 +926,98 @@ async fn folder_repository_contract() {
         let team = "ts-1".into();
         let left = repository.list_for_teamspace(&acme(), &team).await;
         assert!(left.unwrap().is_empty());
+    }
+}
+
+fn folder_grant(folder: &str, user: UserId, role: Role, minutes: i64) -> FolderGrant {
+    FolderGrant {
+        folder_id: folder.into(),
+        user_id: user,
+        role,
+        granted_by: alice(),
+        granted_at: minutes_later(minutes),
+    }
+}
+
+#[tokio::test]
+async fn folder_grant_contract() {
+    for adapters in Adapters::all().await {
+        add_folders(&adapters).await;
+        let repository = &adapters.folders;
+        let outer = folder_grant("a", bob(), Role::Viewer, 0);
+        let inner = folder_grant("b", bob(), Role::Editor, 1);
+        let other = folder_grant("a", carol(), Role::Owner, 2);
+        for grant in [&other, &inner, &outer] {
+            repository.add_grant(grant).await.unwrap();
+        }
+        let (a, b): (FolderId, FolderId) = ("a".into(), "b".into());
+        let found = repository.grant(&a, &bob()).await.unwrap();
+        assert_eq!(found, Some(outer.clone()));
+        assert_eq!(repository.grant(&b, &carol()).await.unwrap(), None);
+        let both = [a.clone(), b.clone()];
+        let listed = repository.list_grants(&both).await.unwrap();
+        assert_eq!(listed, [outer.clone(), inner.clone(), other.clone()]);
+        assert!(repository.list_grants(&[]).await.unwrap().is_empty());
+        let listed = repository.grants_for_user(&bob()).await.unwrap();
+        assert_eq!(listed, [inner.clone(), outer]);
+
+        let raised = folder_grant("a", bob(), Role::Annotator, 3);
+        repository.add_grant(&raised).await.unwrap();
+        let listed = repository
+            .list_grants(std::slice::from_ref(&a))
+            .await
+            .unwrap();
+        assert_eq!(listed, [other, raised]);
+
+        assert!(repository.remove_grant(&a, &bob()).await.unwrap());
+        assert!(!repository.remove_grant(&a, &bob()).await.unwrap());
+        // Deleting a folder ends the grants on it and on those inside.
+        repository.delete(&acme(), &a).await.unwrap();
+        assert!(repository.list_grants(&both).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn folders_above_contract() {
+    for adapters in Adapters::all().await {
+        add_folders(&adapters).await;
+        let repository = &adapters.folders;
+        let grant = folder_grant("a", bob(), Role::Editor, 0);
+        repository.add_grant(&grant).await.unwrap();
+        let above = async |tenant, folders: &[&str], user| {
+            let folders: Vec<_> = folders.iter().map(|id| FolderId::from(*id)).collect();
+            let found = repository.with_above(&tenant, &folders, &user).await;
+            let found = found.unwrap().into_iter();
+            let mut found: Vec<_> = found.map(|item| (item.folder.id.0, item.grant)).collect();
+            found.sort();
+            found
+        };
+        let (a, b) = (("a".to_owned(), Some(Role::Editor)), ("b".to_owned(), None));
+        assert_eq!(above(acme(), &["b"], bob()).await, [a.clone(), b.clone()]);
+        // Each once, also when it is above several.
+        let all = above(acme(), &["b", "a", "c", "missing"], bob()).await;
+        assert_eq!(all, [a.clone(), b.clone(), ("c".to_owned(), None)]);
+        assert_eq!(
+            above(acme(), &["a"], carol()).await,
+            [("a".to_owned(), None)]
+        );
+        assert!(above(globex(), &["b"], bob()).await.is_empty());
+        assert!(above(acme(), &[], bob()).await.is_empty());
+
+        // A damaged row that makes a cycle ends too.
+        let cycle = Folder {
+            parent_folder_id: Some("y".into()),
+            ..folder("x", "x")
+        };
+        repository.add(&folder("y", "y")).await.unwrap();
+        repository.add(&cycle).await.unwrap();
+        let closing = Folder {
+            parent_folder_id: Some("x".into()),
+            ..folder("y", "y")
+        };
+        repository.update(&closing).await.unwrap();
+        let found = above(acme(), &["x"], bob()).await;
+        assert_eq!(found, [("x".to_owned(), None), ("y".to_owned(), None)]);
     }
 }
 

@@ -1,6 +1,6 @@
 //! Roles and memberships (permissions-sharing spec).
 
-use crate::ids::{DocumentId, UserId, WorkspaceId};
+use crate::ids::{DocumentId, FolderId, UserId, WorkspaceId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,16 @@ pub struct DocumentGrant {
     pub granted_at: DateTime<Utc>,
 }
 
+/// A role on a folder and everything inside it, at any depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderGrant {
+    pub folder_id: FolderId,
+    pub user_id: UserId,
+    pub role: Role,
+    pub granted_by: UserId,
+    pub granted_at: DateTime<Utc>,
+}
+
 /// Where an item is, with what the caller has there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -88,6 +98,9 @@ impl Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentAccess {
     pub place: Place,
+    /// The strongest role on the folders that contain it. None in another
+    /// organization, as for links.
+    pub folders: Option<Role>,
     pub grant: Option<Role>,
     /// The strongest usable link that the caller opened.
     pub link: Option<Role>,
@@ -96,6 +109,7 @@ pub struct DocumentAccess {
 impl DocumentAccess {
     /// The strongest one counts: no source lowers what another gives.
     pub fn role(self) -> Option<Role> {
-        self.place.role().max(self.grant).max(self.link)
+        let inherited = self.place.role().max(self.folders);
+        inherited.max(self.grant).max(self.link)
     }
 }

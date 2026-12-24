@@ -177,7 +177,7 @@ impl Reply {
         value.map_or("", |value| value.to_str().unwrap())
     }
 
-    fn expect(&self, status: u16) -> Value {
+    pub fn expect(&self, status: u16) -> Value {
         let text = String::from_utf8_lossy(&self.body);
         assert_eq!(self.status, status, "{text}");
         self.json()
@@ -399,10 +399,10 @@ impl Socket {
     }
 
     pub async fn close_code(&mut self) -> u16 {
-        let Message::Close(Some(frame)) = self.next().await else {
-            panic!("expected a close frame");
-        };
-        frame.code.into()
+        match self.next().await {
+            Message::Close(Some(frame)) => frame.code.into(),
+            other => panic!("expected a close frame, got {other:?}"),
+        }
     }
 
     pub async fn send_update(&mut self, update: &[u8]) {
