@@ -476,6 +476,23 @@ async fn a_postponed_object_waits_for_its_time_or_the_next_change() {
     }
 }
 
+/// Nobody has tried to deliver what changed during the failed attempt.
+#[tokio::test]
+async fn a_change_during_a_failed_attempt_does_not_wait() {
+    for queue in Queue::all().await {
+        queue.change("d").await;
+        let claim = queue.claim("a", 0).await.unwrap();
+        queue.change("d").await;
+        let postponed = queue.changes.postpone(&claim, minutes_later(5), "down");
+        postponed.await.unwrap();
+        let next = queue.claim("b", 0).await.expect("the change is due");
+        assert!(next.version > claim.version);
+        let postponed = queue.changes.postpone(&next, minutes_later(5), "down");
+        postponed.await.unwrap();
+        assert_eq!(queue.claim("c", 4).await, None);
+    }
+}
+
 #[tokio::test]
 async fn objects_to_look_at_again_come_after_changes() {
     for queue in Queue::all().await {

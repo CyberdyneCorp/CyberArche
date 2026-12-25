@@ -148,6 +148,9 @@ database, so they contain one insert each and are covered by port-contract tests
 object, undoing, and a separate backfill and repair. Here all of them are "queue
 the object".
 
+A failed attempt sets `retry_at` only if `version` is unchanged. A change made during it
+is due at once, since nobody has tried it yet.
+
 **Errors.** No connection, 5xx or 429: retry after 1 s, doubling up to 5 min. A 422
 naming one relationship: that person has no account; it is left out, logged with
 ids and tried again by the daily comparison. Any other 4xx: retry at the slowest

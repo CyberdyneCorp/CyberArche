@@ -73,7 +73,8 @@ pub trait AccessChanges: Send + Sync {
         now: DateTime<Utc>,
     ) -> AppResult<bool>;
 
-    /// Ends the lease and leaves the object alone until `retry_at` or the next change.
+    /// Ends the lease and leaves the object alone until `retry_at` or the next change. If
+    /// it changed since the claim it stays due, because nobody tried that change yet.
     async fn postpone(&self, claim: &Claim, retry_at: DateTime<Utc>, error: &str) -> AppResult<()>;
 
     /// Queues those of `objects` that are not queued, behind changes of access, and

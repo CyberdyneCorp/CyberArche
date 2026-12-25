@@ -188,7 +188,8 @@ impl AccessChanges for MemoryAccessChanges {
 
     async fn postpone(&self, claim: &Claim, retry_at: DateTime<Utc>, _: &str) -> AppResult<()> {
         if let Some(change) = self.tables.lock().leased(claim) {
-            (change.lease, change.retry_at) = (None, Some(retry_at));
+            let is_same = change.version == claim.version;
+            (change.lease, change.retry_at) = (None, is_same.then_some(retry_at));
         }
         Ok(())
     }

@@ -261,10 +261,12 @@ impl AccessChanges for PostgresAccessChanges {
     async fn postpone(&self, claim: &Claim, retry_at: DateTime<Utc>, error: &str) -> AppResult<()> {
         let update = query(
             "UPDATE access_changes
-             SET lease_token = NULL, lease_until = NULL, retry_at = $4, last_error = $5
+             SET lease_token = NULL, lease_until = NULL, last_error = $5,
+                 retry_at = CASE WHEN version = $6 THEN $4::timestamptz END
              WHERE object_type = $1 AND object_id = $2 AND lease_token = $3",
         );
         let update = leased(update, claim).bind(retry_at).bind(error);
+        let update = update.bind(claim.version);
         self.0.execute(update).await?;
         Ok(())
     }

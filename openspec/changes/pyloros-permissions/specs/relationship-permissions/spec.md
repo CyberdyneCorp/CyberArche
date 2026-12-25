@@ -41,6 +41,11 @@ SHALL remain the record of who was given access.
 - **WHEN** the object changes again and the relay continues
 - **THEN** the graph SHALL match the rows, with nothing left over
 
+#### Scenario: A change during a failed attempt
+- **GIVEN** an attempt to deliver an object is under way
+- **WHEN** the object changes and the attempt then fails
+- **THEN** the change SHALL be tried without waiting for the next attempt of the old one
+
 #### Scenario: A deleted teamspace
 - **WHEN** a teamspace with members and folders is deleted
 - **THEN** its relationships and those of its folders SHALL be removed
