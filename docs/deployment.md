@@ -88,7 +88,8 @@ defaults and **cannot be overridden from Coolify** until a mapping is added:
 
 Preparation for deciding access through relationships in the identity service
 (`openspec/changes/pyloros-permissions`). Access is decided by CyberArche's own rules.
-The workers can already keep the relationships up to date, which is off by default.
+The workers can already keep the relationships up to date, and every process can compare
+its decisions with what the relationships would give. Both are off by default.
 
 **Permissions of the client.** The `cyberarche-backend` client needs these scopes in
 addition to `directory:read`, granted by an administrator of the identity service:
@@ -109,6 +110,11 @@ change relationships. Deploy a version that does this before granting `rebac:man
 and `CYBERARCHE_AUTH_CLIENT_SECRET`. The model belongs to the client, so staging and
 production need different clients. `CYBERARCHE_ACCESS_SYNC_ENABLED` (default `false`)
 makes the workers write relationships.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `CYBERARCHE_ACCESS_DECISIONS` | `local` | `local`, or `compare`. `pyloros` is refused at start until a later version. |
+| `CYBERARCHE_ACCESS_COMPARE_PERCENT` | `10` | How many of 100 checks are compared, from 0 to 100, besides those of requests for changes. |
 
 **Installing the model.** The model is `deploy/pyloros/rebac-model.json` and is built
 into the binary. In a container of the version that is deployed:
@@ -189,6 +195,58 @@ be done. The daily comparison tries it again.
 object from Pyloros and queues those that differ from the rows, each with a warning
 `relationships differ from the stored access`. If it fails it starts again after an hour.
 A process that is not running at that time skips the day.
+
+### Comparing the decisions
+
+With `CYBERARCHE_ACCESS_DECISIONS=compare` the stored rows still decide. The api, the mcp
+server and the workers ask Pyloros as well in the background, about 10 % of the checks and
+about every check of an HTTP request other than `GET` or of an MCP tool that writes. This
+delays no answer and changes none, also when Pyloros is slow or down. Share links are left
+out, because Pyloros does not know them.
+
+To turn it on, keep `CYBERARCHE_ACCESS_SYNC_ENABLED=true`, wait until everything from
+`access sync` is delivered, set the variable and restart. The start fails if the client
+credentials are missing or the backend is not `postgres`. A missing model or scope does not
+stop it, but is logged as the error `relationships are not ready`.
+
+When the answers differ, the process looks again after 3 seconds. A difference counts only
+if nothing is queued for the object or for what gives access to it, and nobody changed the
+access meanwhile. It is then logged as a warning `access decisions differ` with
+`object_type`, `object`, `user`, `local`, `graph` and `sources`, the stored roles that reach
+the object. A process logs 100 of them in a minute at most.
+
+Each process that compared something logs `access comparison` every minute, with counts
+since the line before. A list is one decision.
+
+| Field | Meaning |
+| --- | --- |
+| `equal`, `different` | decisions that agree, and that do not |
+| `different_objects` | objects in `different`; more than there are warnings if over 100 |
+| `no_answer` | decisions without an answer from Pyloros |
+| `unsettled` | they differed, but access was changing or the object was deleted |
+| `dropped` | not compared, because 10,000 objects were waiting already |
+| `single`, `single_within_50_ms` | answered decisions about one object, and how many of them were fast |
+| `slowest_ms` | the longest time for a decision |
+
+**Everything at once.** This compares both for every person on everything in the
+workspaces where they have any access, and on as many objects elsewhere in the
+organization, chosen at random. It changes nothing:
+
+```bash
+docker exec <api container> cyberarche access verify
+```
+
+It ends with status 1 and a line for each difference or missing answer, also while objects
+are queued for more than 10 seconds. On a local Pyloros it took 3 seconds for 1,000 pairs of
+a person and an object; it asks for 20 objects at a time.
+
+- `not compared, because the id is no UUID` names people whom Pyloros cannot know. This
+  alone is no failure, but they will lose access when Pyloros decides.
+- A person whose account was deleted in Pyloros shows up as different wherever the rows
+  still give them a role. Remove those roles.
+- `access sync` repairs relationships that were changed by hand.
+
+To stop comparing, set `local` and restart.
 
 ## Enabling the Google Workspace connector (optional)
 

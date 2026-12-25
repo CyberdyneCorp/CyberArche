@@ -271,9 +271,22 @@ something is queued. What remains is logged with ids, both roles and the sources
 of the local role, never titles or emails. Metrics count equal, different and no
 answer, with the time taken.
 
+- A change request is an HTTP request with a method other than `GET`, `HEAD` or `OPTIONS`,
+  or an MCP tool that writes. Live connections are compared by chance.
+- Both sides are compared without share links, which would hide differences.
+- The second look reads the rows, the queue for the object and all that gives access to it,
+  the graph, and the rows again. A change is queued as it is stored and leaves the queue
+  once it is delivered, so in this order a difference is not a change under way.
+- Requests leave a note for 4 workers and never wait. At most 10,000 objects wait; a
+  decision that finds no room is counted and not compared.
+- A process logs at most 100 differences a minute, and its counts once a minute.
+
 **Full comparison.** `cyberarche access verify` compares both answers for
 every pair of a person with any access and an object in their workspaces, plus as
-many random pairs without access. It exits 1 on any difference.
+many random pairs in other workspaces of the organization. It asks about every object
+itself, so it also finds relationships that no row calls for. It exits 1 on any difference,
+and when something stays queued or gets no answer. User ids that are no UUID are listed and
+not compared.
 
 **Switching needs all of these**
 
