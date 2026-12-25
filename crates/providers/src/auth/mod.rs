@@ -5,6 +5,7 @@ mod claims;
 mod directory;
 mod gateway;
 mod iam;
+mod relationships;
 mod service_tokens;
 mod verifier;
 
@@ -15,6 +16,7 @@ use reqwest::Client;
 pub use directory::CyberdyneDirectory;
 pub use gateway::CyberdyneGateway;
 pub use iam::IamAuthorization;
+pub use relationships::{PylorosRelationships, RelationshipLimits};
 pub use service_tokens::{ClientCredentials, StaticToken};
 pub use verifier::JwksTokenVerifier;
 

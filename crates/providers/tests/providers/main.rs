@@ -3,6 +3,7 @@
 
 mod auth;
 mod auth_gateway;
+mod fake_pyloros;
 mod google_client;
 mod imagegen;
 mod interpreter;
@@ -13,6 +14,8 @@ mod notifications;
 mod org_directory;
 mod push;
 mod rag_adapter;
+mod relationships;
+mod relationships_contract;
 mod ssrf_guard;
 mod support;
 mod web_media_adapter;
