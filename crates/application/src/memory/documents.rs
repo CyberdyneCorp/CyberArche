@@ -20,6 +20,12 @@ use std::cmp::Reverse;
 #[derive(Debug, Default)]
 pub struct MemoryWorkspaces(Table<WorkspaceId, Workspace>);
 
+impl MemoryWorkspaces {
+    pub(super) fn ids(&self) -> Vec<WorkspaceId> {
+        self.0.keys()
+    }
+}
+
 #[async_trait]
 impl WorkspaceRepository for MemoryWorkspaces {
     async fn add(&self, workspace: &Workspace) -> AppResult<()> {
@@ -47,6 +53,10 @@ impl WorkspaceRepository for MemoryWorkspaces {
 pub struct MemoryDocuments(Table<DocumentId, Document>);
 
 impl MemoryDocuments {
+    pub(super) fn ids(&self) -> Vec<DocumentId> {
+        self.0.keys()
+    }
+
     /// Puts the documents that move with a folder where it is now.
     pub(super) fn follow(&self, relocation: &FolderMove, moved: &[Folder]) {
         let folders = moved.iter().map(|folder| &folder.id).collect();

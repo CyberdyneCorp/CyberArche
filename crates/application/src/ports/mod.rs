@@ -1,5 +1,6 @@
 //! Interfaces the use cases need from the outside world.
 
+pub mod access_changes;
 pub mod agent;
 pub mod agent_memory;
 pub mod annotations;

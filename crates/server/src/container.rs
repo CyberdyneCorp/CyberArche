@@ -446,5 +446,6 @@ fn in_postgres(database: &Database) -> Repositories {
         agent_skills: Arc::new(postgres::PostgresAgentSkills(db())),
         scheduled_agents: Arc::new(postgres::PostgresScheduledAgents(db())),
         google_connections: Arc::new(postgres::PostgresGoogleConnections(db())),
+        access_changes: Arc::new(postgres::PostgresAccessChanges(db())),
     }
 }

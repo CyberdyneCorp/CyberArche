@@ -3,6 +3,7 @@
 
 use crate::authz::AccessControl;
 use crate::memory;
+use crate::ports::access_changes::AccessChanges;
 use crate::ports::agent::AgentRunRepository;
 use crate::ports::agent_memory::{AgentMemoryRepository, CustomInstructionsRepository};
 use crate::ports::annotations::AnnotationRepository;
@@ -103,15 +104,25 @@ pub struct Repositories {
     pub agent_skills: Arc<dyn AgentSkillRepository>,
     pub scheduled_agents: Arc<dyn ScheduledAgentRepository>,
     pub google_connections: Arc<dyn GoogleConnectionRepository>,
+    pub access_changes: Arc<dyn AccessChanges>,
 }
 
 impl Repositories {
     /// Keeps everything in this process, for tests and local use.
     pub fn in_memory(clock: Arc<dyn Clock>) -> Self {
+        let workspaces = Arc::new(memory::MemoryWorkspaces::default());
+        let teamspaces = Arc::new(memory::MemoryTeamspaces::default());
         let documents = Arc::new(memory::MemoryDocuments::default());
+        let folders = Arc::new(memory::MemoryFolders::of(documents.clone()));
+        let access_changes = memory::MemoryAccessChanges::of(
+            workspaces.clone(),
+            teamspaces.clone(),
+            folders.clone(),
+            documents.clone(),
+        );
         Self {
-            workspaces: Arc::new(memory::MemoryWorkspaces::default()),
-            documents: documents.clone(),
+            workspaces,
+            documents,
             snapshots: Arc::new(memory::MemorySnapshots::default()),
             memberships: Arc::new(memory::MemoryMemberships::default()),
             update_log: Arc::new(memory::MemoryUpdateLog::new(clock)),
@@ -122,11 +133,11 @@ impl Repositories {
             comments: Arc::new(memory::MemoryComments::default()),
             annotations: Arc::new(memory::MemoryAnnotations::default()),
             api_keys: Arc::new(memory::MemoryApiKeys::default()),
-            teamspaces: Arc::new(memory::MemoryTeamspaces::default()),
+            teamspaces,
             favorites: Arc::new(memory::MemoryFavorites::default()),
             collections: Arc::new(memory::MemoryCollections::default()),
             reminders: Arc::new(memory::MemoryReminderState::default()),
-            folders: Arc::new(memory::MemoryFolders::of(documents)),
+            folders,
             inferred_links: Arc::new(memory::MemoryInferredLinks::default()),
             notifications: Arc::new(memory::MemoryNotifications::default()),
             notification_prefs: Arc::new(memory::MemoryPreferences::default()),
@@ -137,6 +148,7 @@ impl Repositories {
             agent_skills: Arc::new(memory::MemoryAgentSkills::default()),
             scheduled_agents: Arc::new(memory::MemoryScheduledAgents::default()),
             google_connections: Arc::new(memory::MemoryGoogleConnections::default()),
+            access_changes: Arc::new(access_changes),
         }
     }
 }

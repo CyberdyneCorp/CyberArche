@@ -67,6 +67,11 @@ impl TeamspaceRepository for PostgresTeamspaces {
             .await
     }
 
+    async fn get_any_tenant(&self, id: &TeamspaceId) -> AppResult<Option<Teamspace>> {
+        let select = query("SELECT * FROM teamspaces WHERE id = $1");
+        self.0.first(select.bind(id.as_str())).await
+    }
+
     async fn list_for_workspace(
         &self,
         tenant: &TenantId,

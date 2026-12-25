@@ -1,6 +1,7 @@
 //! In-memory adapters: the reference behaviour for every port, used by tests and
 //! by the `memory` backend.
 
+mod access_changes;
 mod agent;
 mod annotations;
 mod collections;
@@ -19,6 +20,7 @@ mod spaces;
 mod table;
 mod telemetry;
 
+pub use access_changes::MemoryAccessChanges;
 pub use agent::{
     MemoryAgentMemories, MemoryAgentRuns, MemoryAgentSkills, MemoryCustomInstructions,
     MemoryScheduledAgents,

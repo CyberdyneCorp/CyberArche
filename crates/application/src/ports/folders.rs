@@ -15,6 +15,8 @@ pub trait FolderRepository: Send + Sync {
     /// Keeps moves out meanwhile.
     async fn create(&self, folder: &Folder) -> AppResult<()>;
     async fn get(&self, tenant: &TenantId, id: &FolderId) -> AppResult<Option<Folder>>;
+    /// Ignores the tenant. Only for keeping relationships in step with the rows.
+    async fn get_any_tenant(&self, id: &FolderId) -> AppResult<Option<Folder>>;
     /// Every folder of the workspace; the use case decides what is visible.
     async fn list_for_workspace(
         &self,

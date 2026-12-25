@@ -114,6 +114,11 @@ impl FolderRepository for PostgresFolders {
             .await
     }
 
+    async fn get_any_tenant(&self, id: &FolderId) -> AppResult<Option<Folder>> {
+        let select = query("SELECT * FROM folders WHERE id = $1");
+        self.0.first(select.bind(id.as_str())).await
+    }
+
     async fn list_for_workspace(
         &self,
         tenant: &TenantId,
