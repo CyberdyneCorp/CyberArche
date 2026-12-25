@@ -1,0 +1,121 @@
+# relationship-permissions Specification (delta)
+
+## Purpose
+
+Access decisions by the relationship graph in Pyloros: how it follows the stored rows, what happens without an answer, and how to switch to it and back.
+
+## ADDED Requirements
+
+### Requirement: Access is decided by the relationship graph
+With `ACCESS_DECISIONS=pyloros` the system SHALL decide access of people of the
+item's organization by asking Pyloros, and SHALL combine the answer with their
+usable share links. People of other organizations SHALL have no access
+and SHALL NOT be asked about. The result SHALL be the same as with the
+local rules.
+
+#### Scenario: Folder access reaches a nested document
+- **GIVEN** a folder 9 levels above a document, shared with a user as `annotator`
+- **WHEN** the user's level on the document is decided
+- **THEN** it SHALL be `annotator`
+
+#### Scenario: An expired link
+- **GIVEN** a user whose only access is an opened link
+- **WHEN** the link expires
+- **THEN** the next check SHALL deny access
+
+#### Scenario: A user of another organization
+- **GIVEN** a user of another organization with a folder relationship in the graph
+- **WHEN** they open a document of that folder
+- **THEN** access SHALL be denied
+
+### Requirement: The graph follows the stored rows
+Every change of memberships, grants, owners and places, including those made by
+cascading deletes, SHALL be queued in the same transaction and delivered to Pyloros
+at least once. Delivery SHALL lead to the relationships that the current rows call
+for, also after a crash, a repetition or a change during delivery. The stored rows
+SHALL remain the record of who was given access.
+
+#### Scenario: A crash during delivery
+- **GIVEN** the process stops after Pyloros accepted a change and before it was
+  recorded
+- **WHEN** the object changes again and the relay continues
+- **THEN** the graph SHALL match the rows, with nothing left over
+
+#### Scenario: A deleted teamspace
+- **WHEN** a teamspace with members and folders is deleted
+- **THEN** its relationships and those of its folders SHALL be removed
+
+#### Scenario: A person without an account
+- **WHEN** a grant names a user id that Pyloros does not know
+- **THEN** the other relationships of the object SHALL be delivered
+- **AND** the refused one SHALL be reported
+
+### Requirement: Removed access ends before delivery
+While a change of an item or of something that contains it is waiting, the system
+SHALL use the lower of the graph's and the local rules' answer.
+
+#### Scenario: Removal while deliveries are held up
+- **GIVEN** the relay is stopped
+- **WHEN** an owner removes a grant
+- **THEN** the person's next request SHALL be refused
+
+#### Scenario: Giving access during an outage
+- **GIVEN** Pyloros is unreachable
+- **WHEN** an owner gives access
+- **THEN** the grant SHALL be stored and delivered when Pyloros is back
+
+### Requirement: Unknown answers never decide access
+When Pyloros gives no answer, the system SHALL refuse the request with 503, unless
+the caller's share links already suffice. It SHALL NOT treat no answer as a denial,
+return a shortened list, remember it, or switch to the local rules by itself.
+
+#### Scenario: Pyloros is down
+- **WHEN** a user opens a document while Pyloros is unreachable
+- **THEN** the system SHALL answer 503
+
+#### Scenario: One item of a list has no answer
+- **WHEN** Pyloros marks one item of a list as unavailable
+- **THEN** the list request SHALL answer 503
+
+### Requirement: Decisions are cached briefly
+The system SHALL remember a decision for at most 5 seconds and SHALL drop the
+decisions of a workspace in every process when access in it changes. Live
+connection checks, sharing and moving SHALL NOT use remembered decisions.
+
+#### Scenario: Removal reaches another process
+- **GIVEN** two processes, one of which remembers that a user may read a document
+- **WHEN** the grant is removed through the other
+- **THEN** the first SHALL refuse the user within 5 seconds, also if the
+  notification was lost
+
+### Requirement: Both answers are compared before switching
+With `ACCESS_DECISIONS=compare` the local rules SHALL answer, and the system SHALL
+ask Pyloros as well and record differences, without changing or delaying a
+response. Records SHALL hold ids and roles and no titles, emails or content. An
+operator command SHALL compare both for all stored access.
+
+#### Scenario: The graph differs
+- **WHEN** Pyloros denies what the local rules allow and nothing is waiting
+- **THEN** the user SHALL get access as before
+- **AND** a difference SHALL be recorded
+
+#### Scenario: Pyloros is slow
+- **WHEN** Pyloros takes seconds to answer in `compare`
+- **THEN** responses SHALL NOT be slower
+
+### Requirement: Returning to local rules
+Setting `ACCESS_DECISIONS=local` SHALL return all decisions to the local rules
+after a restart, with every change made meanwhile, without copying data.
+
+#### Scenario: Going back after changes
+- **GIVEN** grants were added and removed with Pyloros deciding
+- **WHEN** the setting is changed to `local` and the system restarts
+- **THEN** access SHALL follow the current grants
+
+### Requirement: The model is installed by an operator
+The system SHALL provide a command that installs the relationship model and one
+that only checks it. It SHALL NOT change the installed model at start.
+
+#### Scenario: The model differs
+- **WHEN** the check runs and the installed model is not the expected one
+- **THEN** it SHALL report the difference, exit with an error and change nothing
