@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use cyberarche_server::{
     Container, Environment, Overrides, Settings, access_setup, api, mcp, queue_all_access, serve,
-    start_access_relay, start_schedulers, work,
+    start_access_comparison, start_access_relay, start_schedulers, verify_access, work,
 };
 use std::io::{IsTerminal, stderr};
 use std::time::Duration;
@@ -21,7 +21,8 @@ commands:
                 install the relationship model in the identity service, or only
                 check it and the permissions of the service client
   access sync   queue the access to everything, for the workers to bring the
-                relationships in the identity service in line with it";
+                relationships in the identity service in line with it
+  access verify compare the access that both give for everybody and everything";
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -46,6 +47,7 @@ async fn main() -> Result<()> {
         ["access", "setup"] => set_up_access(Setup::Install).await,
         ["access", "setup", "--check"] => set_up_access(Setup::Check).await,
         ["access", "sync"] => sync_access().await,
+        ["access", "verify"] => verify().await,
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -79,8 +81,9 @@ async fn run_api() -> Result<()> {
     let app = api(&settings, &container)?;
     let listener = listen(&settings.api_host, settings.api_port).await?;
     let schedulers = start_schedulers(&settings, &container.cases);
+    let comparison = start_access_comparison(&settings, &container);
     let served = serve(listener, app, stop_signal()?).await;
-    drop(schedulers);
+    drop((schedulers, comparison));
     container.close().await;
     served
 }
@@ -90,7 +93,9 @@ async fn run_mcp() -> Result<()> {
     let container = Container::build(&settings, Overrides::default()).await?;
     let app = mcp(&settings, &container);
     let listener = listen(&settings.mcp_host, settings.mcp_port).await?;
+    let comparison = start_access_comparison(&settings, &container);
     let served = serve(listener, app, stop_signal()?).await;
+    drop(comparison);
     container.close().await;
     served
 }
@@ -104,8 +109,9 @@ async fn run_workers() -> Result<()> {
     let container = Container::build(&settings, Overrides::default()).await?;
     tracing::info!("worker started");
     let relay = start_access_relay(&settings, &container);
+    let comparison = start_access_comparison(&settings, &container);
     work(&container, stop_signal()?).await;
-    drop(relay);
+    drop((relay, comparison));
     container.close().await;
     Ok(())
 }
@@ -139,6 +145,46 @@ async fn sync_access() -> Result<()> {
     if !settings.access_sync {
         println!("they wait until the workers run with CYBERARCHE_ACCESS_SYNC_ENABLED=true");
     }
+    Ok(())
+}
+
+async fn verify() -> Result<()> {
+    let found = verify_access(&Settings::load()?).await?;
+    if found.queued > 0 {
+        bail!(
+            "{} objects are queued, so nothing is compared",
+            found.queued
+        );
+    }
+    println!(
+        "{} people, {} objects: compared {} pairs in their workspaces and {} elsewhere",
+        found.people, found.objects, found.pairs, found.pairs_elsewhere
+    );
+    for user in &found.not_accounts {
+        println!("not compared, because the id is no UUID: user {user}");
+    }
+    for (user, difference) in &found.differences {
+        println!("different: user {user}, {difference}");
+    }
+    for (problem, pairs) in [
+        ("no answer", &found.unanswered),
+        ("still changing", &found.unsettled),
+    ] {
+        for (user, object) in pairs {
+            println!(
+                "{problem}: user {user}, {} {}",
+                object.kind.as_str(),
+                object.id
+            );
+        }
+    }
+    if found.is_cut_short {
+        println!("ended early, because of too many problems");
+    }
+    if !found.is_passed() {
+        bail!("the local rules and the relationships do not give the same access");
+    }
+    println!("no differences");
     Ok(())
 }
 

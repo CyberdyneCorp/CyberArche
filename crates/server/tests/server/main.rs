@@ -4,11 +4,14 @@
 #[allow(dead_code)]
 #[path = "../../../postgres/tests/postgres/empty_database.rs"]
 mod empty_database;
+#[allow(dead_code)]
+mod pyloros;
 mod support;
 #[allow(dead_code)]
 #[path = "../../../providers/tests/providers/support.rs"]
 mod upstream;
 
+mod access_comparison;
 mod access_queries;
 mod access_relay;
 mod access_setup;
