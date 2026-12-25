@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import type { Document } from '$lib/api/documents';
+	import type { Folder } from '$lib/api/folders';
 	import { documentTree } from '$lib/viewmodels/document-tree.svelte';
 	import {
 		createCollectionList,
@@ -10,14 +12,24 @@
 	import { docTitles } from '$lib/viewmodels/doc-titles';
 	import { graphView } from '$lib/viewmodels/graph-view.svelte';
 	import { session } from '$lib/viewmodels/session.svelte';
-	import type { TeamspaceNode, FolderNode, TeamspacesVM } from '$lib/viewmodels/teamspaces.svelte';
+	import { canEdit } from '$lib/access';
+	import type { ShareRole } from '$lib/api/sharing';
+	import { createAccess, type AccessVM } from '$lib/viewmodels/access.svelte';
+	import {
+		isOwn,
+		type FolderNode,
+		type TeamspaceNode,
+		type TeamspacesVM
+	} from '$lib/viewmodels/teamspaces.svelte';
 	import { commandPalette } from '$lib/viewmodels/commandPalette.svelte';
 	import { settingsModal } from '$lib/viewmodels/settingsModal.svelte';
 	import { workspaceChatOpen } from '$lib/viewmodels/workspaceChat.svelte';
 	import { meetingNotesModal } from '$lib/viewmodels/meetingNotesModal.svelte';
 	import { importDocuments, IMPORT_ACCEPT } from '$lib/viewmodels/import-documents';
+	import { moveItem, type Destination, type MovedItem } from '$lib/viewmodels/moves';
 	import { toasts } from '$lib/viewmodels/toasts.svelte';
 	import ContextMenu from './ContextMenu.svelte';
+	import ShareDialog from './ShareDialog.svelte';
 	import NotificationsBell from './NotificationsBell.svelte';
 	import TeamspaceMembersDialog from './TeamspaceMembersDialog.svelte';
 	import TemplatePicker from './TemplatePicker.svelte';
@@ -29,11 +41,14 @@
 		teamspaces
 	}: { workspaceId: string; teamspaces: TeamspacesVM | null } = $props();
 
+	const isMember = $derived(documentTree.isMember !== false);
+
 	let creatingTeamspace = $state(false);
 	let teamspaceName = $state('');
 
 	let collectionsVM = $state<CollectionListVM | null>(null);
 	$effect(() => {
+		if (!documentTree.isMember) return;
 		const vm = createCollectionList(workspaceId);
 		collectionsVM = vm;
 		vm.load();
@@ -77,35 +92,37 @@
 		}
 	}
 
-	async function newFolder(teamspaceId: string | null) {
+	async function newFolder(teamspaceId: string | null, parent?: Folder) {
 		if (!teamspaces) return;
 		const name = (
 			await dialogs.prompt({
-				title: 'New folder',
+				title: parent ? `New folder in “${parent.name}”` : 'New folder',
 				placeholder: 'Folder name',
 				confirmLabel: 'Create'
 			})
 		)?.trim();
 		if (!name) return;
-		const folder = await teamspaces.createFolder(name, teamspaceId);
+		const folder = parent
+			? await teamspaces.createSubfolder(name, parent)
+			: await teamspaces.createFolder(name, teamspaceId);
 		if (folder) toasts.success(`Created folder “${name}”`);
 		else toasts.error(teamspaces.error ?? "Couldn't create folder");
 	}
 
-	async function newDocumentInFolder(folder: {
-		id: string;
-		teamspace_id: string | null;
-	}) {
-		// Create the doc in the folder's scope, then group it under the folder.
-		const document = await documentTree.create(
-			'',
-			undefined,
-			folder.teamspace_id ?? undefined
-		);
-		const { placeInFolder } = await import('$lib/api/folders');
-		await placeInFolder(document.id, folder.id);
-		await teamspaces?.reloadFolder(folder.id);
-		await goto(`/w/${workspaceId}/d/${document.id}`);
+	/** Creates a document where the caller may not be allowed to, and opens it. */
+	async function createAndOpen(create: () => Promise<Document>) {
+		try {
+			const document = await create();
+			await goto(docHref(document));
+		} catch (error) {
+			toasts.error(`Couldn't create the document: ${(error as Error).message}`);
+		}
+	}
+
+	async function newDocumentInFolder(folder: Folder) {
+		if (!teamspaces) return;
+		const { createDocumentIn } = teamspaces;
+		await createAndOpen(() => createDocumentIn(folder));
 	}
 
 	async function createTeamspace(event: SubmitEvent) {
@@ -159,7 +176,8 @@
 		await goto('/signin');
 	}
 
-	const docHref = (id: string) => `/w/${workspaceId}/d/${id}`;
+	// A favourite or shared document can be in another workspace.
+	const docHref = (doc: Document) => `/w/${doc.workspace_id}/d/${doc.id}`;
 
 	// --- drag documents into a teamspace / folder / private -------------------
 	let dropTarget = $state<string | null>(null); // id of the hovered target
@@ -216,7 +234,38 @@
 		}
 	];
 
-	const folderMenu = (fn: FolderNode): MenuItem[] => [
+	/** The role on a folder under "Shared with me", and on the shared folder that
+	 * contains it, if any; null for folders of the workspace. */
+	type Shared = { role: ShareRole; container: ShareRole | null } | null;
+	/** A folder inside can have a share of its own, which gives a stronger role. */
+	const inShared = (folder: Folder, shared: Shared): Shared =>
+		shared && { role: folder.role ?? shared.role, container: shared.role };
+	const mayEdit = (shared: Shared) => !shared || canEdit(shared.role);
+
+	/** Without what a share does not allow. Deleting a folder needs Owner on it, or
+	 * Write on the folder that contains it. */
+	function folderMenu(fn: FolderNode, shared: Shared): MenuItem[] {
+		const isOwner = !shared || shared.role === 'owner';
+		const allowed: Record<string, boolean> = {
+			'folder-add-folder': mayEdit(shared),
+			'folder-share': isOwner,
+			'folder-delete': isOwner || canEdit(shared.container)
+		};
+		return allFolderActions(fn).filter((item) => allowed[item.testid ?? ''] ?? true);
+	}
+
+	const allFolderActions = (fn: FolderNode): MenuItem[] => [
+		{
+			label: 'Share',
+			testid: 'folder-share',
+			onSelect: () =>
+				(shareAccess = createAccess({ kind: 'folder', id: fn.folder.id, name: fn.folder.name }))
+		},
+		{
+			label: 'New folder',
+			testid: 'folder-add-folder',
+			onSelect: () => newFolder(null, fn.folder)
+		},
 		{
 			label: 'Open graph',
 			testid: 'folder-graph',
@@ -237,6 +286,7 @@
 	];
 
 	let membersFor = $state<TeamspaceNode | null>(null);
+	let shareAccess = $state<AccessVM | null>(null);
 	let templatePickerOpen = $state(false);
 
 	async function exportTeamspaceFlow(node: TeamspaceNode) {
@@ -308,7 +358,11 @@
 		}
 		const ok = await dialogs.confirm({
 			title: 'Delete folder',
-			message: `Delete folder “${folder.name}” and move ${docsPhrase(count)} to Trash?`,
+			message: `Delete folder “${folder.name}” and move ${docsPhrase(count)} to Trash?${
+				teamspaces?.childFolders(folder.id).length
+					? ' The folders inside it are deleted too, and their documents go to Trash.'
+					: ''
+			}`,
 			confirmLabel: 'Delete',
 			danger: true
 		});
@@ -322,31 +376,32 @@
 		}
 	}
 
-	function onDragStart(event: DragEvent, docId: string) {
-		event.dataTransfer?.setData('text/doc-id', docId);
+	function onDragStart(event: DragEvent, { kind, id }: MovedItem) {
+		event.dataTransfer?.setData(kind === 'folder' ? 'text/folder-id' : 'text/doc-id', id);
 		if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
 	}
 
+	function draggedItem(event: DragEvent): MovedItem | null {
+		const folder = event.dataTransfer?.getData('text/folder-id');
+		if (folder) return { kind: 'folder', id: folder };
+		const id = event.dataTransfer?.getData('text/doc-id');
+		return id ? { kind: 'document', id } : null;
+	}
+
+	// The rows of private folders lie in the Private section, which takes drops too.
 	function allowDrop(event: DragEvent, target: string) {
 		event.preventDefault();
+		event.stopPropagation();
 		dropTarget = target;
 	}
 
-	async function onDrop(
-		event: DragEvent,
-		dest: { teamspaceId?: string; folderId?: string }
-	) {
+	async function onDrop(event: DragEvent, destination: Destination) {
 		event.preventDefault();
+		event.stopPropagation();
 		dropTarget = null;
-		const docId = event.dataTransfer?.getData('text/doc-id');
-		if (!docId) return;
-		const { placeInFolder, moveToTeamspace, moveToPrivate } = await import(
-			'$lib/api/folders'
-		);
-		if (dest.folderId) await placeInFolder(docId, dest.folderId);
-		else if (dest.teamspaceId) await moveToTeamspace(docId, dest.teamspaceId);
-		else await moveToPrivate(docId);
-		await refresh();
+		const item = draggedItem(event);
+		if (!item || !teamspaces) return;
+		if (await moveItem(item, destination, teamspaces, session.userId)) await refresh();
 	}
 
 	async function starDoc(doc: { id: string; title: string }) {
@@ -359,27 +414,18 @@
 		await refresh();
 	}
 
-	async function addChild(doc: {
-		id: string;
-		teamspace_id?: string | null;
-		folder_id?: string | null;
-	}) {
-		const child = await documentTree.create(
-			'',
-			doc.id,
-			doc.teamspace_id ?? undefined
-		);
-		if (doc.folder_id) {
-			const { placeInFolder } = await import('$lib/api/folders');
-			await placeInFolder(child.id, doc.folder_id);
-		}
-		await refresh();
-		await goto(docHref(child.id));
+	async function addChild(doc: Document) {
+		const { createDocument } = await import('$lib/api/documents');
+		await createAndOpen(async () => {
+			const child = await createDocument(doc.workspace_id, '', doc.id);
+			await refresh();
+			return child;
+		});
 	}
 
 	const privateRoots = $derived(
 		documentTree.roots.filter(
-			(n) => !n.document.teamspace_id && !n.document.folder_id
+			({ document }) => !document.teamspace_id && !document.folder_id && isOwn(document)
 		)
 	);
 	const privateEmpty = $derived(
@@ -390,58 +436,60 @@
 <aside class="sidebar">
 	<WorkspaceSwitcher {workspaceId} />
 
-	<div class="new-row">
-		<button class="new" data-testid="new-document" onclick={() => newDocument()}>
-			<span class="plus">＋</span> New document
+	{#if isMember}
+		<div class="new-row">
+			<button class="new" data-testid="new-document" onclick={() => newDocument()}>
+				<span class="plus">＋</span> New document
+			</button>
+			<button
+				class="new tmpl-btn"
+				data-testid="new-from-template"
+				title="New from template"
+				aria-label="New from template"
+				onclick={() => (templatePickerOpen = true)}>▤</button
+			>
+			<button
+				class="new tmpl-btn"
+				data-testid="import-document"
+				title="Import Markdown, Word, PDF, CSV/Excel, or a Notion export"
+				aria-label="Import Markdown, Word, PDF, CSV/Excel, or a Notion export"
+				onclick={() => importInput?.click()}>⬆</button
+			>
+			<input
+				bind:this={importInput}
+				type="file"
+				accept={IMPORT_ACCEPT}
+				class="hidden-file"
+				data-testid="import-file-input"
+				onchange={onImportPick}
+			/>
+		</div>
+
+		<button
+			class="chat-btn search-btn"
+			data-testid="open-search"
+			onclick={() => commandPalette.open()}
+		>
+			<span aria-hidden="true">🔍</span> Search
+			<kbd class="kbd">⌘K</kbd>
 		</button>
+
 		<button
-			class="new tmpl-btn"
-			data-testid="new-from-template"
-			title="New from template"
-			aria-label="New from template"
-			onclick={() => (templatePickerOpen = true)}>▤</button
+			class="chat-btn"
+			data-testid="open-workspace-chat"
+			onclick={() => workspaceChatOpen.open()}
 		>
+			<span aria-hidden="true">💬</span> Chat with workspace
+		</button>
+
 		<button
-			class="new tmpl-btn"
-			data-testid="import-document"
-			title="Import Markdown, Word, PDF, CSV/Excel, or a Notion export"
-			aria-label="Import Markdown, Word, PDF, CSV/Excel, or a Notion export"
-			onclick={() => importInput?.click()}>⬆</button
+			class="chat-btn"
+			data-testid="open-meeting-notes"
+			onclick={() => meetingNotesModal.open()}
 		>
-		<input
-			bind:this={importInput}
-			type="file"
-			accept={IMPORT_ACCEPT}
-			class="hidden-file"
-			data-testid="import-file-input"
-			onchange={onImportPick}
-		/>
-	</div>
-
-	<button
-		class="chat-btn search-btn"
-		data-testid="open-search"
-		onclick={() => commandPalette.open()}
-	>
-		<span aria-hidden="true">🔍</span> Search
-		<kbd class="kbd">⌘K</kbd>
-	</button>
-
-	<button
-		class="chat-btn"
-		data-testid="open-workspace-chat"
-		onclick={() => workspaceChatOpen.open()}
-	>
-		<span aria-hidden="true">💬</span> Chat with workspace
-	</button>
-
-	<button
-		class="chat-btn"
-		data-testid="open-meeting-notes"
-		onclick={() => meetingNotesModal.open()}
-	>
-		<span aria-hidden="true">🎙️</span> Meeting notes
-	</button>
+			<span aria-hidden="true">🎙️</span> Meeting notes
+		</button>
+	{/if}
 
 	<NotificationsBell {workspaceId} variant="nav" />
 
@@ -451,8 +499,8 @@
 			{#each teamspaces.favorites as doc (doc.id)}
 				<a
 					class="row"
-					class:active={page.url.pathname === docHref(doc.id)}
-					href={docHref(doc.id)}
+					class:active={page.url.pathname === docHref(doc)}
+					href={docHref(doc)}
 					data-testid="favorite-doc"
 				>
 					<span class="icon">★</span>
@@ -462,17 +510,19 @@
 		</nav>
 	{/if}
 
-	{#if teamspaces}
+	{#if teamspaces && (isMember || teamspaces.nodes.length > 0)}
 		<nav class="section">
 			<div class="section-head">
 				<h2>Teamspaces</h2>
-				<button
-					class="section-add"
-					title="New teamspace"
-					aria-label="New teamspace"
-					data-testid="new-teamspace"
-					onclick={() => (creatingTeamspace = !creatingTeamspace)}>＋</button
-				>
+				{#if isMember}
+					<button
+						class="section-add"
+						title="New teamspace"
+						aria-label="New teamspace"
+						data-testid="new-teamspace"
+						onclick={() => (creatingTeamspace = !creatingTeamspace)}>＋</button
+					>
+				{/if}
 			</div>
 
 			{#if creatingTeamspace}
@@ -497,7 +547,7 @@
 						role="group"
 						ondragover={(e) => allowDrop(e, `ts:${node.teamspace.id}`)}
 						ondragleave={() => (dropTarget = null)}
-						ondrop={(e) => onDrop(e, { teamspaceId: node.teamspace.id })}
+						ondrop={(e) => onDrop(e, { teamspace: node.teamspace })}
 						oncontextmenu={(e) => onContext(e, teamspaceMenu(node))}
 					>
 						<button
@@ -532,9 +582,9 @@
 					</div>
 					{#if node.expanded}
 						<div class="children">
-							{@render folderList(node.teamspace.id)}
+							{@render folderList(teamspaces.foldersFor(node.teamspace.id), null)}
 							{#each node.documents.filter((d) => !d.folder_id) as doc (doc.id)}
-								{@render docRow(doc, 'teamspace-doc')}
+								{@render docRow(doc, 'teamspace-doc', true)}
 							{:else}
 								<p class="empty branch-empty">No pages yet</p>
 							{/each}
@@ -549,70 +599,73 @@
 		</nav>
 	{/if}
 
-	<nav class="section">
-		<div class="section-head">
-			<h2>Collections</h2>
-			<button
-				class="section-add"
-				title="New collection"
-				aria-label="New collection"
-				data-testid="new-collection"
-				onclick={newCollection}>＋</button
-			>
-		</div>
-		{#each collectionsVM?.collections ?? [] as collection (collection.id)}
-			<a
-				class="row"
-				class:active={page.url.pathname === collectionHref(collection.id)}
-				href={collectionHref(collection.id)}
-				data-testid="collection-row"
-			>
-				<span class="icon">▦</span>
-				<span class="title">{collection.name}</span>
-			</a>
-		{:else}
-			<p class="empty" data-testid="no-collections">No collections yet</p>
-		{/each}
-	</nav>
-
-	<nav
-		class="section grow"
-		class:drop-target={dropTarget === 'private'}
-		role="region"
-		aria-label="Private"
-		ondragover={(e) => allowDrop(e, 'private')}
-		ondragleave={() => (dropTarget = null)}
-		ondrop={(e) => onDrop(e, {})}
-	>
-		<div class="section-head">
-			<h2>Private</h2>
-			{#if teamspaces}
+	{#if isMember}
+		<nav class="section">
+			<div class="section-head">
+				<h2>Collections</h2>
 				<button
 					class="section-add"
-					title="New folder"
-					aria-label="New private folder"
-					data-testid="private-add-folder"
-					onclick={() => newFolder(null)}>📁</button
+					title="New collection"
+					aria-label="New collection"
+					data-testid="new-collection"
+					onclick={newCollection}>＋</button
 				>
-			{/if}
-		</div>
-		<div class="tree" data-testid="document-tree">
-			{#if teamspaces}
-				{@render folderList(null)}
-			{/if}
-			{#each documentTree.roots as node (node.document.id)}
-				{#if !node.document.teamspace_id && !node.document.folder_id}
-					<TreeItem {node} {teamspaces} />
-				{/if}
+			</div>
+			{#each collectionsVM?.collections ?? [] as collection (collection.id)}
+				<a
+					class="row"
+					class:active={page.url.pathname === collectionHref(collection.id)}
+					href={collectionHref(collection.id)}
+					data-testid="collection-row"
+				>
+					<span class="icon">▦</span>
+					<span class="title">{collection.name}</span>
+				</a>
+			{:else}
+				<p class="empty" data-testid="no-collections">No collections yet</p>
 			{/each}
-			{#if privateEmpty}
-				<p class="empty">Nothing private yet</p>
-			{/if}
-		</div>
-	</nav>
+		</nav>
+	{/if}
 
-{#snippet folderList(scope: string | null)}
-	{#each teamspaces?.foldersFor(scope) ?? [] as fn (fn.folder.id)}
+	{#if isMember}
+		<nav
+			class="section grow"
+			class:drop-target={dropTarget === 'private'}
+			role="region"
+			aria-label="Private"
+			ondragover={(e) => allowDrop(e, 'private')}
+			ondragleave={() => (dropTarget = null)}
+			ondrop={(e) => onDrop(e, {})}
+		>
+			<div class="section-head">
+				<h2>Private</h2>
+				{#if teamspaces}
+					<button
+						class="section-add"
+						title="New folder"
+						aria-label="New private folder"
+						data-testid="private-add-folder"
+						onclick={() => newFolder(null)}>📁</button
+					>
+				{/if}
+			</div>
+			<div class="tree" data-testid="document-tree">
+				{#if teamspaces}
+					{@render folderList(teamspaces.foldersFor(null), null)}
+				{/if}
+				{#each privateRoots as node (node.document.id)}
+					<TreeItem {node} {teamspaces} />
+				{/each}
+				{#if privateEmpty}
+					<p class="empty">Nothing private yet</p>
+				{/if}
+			</div>
+		</nav>
+	{/if}
+
+{#snippet folderList(folders: FolderNode[], shared: Shared)}
+	{#each folders as fn (fn.folder.id)}
+		{@const inside = teamspaces?.childFolders(fn.folder.id) ?? []}
 		<div class="branch">
 			<div
 				class="row group"
@@ -621,8 +674,10 @@
 				role="group"
 				ondragover={(e) => allowDrop(e, `folder:${fn.folder.id}`)}
 				ondragleave={() => (dropTarget = null)}
-				ondrop={(e) => onDrop(e, { folderId: fn.folder.id })}
-				oncontextmenu={(e) => onContext(e, folderMenu(fn))}
+				ondrop={(e) => onDrop(e, { folder: fn.folder })}
+				draggable="true"
+				ondragstart={(e) => onDragStart(e, { kind: 'folder', id: fn.folder.id })}
+				oncontextmenu={(e) => onContext(e, folderMenu(fn, shared))}
 			>
 				<button
 					class="disclosure"
@@ -632,44 +687,50 @@
 				>
 				<span class="ts-icon folder-icon">📁</span>
 				<span class="title" data-testid="folder-name">{fn.folder.name}</span>
-				<button
-					class="row-add"
-					title="Add a page"
-					aria-label="Add a page to folder"
-					data-testid="folder-add-page"
-					onclick={() => newDocumentInFolder(fn.folder)}>＋</button
-				>
+				{#if mayEdit(shared)}
+					<button
+						class="row-add"
+						title="Add a page"
+						aria-label="Add a page to folder"
+						data-testid="folder-add-page"
+						onclick={() => newDocumentInFolder(fn.folder)}>＋</button
+					>
+				{/if}
 				<button
 					class="row-add"
 					title="Folder actions"
 					aria-label="Folder actions"
 					data-testid="folder-menu"
-					onclick={(e) => onKebab(e, folderMenu(fn))}>⋯</button
+					onclick={(e) => onKebab(e, folderMenu(fn, shared))}>⋯</button
 				>
 			</div>
 			{#if fn.expanded}
 				<div class="children">
-					{#each fn.documents as doc (doc.id)}
-						{@render docRow(doc, 'folder-doc')}
-					{:else}
-						<p class="empty branch-empty">No pages yet</p>
+					{#each inside as child (child.folder.id)}
+						{@render folderList([child], inShared(child.folder, shared))}
 					{/each}
+					{#each fn.documents as doc (doc.id)}
+						{@render docRow(doc, 'folder-doc', mayEdit(shared))}
+					{/each}
+					{#if inside.length === 0 && fn.documents.length === 0}
+						<p class="empty branch-empty">No pages yet</p>
+					{/if}
 				</div>
 			{/if}
 		</div>
 	{/each}
 {/snippet}
 
-{#snippet docRow(doc: import('$lib/api/documents').Document, testid: string)}
+{#snippet docRow(doc: Document, testid: string, editable: boolean)}
 	<div
 		class="row doc"
-		class:active={page.url.pathname === docHref(doc.id)}
+		class:active={page.url.pathname === docHref(doc)}
 		role="listitem"
 		draggable="true"
-		ondragstart={(e) => onDragStart(e, doc.id)}
+		ondragstart={(e) => onDragStart(e, { kind: 'document', id: doc.id })}
 	>
 		<span class="caret-spacer" aria-hidden="true"></span>
-		<a class="doc-link" href={docHref(doc.id)} data-testid={testid}>
+		<a class="doc-link" href={docHref(doc)} data-testid={testid}>
 			<span class="icon">▤</span>
 			<span class="title">{docTitles.titleOf(doc)}</span>
 		</a>
@@ -680,40 +741,48 @@
 			data-testid="doc-star"
 			onclick={() => starDoc(doc)}>{teamspaces?.isFavorite(doc.id) ? '★' : '☆'}</button
 		>
-		<button
-			class="row-add"
-			title="Add child document"
-			aria-label="Add child document"
-			data-testid="doc-add-child"
-			onclick={() => addChild(doc)}>＋</button
-		>
-		<button
-			class="row-add danger"
-			title="Move to trash"
-			aria-label="Move to trash"
-			data-testid="doc-trash"
-			onclick={() => trashDoc(doc.id)}>🗑</button
-		>
+		{#if editable}
+			<button
+				class="row-add"
+				title="Add child document"
+				aria-label="Add child document"
+				data-testid="doc-add-child"
+				onclick={() => addChild(doc)}>＋</button
+			>
+			<button
+				class="row-add danger"
+				title="Move to trash"
+				aria-label="Move to trash"
+				data-testid="doc-trash"
+				onclick={() => trashDoc(doc.id)}>🗑</button
+			>
+		{/if}
 	</div>
 {/snippet}
 
-	<!-- Documents reachable only through a direct grant: they belong to a
-	     workspace or teamspace the user is not a member of, so they cannot
-	     appear in the tree above. -->
-	{#if teamspaces && teamspaces.shared.length > 0}
-		<nav class="section">
+	<!-- Folders and documents reachable only through a share: they belong to a
+	     workspace or teamspace the user is not a member of, or to the private space
+	     of someone else, so they cannot appear in the tree above. -->
+	{#if teamspaces && (!isMember || teamspaces.shared.length + teamspaces.sharedFolders.length > 0)}
+		<nav class="section" class:grow={!isMember} aria-label="Shared with me">
 			<h2>Shared with me</h2>
+			{#each teamspaces.sharedFolders as { node, role } (node.folder.id)}
+				{@render folderList([node], { role, container: null })}
+			{/each}
 			{#each teamspaces.shared as doc (doc.id)}
 				<a
 					class="row"
-					class:active={page.url.pathname === docHref(doc.id)}
-					href={docHref(doc.id)}
+					class:active={page.url.pathname === docHref(doc)}
+					href={docHref(doc)}
 					data-testid="shared-doc"
 				>
 					<span class="icon">👤</span>
 					<span class="title">{docTitles.titleOf(doc)}</span>
 				</a>
 			{/each}
+			{#if teamspaces.shared.length + teamspaces.sharedFolders.length === 0}
+				<p class="empty" data-testid="nothing-shared">Nothing is shared with you</p>
+			{/if}
 		</nav>
 	{/if}
 
@@ -769,6 +838,10 @@
 		teamspaceName={membersFor.teamspace.name}
 		onclose={() => (membersFor = null)}
 	/>
+{/if}
+
+{#if shareAccess}
+	<ShareDialog access={shareAccess} onclose={() => (shareAccess = null)} />
 {/if}
 
 {#if templatePickerOpen}

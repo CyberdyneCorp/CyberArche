@@ -25,6 +25,7 @@ impl CollectionUseCases {
             title: title.to_owned(),
             parent_id: None,
             teamspace_id: None,
+            folder_id: None,
         };
         let row = Document {
             collection_id: Some(collection.id),

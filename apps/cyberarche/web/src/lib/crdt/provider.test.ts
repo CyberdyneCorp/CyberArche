@@ -504,6 +504,20 @@ describe('ArcheProvider access', () => {
 		provider.destroy();
 	});
 
+	it('passes on that the annotations changed, and sends nothing', () => {
+		const provider = new ArcheProvider('doc-1', liveTokens());
+		const changed = vi.fn();
+		provider.onAnnotationsChanged = changed;
+		const socket = FakeSocket.instances[0];
+		socket.open();
+		socket.access('annotator');
+		socket.state(docWith('content'));
+		socket.message(JSON.stringify({ type: 'annotations_changed' }));
+		expect(changed).toHaveBeenCalledTimes(1);
+		expect(socket.updates).toHaveLength(0);
+		provider.destroy();
+	});
+
 	it('a reader who changed nothing has nothing unsent, also after a reconnect', () => {
 		const provider = new ArcheProvider('doc-1', liveTokens());
 		const { unsent } = open(provider);

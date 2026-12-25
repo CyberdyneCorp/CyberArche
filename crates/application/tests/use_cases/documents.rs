@@ -308,7 +308,7 @@ async fn corrupt_parent(world: &World, document: &Document, parent: &Document) {
     let parent_id = Some(parent.id.clone());
     world
         .document_rows
-        .update(&Document {
+        .add(&Document {
             parent_id,
             ..document.clone()
         })
@@ -359,6 +359,7 @@ async fn folder_chain_terminates_at_the_depth_cap_on_a_cycle() {
             created_at: world.clock.now(),
             teamspace_id: None,
             parent_folder_id: Some(parent.into()),
+            owner_id: alice().user_id,
         };
         world.folder_rows.add(&folder).await.unwrap();
     }
@@ -384,7 +385,9 @@ async fn children_and_trash_hide_documents_the_caller_cannot_view() {
     let private = world.document(&workspace, "Private").await;
     let granted = world.document(&workspace, "Granted").await;
     let open = world.team_document(&team, "Open").await;
-    world.child(&open, "Private child").await;
+    let child = world.child(&open, "Private child").await;
+    let private_child = world.documents.move_to_private(&alice(), &child.id).await;
+    private_child.unwrap();
     world.invite(&workspace, &bob(), Role::Editor).await;
     world.grant(&granted, &bob(), Role::Viewer).await;
 
@@ -452,11 +455,8 @@ async fn path_leaves_out_what_the_caller_may_not_view() {
         world.grant(shared, &bob(), Role::Viewer).await;
     }
     let crumbs = documents.path(&bob(), &child.id).await.unwrap();
-    let expected = [
-        ("workspace", "Docs"),
-        ("document", "Open top"),
-        ("document", "Child"),
-    ];
+    // The workspace neither, since bob has no role in it.
+    let expected = [("document", "Open top"), ("document", "Child")];
     assert_eq!(labels(&crumbs), expected);
     let all = documents.path(&alice(), &child.id).await.unwrap();
     assert_eq!(all.len(), 5);

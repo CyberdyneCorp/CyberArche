@@ -69,6 +69,20 @@ fn surroundings_decide_between_occurrences_then_distance() {
     assert_eq!(anchor(2, "cat").attach(text).unwrap().start, 0);
 }
 
+/// Regression: another occurrence at the sent offsets was taken without comparing.
+#[test]
+fn an_occurrence_that_came_to_the_offsets_does_not_win() {
+    let selected = select("ab cd ab ef", "ab", 1);
+    let text = "123456ab cd ab ef";
+    assert_eq!(offset(text, "ab", 0), selected.start);
+    let attached = selected.clone().attach(text).unwrap();
+    assert_eq!(attached.start, offset(text, "ab", 1));
+
+    // A client that sent no surroundings only knows the offsets.
+    let attached = anchor(selected.start, "ab").attach(text).unwrap();
+    assert_eq!(attached.start, selected.start);
+}
+
 #[test]
 fn overlapping_occurrences_are_all_considered() {
     let text = "xaaay";

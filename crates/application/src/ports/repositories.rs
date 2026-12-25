@@ -2,12 +2,15 @@
 
 use crate::error::AppResult;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{
     CollectionId, DocumentId, FolderId, SnapshotId, TeamspaceId, TenantId, UserId, WorkspaceId,
 };
 use cyberarche_domain::memberships::{DocumentGrant, WorkspaceMembership};
+use cyberarche_domain::placement::DocumentMove;
 use cyberarche_domain::snapshots::Snapshot;
+use cyberarche_domain::teamspaces::Teamspace;
 use cyberarche_domain::workspaces::Workspace;
 
 #[async_trait]
@@ -21,7 +24,11 @@ pub trait WorkspaceRepository: Send + Sync {
 /// Lists leave out trashed documents unless stated otherwise.
 #[async_trait]
 pub trait DocumentRepository: Send + Sync {
+    /// Stores a document as it is.
     async fn add(&self, document: &Document) -> AppResult<()>;
+    /// Adds a new document, unless its parent or folder was moved, trashed or deleted
+    /// since it was authorized, which is a `Conflict`. Keeps moves out meanwhile.
+    async fn create(&self, document: &Document) -> AppResult<()>;
     async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>>;
     /// The documents that exist among `ids`, trashed ones included, in any order.
     async fn get_many(&self, tenant: &TenantId, ids: &[DocumentId]) -> AppResult<Vec<Document>>;
@@ -48,6 +55,14 @@ pub trait DocumentRepository: Send + Sync {
         tenant: &TenantId,
         workspace: &WorkspaceId,
     ) -> AppResult<Vec<Document>>;
+    /// The user's documents outside any teamspace and folder, by position, also those
+    /// below another document.
+    async fn list_private(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+        owner: &UserId,
+    ) -> AppResult<Vec<Document>>;
     async fn list_for_teamspace(
         &self,
         tenant: &TenantId,
@@ -63,8 +78,31 @@ pub trait DocumentRepository: Send + Sync {
         tenant: &TenantId,
         collection: &CollectionId,
     ) -> AppResult<Vec<Document>>;
+    /// Stores the title, the collection and the properties. Where the document is and
+    /// whether it is in the trash have methods of their own, so that saving a document
+    /// that was read earlier does not undo a move.
     async fn update(&self, document: &Document) -> AppResult<()>;
-    async fn update_many(&self, documents: &[Document]) -> AppResult<()>;
+    /// Moves a document to the trash or takes it out again, and returns it. Fails with
+    /// `Conflict` when it was moved since this was authorized.
+    async fn set_trashed(
+        &self,
+        document: &Document,
+        trashed: bool,
+        at: DateTime<Utc>,
+    ) -> AppResult<Document>;
+    /// Moves the documents of a teamspace to the trash and out of the teamspace.
+    async fn trash_teamspace(&self, teamspace: &Teamspace, at: DateTime<Utc>) -> AppResult<()>;
+    /// Moves a document, and the documents below it that are in the same container,
+    /// all or nothing and one move at a time in a workspace. Fails with
+    /// `ValidationFailed` for a parent below the document, and with `Conflict` when
+    /// either end changed since the move was authorized.
+    async fn relocate(&self, relocation: &DocumentMove) -> AppResult<Document>;
+    /// Stores positions among siblings and nothing else of the documents.
+    async fn set_positions(
+        &self,
+        positions: &[(DocumentId, i32)],
+        updated_at: DateTime<Utc>,
+    ) -> AppResult<()>;
     /// Case-insensitive title match, by title and id, after the first `offset`.
     async fn search_by_title(
         &self,
@@ -73,10 +111,12 @@ pub trait DocumentRepository: Send + Sync {
         offset: usize,
         limit: usize,
     ) -> AppResult<Vec<Document>>;
-    /// Removes a document, its descendants and everything they own, and returns
-    /// the removed ids. Agent runs lose their reference but are kept for audit.
-    /// Callers check that the document is trashed and the caller authorized.
-    async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>>;
+    /// Removes a trashed document, those below it in the same container and
+    /// everything they own, and returns the removed ids. Documents below in another
+    /// container stay, without that parent. Agent runs lose their reference but are
+    /// kept for audit. Fails with `Conflict` when the document was moved or restored
+    /// since this was authorized.
+    async fn purge(&self, document: &Document) -> AppResult<Vec<DocumentId>>;
 }
 
 #[async_trait]

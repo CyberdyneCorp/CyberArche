@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { page } from '$app/state';
 	import type { BlockComponentProps } from '$lib/editor/registry';
 	import type { EditorVM } from '$lib/viewmodels/editor.svelte';
 	import { toasts } from '$lib/viewmodels/toasts.svelte';
@@ -13,7 +12,6 @@
 	const alt = $derived((block.data.alt as string) ?? '');
 	// Our own served files sit behind bearer auth; external URLs load directly.
 	const isInternal = $derived(url.startsWith('/api/'));
-	const workspaceId = $derived(page.params.workspaceId ?? '');
 
 	let urlDraft = $state('');
 	let uploading = $state(false);
@@ -26,11 +24,11 @@
 
 	async function onFileChosen(event: Event) {
 		const file = (event.target as HTMLInputElement).files?.[0];
-		if (!file || !workspaceId) return;
+		if (!file) return;
 		uploading = true;
 		try {
 			const { uploadImage } = await import('$lib/api/files');
-			const uploaded = await uploadImage(workspaceId, file);
+			const uploaded = await uploadImage(vm.documentId, file);
 			vm.updateData(block.id, { url: uploaded.url });
 		} catch (error) {
 			toasts.error((error as Error).message || "Couldn't upload image");
@@ -44,7 +42,7 @@
 <div class="image-block" data-testid="image-block" role="group" onfocusin={() => vm.focus(block.id)}>
 	{#if url}
 		{#if isInternal}
-			<AuthImage src={url} {alt} />
+			<AuthImage src={url} documentId={vm.documentId} {alt} />
 		{:else}
 			<img src={url} {alt} data-testid="image-external" />
 		{/if}

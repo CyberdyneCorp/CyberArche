@@ -1,19 +1,15 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import type { DocumentGrant, SharePermission, ShareRole } from '$lib/api/sharing';
-	import type { SharingVM } from '$lib/viewmodels/sharing.svelte';
+	import { ROLE_LABELS, WEAKEST_FIRST } from '$lib/access';
+	import type { SharePermission, ShareRole } from '$lib/api/sharing';
+	import { describeSource, type AccessVM, type Person } from '$lib/viewmodels/access.svelte';
 	import { dialogs } from '$lib/viewmodels/dialogs.svelte';
 	import { createOrgUsers } from '$lib/viewmodels/orgUsers.svelte';
 	import OrgUserPicker from './OrgUserPicker.svelte';
 
-	let { sharing, onclose }: { sharing: SharingVM; onclose: () => void } = $props();
+	let { access, onclose }: { access: AccessVM; onclose: () => void } = $props();
 
-	const ROLES: { value: ShareRole; label: string }[] = [
-		{ value: 'editor', label: 'Editor' },
-		{ value: 'commenter', label: 'Commenter' },
-		{ value: 'viewer', label: 'Viewer' },
-		{ value: 'owner', label: 'Owner' }
-	];
+	const kind = $derived(access.target.kind);
 
 	const orgUsers = createOrgUsers();
 	// Separate from the picker's list, which shrinks to the current search.
@@ -21,10 +17,10 @@
 	const emails = $derived(new Map(directory.users.map((user) => [user.id, user.email])));
 
 	$effect(() => {
-		void sharing.loadAccess();
+		void access.load();
 	});
 	$effect(() => {
-		if (!sharing.canManage) return;
+		if (!access.canManage) return;
 		untrack(() => {
 			void orgUsers.load();
 			void directory.load();
@@ -39,31 +35,40 @@
 
 	async function invite() {
 		if (!inviteTarget) return;
-		if (await sharing.grant(inviteTarget, inviteRole)) picker?.clear();
+		if (await access.grant(inviteTarget, inviteRole)) picker?.clear();
 	}
 
 	function labelOf(userId: string): string {
 		return emails.get(userId) ?? userId;
 	}
 
-	async function changeRole(grant: DocumentGrant, event: Event) {
+	const sourcesOf = (person: Person) =>
+		person.elsewhere.map((source) => describeSource(source, access.target)).join(' · ');
+
+	async function changeRole(person: Person, event: Event) {
 		const select = event.currentTarget as HTMLSelectElement;
-		const ok = await sharing.setRole(grant.user_id, select.value as ShareRole);
+		const ok = await access.setRole(person.user_id, select.value as ShareRole);
 		if (ok) return;
 		// A rejected change leaves the role as it was, so Svelte won't rewrite
 		// the select — restore the DOM value by hand.
-		const current = sharing.grants.find((g) => g.user_id === grant.user_id);
-		if (current) select.value = current.role;
+		const current = access.given.find((p) => p.user_id === person.user_id);
+		if (current?.granted) select.value = current.granted;
 	}
 
-	async function confirmRemove(userId: string) {
+	function afterRemoval(person: Person): string {
+		if (!access.complete) return 'Any access they have from elsewhere stays.';
+		if (person.elsewhere.length === 0) return 'They will no longer have access.';
+		return `They still have access: ${sourcesOf(person)}.`;
+	}
+
+	async function confirmRemove(person: Person) {
 		const ok = await dialogs.confirm({
 			title: 'Remove access',
-			message: `Remove the access given to ${labelOf(userId)} on this document? Any access they have through a teamspace or a link stays.`,
+			message: `Remove the access given to ${labelOf(person.user_id)} on this ${kind}? ${afterRemoval(person)}`,
 			confirmLabel: 'Remove',
 			danger: true
 		});
-		if (ok) await sharing.removeGrant(userId);
+		if (ok) await access.remove(person.user_id);
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -81,6 +86,12 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+{#snippet levels()}
+	{#each WEAKEST_FIRST as role (role)}
+		<option value={role}>{ROLE_LABELS[role]}</option>
+	{/each}
+{/snippet}
+
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="backdrop" onclick={onclose}>
 	<div
@@ -91,16 +102,22 @@
 		onclick={(event) => event.stopPropagation()}
 	>
 		<header>
-			<h2>Share</h2>
+			<h2 title={access.target.name}>Share “{access.target.name}”</h2>
 			<button class="close" aria-label="Close" onclick={onclose}>✕</button>
 		</header>
 
-		{#if sharing.canManage}
+		{#if access.canManage}
 			<section>
-				<h3>Invite to this document</h3>
+				<h3>Invite to this {kind}</h3>
 				<p class="hint" data-testid="invite-scope">
-					The invitation covers this document only. To add people to the whole workspace, use
-					Settings › Members.
+					{#if kind === 'folder'}
+						The invitation covers everything in this folder, at any depth, also what is added
+						later.
+					{:else}
+						The invitation covers this document only. To share several, share the folder they are
+						in.
+					{/if}
+					To add people to the whole workspace, use Settings › Members.
 				</p>
 				<form
 					class="row"
@@ -121,52 +138,53 @@
 						bind:value={inviteRole}
 						data-testid="invite-role"
 					>
-						{#each ROLES as role (role.value)}
-							<option value={role.value}>{role.label}</option>
-						{/each}
+						{@render levels()}
 					</select>
 					<button
 						class="btn btn-primary"
 						type="submit"
-						disabled={!inviteTarget || sharing.busy}>Invite</button
+						disabled={!inviteTarget || access.busy}>Invite</button
 					>
 				</form>
-				{#if sharing.invited}
+				{#if access.invited}
 					<p class="ok" role="status" data-testid="invite-ok">
-						Invited {labelOf(sharing.invited)}
+						Invited {labelOf(access.invited)}
 					</p>
 				{/if}
 			</section>
 
 			<section>
-				<h3>People with access</h3>
-				<p class="hint">
-					People given access to this document directly. Access through a teamspace or a link is not
-					listed here.
+				<h3>Given access here</h3>
+				<p class="hint" data-testid="strongest-wins">
+					The strongest access counts: a lower role here does not reduce what someone has from
+					elsewhere.
 				</p>
-				<ul class="grants">
-					{#each sharing.grants as grant (grant.user_id)}
-						<li class="grant-row" data-testid="document-grant">
-							<span class="who" title={labelOf(grant.user_id)}>{labelOf(grant.user_id)}</span>
-							<select
-								class="input grant-role"
-								aria-label={`Role for ${labelOf(grant.user_id)}`}
-								value={grant.role}
-								disabled={sharing.busy}
-								data-testid="grant-role"
-								onchange={(event) => changeRole(grant, event)}
-							>
-								{#each ROLES as role (role.value)}
-									<option value={role.value}>{role.label}</option>
-								{/each}
-							</select>
-							<button
-								class="mini danger"
-								aria-label={`Remove access for ${labelOf(grant.user_id)}`}
-								disabled={sharing.busy}
-								data-testid="grant-remove"
-								onclick={() => confirmRemove(grant.user_id)}>Remove</button
-							>
+				<ul class="people">
+					{#each access.given as person (person.user_id)}
+						<li data-testid="access-given">
+							<div class="person">
+								<span class="who" title={labelOf(person.user_id)}>{labelOf(person.user_id)}</span>
+								<select
+									class="input grant-role"
+									aria-label={`Role for ${labelOf(person.user_id)}`}
+									value={person.granted}
+									disabled={access.busy}
+									data-testid="grant-role"
+									onchange={(event) => changeRole(person, event)}
+								>
+									{@render levels()}
+								</select>
+								<button
+									class="mini danger"
+									aria-label={`Remove access for ${labelOf(person.user_id)}`}
+									disabled={access.busy}
+									data-testid="grant-remove"
+									onclick={() => confirmRemove(person)}>Remove</button
+								>
+							</div>
+							{#if person.elsewhere.length > 0}
+								<p class="source" data-testid="access-source">Also: {sourcesOf(person)}</p>
+							{/if}
 						</li>
 					{:else}
 						<li class="hint" data-testid="no-grants">Nobody has been given access directly yet.</li>
@@ -175,57 +193,82 @@
 			</section>
 
 			<section>
-				<h3>Anyone in your organization with the link</h3>
-				<p class="hint" data-testid="link-scope">
-					Revoking a link removes the access it gave, including for people who already opened it.
-				</p>
-				<div class="row">
-					<select
-						class="input"
-						aria-label="Link permission"
-						bind:value={linkPermission}
-						data-testid="link-permission"
-					>
-						<option value="view">Can view</option>
-						<option value="comment">Can comment</option>
-						<option value="edit">Can edit</option>
-					</select>
-					<button
-						class="btn btn-secondary"
-						data-testid="create-link"
-						onclick={() => sharing.createLink(linkPermission)}>Create link</button
-					>
-				</div>
-				{#each sharing.links as link (link.id)}
-					<div class="link-row" class:revoked={link.revoked} data-testid="share-link">
-						<span class="chip">{link.permission}</span>
-						<code class="url">{sharing.linkUrl(link)}</code>
-						{#if link.revoked}
-							<span class="chip">revoked</span>
+				<h3>Other people with access</h3>
+				{#if !access.complete}
+					<p class="hint" data-testid="incomplete">
+						Only people of the organization can see who has access from elsewhere.
+					</p>
+				{:else}
+					<ul class="people inherited">
+						{#each access.inherited as person (person.user_id)}
+							<li data-testid="access-inherited">
+								<div class="person">
+									<span class="who" title={labelOf(person.user_id)}>{labelOf(person.user_id)}</span>
+									<span class="chip">{ROLE_LABELS[person.role]}</span>
+								</div>
+								<p class="source" data-testid="access-source">{sourcesOf(person)}</p>
+							</li>
 						{:else}
-							<button class="mini" onclick={() => copy(sharing.linkUrl(link), link.id)}>
-								{copied === link.id ? 'Copied ✓' : 'Copy'}
-							</button>
-							<button
-								class="mini danger"
-								data-testid="revoke-link"
-								onclick={() => sharing.revokeLink(link.id)}>Revoke</button
-							>
-						{/if}
-					</div>
-				{/each}
+							<li class="hint">Nobody else has access.</li>
+						{/each}
+					</ul>
+				{/if}
 			</section>
-		{:else if sharing.canManage === false}
+
+			{#if kind === 'document'}
+				<section>
+					<h3>Anyone in your organization with the link</h3>
+					<p class="hint" data-testid="link-scope">
+						Revoking a link removes the access it gave, including for people who already opened it.
+					</p>
+					<div class="row">
+						<select
+							class="input"
+							aria-label="Link permission"
+							bind:value={linkPermission}
+							data-testid="link-permission"
+						>
+							<option value="view">Can view</option>
+							<option value="comment">Can comment</option>
+							<option value="edit">Can edit</option>
+						</select>
+						<button
+							class="btn btn-secondary"
+							data-testid="create-link"
+							onclick={() => access.createLink(linkPermission)}>Create link</button
+						>
+					</div>
+					{#each access.links as link (link.id)}
+						<div class="link-row" class:revoked={link.revoked} data-testid="share-link">
+							<span class="chip">{link.permission}</span>
+							<code class="url">{access.linkUrl(link)}</code>
+							{#if link.revoked}
+								<span class="chip">revoked</span>
+							{:else}
+								<button class="mini" onclick={() => copy(access.linkUrl(link), link.id)}>
+									{copied === link.id ? 'Copied ✓' : 'Copy'}
+								</button>
+								<button
+									class="mini danger"
+									data-testid="revoke-link"
+									onclick={() => access.revokeLink(link.id)}>Revoke</button
+								>
+							{/if}
+						</div>
+					{/each}
+				</section>
+			{/if}
+		{:else if access.canManage === false}
 			<p class="hint" data-testid="owner-only">
-				Only an owner of this document can see and change who has access. Ask the owner to share it
+				Only an owner of this {kind} can see and change who has access. Ask the owner to share it
 				or to change your role.
 			</p>
-		{:else if !sharing.error}
+		{:else if !access.error}
 			<p class="hint">Loading access…</p>
 		{/if}
 
-		{#if sharing.error}
-			<p class="error" role="alert">{sharing.error}</p>
+		{#if access.error}
+			<p class="error" role="alert">{access.error}</p>
 		{/if}
 	</div>
 </div>
@@ -256,6 +299,9 @@
 	h2 {
 		margin: 0;
 		font-size: 16px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.close {
 		color: var(--tx3);
@@ -280,16 +326,26 @@
 		font-size: 12px;
 		color: var(--tx3);
 	}
-	.grants {
+	.people {
 		list-style: none;
 		margin: 0;
 		padding: 0;
 	}
-	.grant-row {
+	/* A whole workspace can be in this list. */
+	.people.inherited {
+		max-height: 180px;
+		overflow-y: auto;
+	}
+	.person {
 		display: flex;
 		align-items: center;
 		gap: 8px;
 		margin-top: 8px;
+	}
+	.source {
+		margin: 2px 0 0;
+		font-size: 11.5px;
+		color: var(--tx3);
 	}
 	.who {
 		flex: 1;

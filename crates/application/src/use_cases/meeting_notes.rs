@@ -61,6 +61,7 @@ impl MeetingNotesUseCases {
             title: title(&recording),
             parent_id: None,
             teamspace_id: target.teamspace_id,
+            folder_id: None,
         };
         let document = self.documents.create(caller, new).await?;
         let blocks = answer_blocks(self.ids.as_ref(), &notes.text);

@@ -43,6 +43,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
 				'GET /api/v1/favorites': [DOC('fav-1')],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': [],
 				'GET /api/v1/teamspaces/ts-1/documents': [DOC('d-1', 'ts-1')]
@@ -68,6 +69,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [],
 				'GET /api/v1/favorites': [DOC('fav-1')],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': []
 			})
@@ -86,6 +88,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': [],
 				'POST /api/v1/favorites': null,
@@ -110,6 +113,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': [],
 				'POST /api/v1/workspaces/ws-1/teamspaces': TEAMSPACE
@@ -150,6 +154,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [DOC('granted-1')],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': []
 			})
@@ -178,6 +183,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [DOC('p1')],
 				'GET /api/v1/workspaces/ws-1/folders': [FOLDER('f-ts', 'ts-1'), FOLDER('f-priv', null)],
 				'GET /api/v1/folders/f-ts/documents': [DOC('d-in-folder')]
@@ -213,6 +219,7 @@ describe('teamspaces ViewModel', () => {
 					'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
 					'GET /api/v1/favorites': [],
 					'GET /api/v1/shared': [],
+					'GET /api/v1/shared/folders': [],
 					'GET /api/v1/workspaces/ws-1/private': [],
 					'GET /api/v1/workspaces/ws-1/folders': [FOLDER],
 					'GET /api/v1/teamspaces/ts-1/documents': [],
@@ -253,6 +260,7 @@ describe('teamspaces ViewModel', () => {
 			'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
 			'GET /api/v1/favorites': [],
 			'GET /api/v1/shared': [],
+			'GET /api/v1/shared/folders': [],
 			'GET /api/v1/workspaces/ws-1/private': [],
 			'GET /api/v1/workspaces/ws-1/folders': [FOLDER],
 			'GET /api/v1/teamspaces/ts-1/documents': [DOC('d-1', 'ts-1')],
@@ -286,6 +294,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': []
 			})
@@ -320,6 +329,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': [FOLDER, NESTED],
 				'GET /api/v1/teamspaces/ts-1/documents': [DOC('d-1', 'ts-1')],
@@ -359,6 +369,7 @@ describe('teamspaces ViewModel', () => {
 				'GET /api/v1/workspaces/ws-1/teamspaces': [],
 				'GET /api/v1/favorites': [],
 				'GET /api/v1/shared': [],
+				'GET /api/v1/shared/folders': [],
 				'GET /api/v1/workspaces/ws-1/private': [],
 				'GET /api/v1/workspaces/ws-1/folders': [],
 				'POST /api/v1/workspaces/ws-1/folders': FOLDER
@@ -393,5 +404,139 @@ describe('teamspaces ViewModel', () => {
 		expect(await vm.createFolder('Denied', null)).toBeNull();
 		expect(vm.foldersFor(null)).toHaveLength(0);
 		expect(vm.error).toMatch(/403/);
+	});
+
+	it('creates in nested folders with one request, and opens the parent', async () => {
+		const folder = (id: string, parent_folder_id: string | null) => ({
+			id,
+			workspace_id: 'ws-1',
+			name: `Folder ${id}`,
+			teamspace_id: null,
+			parent_folder_id,
+			created_by: 'alice',
+			created_at: '2026-01-01T00:00:00Z'
+		});
+		const fetchMock = routedFetch({
+			'GET /api/v1/workspaces/ws-1/teamspaces': [TEAMSPACE],
+			'GET /api/v1/favorites': [],
+			'GET /api/v1/shared': [],
+			'GET /api/v1/shared/folders': [],
+			'GET /api/v1/workspaces/ws-1/private': [],
+			'GET /api/v1/workspaces/ws-1/folders': [folder('f-1', null), folder('f-2', 'f-1')],
+			'POST /api/v1/workspaces/ws-1/folders': folder('f-3', 'f-2'),
+			'GET /api/v1/folders/f-2/documents': [DOC('d-1')],
+			'GET /api/v1/folders/f-3/documents': [DOC('d-new')],
+			'POST /api/v1/documents': DOC('d-new')
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		const vm = createTeamspaces('ws-1');
+		await vm.load();
+		expect(vm.childFolders('f-1').map((n) => n.folder.id)).toEqual(['f-2']);
+		expect([vm.folderName('f-2'), vm.folderName('?')]).toEqual(['Folder f-2', undefined]);
+		expect([vm.teamspaceName('ts-1'), vm.teamspaceName('?')]).toEqual(['Tessera', undefined]);
+
+		const parent = vm.childFolders('f-1')[0];
+		const created = await vm.createSubfolder('Deep', parent.folder);
+		expect(created?.id).toBe('f-3');
+		expect(vm.childFolders('f-1')[0].expanded).toBe(true);
+		expect(vm.childFolders('f-2').map((n) => n.folder.id)).toEqual(['f-3']);
+
+		await vm.createDocumentIn(created!);
+		expect(vm.childFolders('f-2')[0].documents.map((d) => d.id)).toEqual(['d-new']);
+		const posts = (fetchMock as unknown as ReturnType<typeof vi.fn>).mock.calls
+			.filter(([, init]) => init?.method === 'POST')
+			.map(([url, init]) => [url, JSON.parse(init.body)]);
+		expect(posts).toEqual([
+			[
+				'/api/v1/workspaces/ws-1/folders',
+				{ name: 'Deep', teamspace_id: null, parent_folder_id: 'f-2' }
+			],
+			['/api/v1/documents', expect.objectContaining({ folder_id: 'f-3', parent_id: null })]
+		]);
+	});
+
+	describe('folders shared with the caller', () => {
+		const folder = (id: string, workspace_id: string, parent_folder_id: string | null = null) => ({
+			id,
+			workspace_id,
+			name: id,
+			teamspace_id: null,
+			parent_folder_id,
+			created_by: 'bob',
+			created_at: '2026-01-01T00:00:00Z',
+			owner_id: 'bob'
+		});
+		const EMPTY = {
+			'GET /api/v1/workspaces/ws-1/teamspaces': [],
+			'GET /api/v1/favorites': [],
+			'GET /api/v1/shared': [],
+			'GET /api/v1/workspaces/ws-1/private': []
+		};
+
+		it('are listed as shared and not as private', async () => {
+			const top = folder('top', 'ws-1', 'unseen');
+			vi.stubGlobal(
+				'fetch',
+				routedFetch({
+					...EMPTY,
+					'GET /api/v1/shared/folders': [{ ...top, role: 'editor' }],
+					'GET /api/v1/workspaces/ws-1/folders': [top, folder('inner', 'ws-1', 'top')]
+				})
+			);
+			const vm = createTeamspaces('ws-1');
+			await vm.load();
+
+			expect(vm.foldersFor(null)).toEqual([]);
+			expect(vm.sharedFolders.map(({ node, role }) => [node.folder.id, role])).toEqual([
+				['top', 'editor']
+			]);
+			expect(vm.childFolders('top').map((n) => n.folder.id)).toEqual(['inner']);
+		});
+
+		it('of another workspace are read level by level, and again on a reload', async () => {
+			const fetchMock = routedFetch({
+				...EMPTY,
+				'GET /api/v1/shared/folders': [{ ...folder('top', 'ws-2'), role: 'viewer' }],
+				'GET /api/v1/workspaces/ws-1/folders': [],
+				'GET /api/v1/folders/top/folders': [folder('inner', 'ws-2', 'top')],
+				'GET /api/v1/folders/top/documents': [DOC('d-1')],
+				'GET /api/v1/folders/inner/folders': [],
+				'GET /api/v1/folders/inner/documents': [DOC('d-2')]
+			});
+			vi.stubGlobal('fetch', fetchMock);
+			const vm = createTeamspaces('ws-1');
+			await vm.load();
+			expect(vm.childFolders('top')).toEqual([]);
+
+			await vm.toggleFolder('top');
+			await vm.toggleFolder('inner');
+			await vm.toggleFolder('top');
+			await vm.toggleFolder('top'); // nothing is added twice
+			await vm.load();
+
+			expect(vm.sharedFolders[0].node.documents.map((d) => d.id)).toEqual(['d-1']);
+			const [inner, ...more] = vm.childFolders('top');
+			expect(more).toEqual([]);
+			expect([inner.expanded, inner.documents.map((d) => d.id)]).toEqual([true, ['d-2']]);
+		});
+
+		it('are found without a role in the workspace', async () => {
+			const routes: Record<string, unknown> = {
+				...EMPTY,
+				'GET /api/v1/shared/folders': [{ ...folder('top', 'ws-1'), role: 'viewer' }],
+				'GET /api/v1/workspaces/ws-1/folders': [folder('top', 'ws-1')]
+			};
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string) => {
+					const ok = !url.endsWith('/private');
+					return { ok, status: ok ? 200 : 403, json: async () => routes[`GET ${url}`] };
+				})
+			);
+			const vm = createTeamspaces('ws-1');
+			await vm.load();
+			expect(vm.private).toEqual([]);
+			expect(vm.sharedFolders).toHaveLength(1);
+		});
 	});
 });

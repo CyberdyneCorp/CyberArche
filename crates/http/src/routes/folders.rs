@@ -7,10 +7,13 @@ use crate::extract::{
 };
 use axum::Router;
 use axum::extract::Path;
-use axum::routing::{get, patch};
+use axum::routing::{get, post};
+use cyberarche_application::AppError;
 use cyberarche_application::use_cases::links::{GraphEdge, GraphNode, GraphScope, LinkGraph};
+use cyberarche_application::use_cases::placement::Target;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, UserId, WorkspaceId};
+use cyberarche_domain::memberships::Role;
 use serde::{Deserialize, Serialize};
 
 pub fn routes() -> Router<ApiState> {
@@ -20,21 +23,58 @@ pub fn routes() -> Router<ApiState> {
             "/api/v1/workspaces/{workspace_id}/folders",
             get(list_folders).post(create),
         )
-        .route(one, patch(rename).delete(delete))
+        .route(one, get(read).patch(rename).delete(delete))
+        .route(&format!("{one}/folders"), get(children))
+        .route(&format!("{one}/location"), post(place))
         .route(&format!("{one}/documents"), get(documents))
         .route(&format!("{one}/graph"), get(graph))
         .route(&format!("{one}/graph/inferred"), get(inferred_graph))
 }
 
-response!(FolderResponse from Folder {
+#[derive(Serialize)]
+pub struct FolderResponse {
     id: FolderId,
     workspace_id: WorkspaceId,
     name: String,
     teamspace_id: Option<TeamspaceId>,
     parent_folder_id: Option<FolderId>,
+    /// Whose private folder it is; null in a teamspace.
+    owner_id: Option<UserId>,
     created_by: UserId,
     created_at: Time,
-});
+}
+
+impl From<Folder> for FolderResponse {
+    fn from(folder: Folder) -> Self {
+        Self {
+            owner_id: folder.private_owner().cloned(),
+            id: folder.id,
+            workspace_id: folder.workspace_id,
+            name: folder.name,
+            teamspace_id: folder.teamspace_id,
+            parent_folder_id: folder.parent_folder_id,
+            created_by: folder.created_by,
+            created_at: folder.created_at.into(),
+        }
+    }
+}
+
+/// A folder with the caller's own role on it.
+#[derive(Serialize)]
+pub struct FolderWithRoleResponse {
+    #[serde(flatten)]
+    folder: FolderResponse,
+    role: Role,
+}
+
+impl From<(Folder, Role)> for FolderWithRoleResponse {
+    fn from((folder, role): (Folder, Role)) -> Self {
+        Self {
+            folder: folder.into(),
+            role,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct CreateRequest {
@@ -55,9 +95,25 @@ async fn create(
     created(folder.await?)
 }
 
-async fn list_folders(session: Session, Path(id): Path<WorkspaceId>) -> Reply<Vec<FolderResponse>> {
+async fn list_folders(
+    session: Session,
+    Path(id): Path<WorkspaceId>,
+) -> Reply<Vec<FolderWithRoleResponse>> {
     let folders = &session.cases.folders;
     list(folders.list_for_workspace(&session.caller, &id).await?)
+}
+
+async fn read(session: Session, Path(id): Path<FolderId>) -> Reply<FolderWithRoleResponse> {
+    let folders = &session.cases.folders;
+    reply(folders.get_with_role(&session.caller, &id).await?)
+}
+
+async fn children(
+    session: Session,
+    Path(id): Path<FolderId>,
+) -> Reply<Vec<FolderWithRoleResponse>> {
+    let folders = &session.cases.folders;
+    list(folders.children(&session.caller, &id).await?)
 }
 
 #[derive(Deserialize)]
@@ -72,6 +128,29 @@ async fn rename(
 ) -> Reply<FolderResponse> {
     let folders = &session.cases.folders;
     reply(folders.rename(&session.caller, &id, &body.name).await?)
+}
+
+/// A folder, a teamspace, or neither for the private space.
+#[derive(Deserialize)]
+struct PlaceRequest {
+    parent_folder_id: Option<String>,
+    teamspace_id: Option<String>,
+}
+
+async fn place(
+    session: Session,
+    Path(id): Path<FolderId>,
+    Body(body): Body<PlaceRequest>,
+) -> Reply<FolderResponse> {
+    let parent: Option<FolderId> = optional_id(body.parent_folder_id);
+    let teamspace: Option<TeamspaceId> = optional_id(body.teamspace_id);
+    if parent.is_some() && teamspace.is_some() {
+        let message = "give either a parent folder or a teamspace";
+        return Err(AppError::validation(message).into());
+    }
+    let target = Target::folder_or_teamspace(parent, teamspace);
+    let folders = &session.cases.folders;
+    reply(folders.place(&session.caller, &id, &target).await?)
 }
 
 async fn delete(session: Session, Path(id): Path<FolderId>) -> Done {

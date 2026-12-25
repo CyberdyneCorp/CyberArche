@@ -13,7 +13,8 @@ use cyberarche_postgres::{
     Database, PostgresDocuments, PostgresFolders, PostgresTeamspaces, PostgresWorkspaces, migrate,
 };
 use serde_json::Map;
-use sqlx::{Connection, PgConnection};
+use sqlx::postgres::PgRow;
+use sqlx::{Connection, PgConnection, Row};
 use std::ops::Deref;
 
 pub fn now() -> DateTime<Utc> {
@@ -108,6 +109,19 @@ impl TestDatabase {
         connection.close().await.unwrap();
         value.unwrap()
     }
+
+    /// The rows of a script of several statements, each value as text.
+    pub async fn report(&self, sql: &'static str) -> Vec<Vec<String>> {
+        let mut connection = PgConnection::connect(&self.empty.url).await.unwrap();
+        let rows = sqlx::raw_sql(sql).fetch_all(&mut connection).await;
+        connection.close().await.unwrap();
+        let text = |row: &PgRow, at| row.try_get_unchecked::<Option<String>, _>(at);
+        let texts = |row: PgRow| {
+            let values = (0..row.len()).map(|at| text(&row, at).unwrap().unwrap_or_default());
+            values.collect()
+        };
+        rows.unwrap().into_iter().map(texts).collect()
+    }
 }
 
 pub fn workspace(id: &str) -> Workspace {
@@ -136,6 +150,7 @@ pub fn document(id: &str) -> Document {
         trashed_from_parent_id: None,
         teamspace_id: None,
         folder_id: None,
+        owner_id: alice(),
         collection_id: None,
         properties: Map::new(),
     }
@@ -163,6 +178,7 @@ pub fn folder(id: &str, name: &str) -> Folder {
         created_at: now(),
         teamspace_id: None,
         parent_folder_id: None,
+        owner_id: alice(),
     }
 }
 

@@ -37,6 +37,7 @@ use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::ports::templates::TemplateRepository;
 use crate::ports::web_media::WebMedia;
+use crate::use_cases::access_list::AccessListUseCases;
 use crate::use_cases::agent::AgentUseCases;
 use crate::use_cases::agent_persona::AgentPersonaUseCases;
 use crate::use_cases::annotations::AnnotationUseCases;
@@ -46,7 +47,8 @@ use crate::use_cases::collections::CollectionUseCases;
 use crate::use_cases::connectors::ConnectorUseCases;
 use crate::use_cases::document_import::ImportUseCases;
 use crate::use_cases::documents::DocumentUseCases;
-use crate::use_cases::files::FileUseCases;
+use crate::use_cases::files::{FileReferences, FileUseCases};
+use crate::use_cases::folder_sharing::FolderSharingUseCases;
 use crate::use_cases::folders::FolderUseCases;
 use crate::use_cases::google_workspace::GoogleWorkspaceUseCases;
 use crate::use_cases::knowledge::KnowledgeUseCases;
@@ -58,6 +60,7 @@ use crate::use_cases::notifications::{
     NotificationUseCases, PushSubscriptionUseCases,
 };
 use crate::use_cases::org_directory::OrgDirectoryUseCases;
+use crate::use_cases::placement::Placement;
 use crate::use_cases::realtime::RealtimeUseCases;
 use crate::use_cases::scheduled_agents::ScheduledAgentUseCases;
 use crate::use_cases::search::SearchUseCases;
@@ -105,9 +108,10 @@ pub struct Repositories {
 impl Repositories {
     /// Keeps everything in this process, for tests and local use.
     pub fn in_memory(clock: Arc<dyn Clock>) -> Self {
+        let documents = Arc::new(memory::MemoryDocuments::default());
         Self {
             workspaces: Arc::new(memory::MemoryWorkspaces::default()),
-            documents: Arc::new(memory::MemoryDocuments::default()),
+            documents: documents.clone(),
             snapshots: Arc::new(memory::MemorySnapshots::default()),
             memberships: Arc::new(memory::MemoryMemberships::default()),
             update_log: Arc::new(memory::MemoryUpdateLog::new(clock)),
@@ -122,7 +126,7 @@ impl Repositories {
             favorites: Arc::new(memory::MemoryFavorites::default()),
             collections: Arc::new(memory::MemoryCollections::default()),
             reminders: Arc::new(memory::MemoryReminderState::default()),
-            folders: Arc::new(memory::MemoryFolders::default()),
+            folders: Arc::new(memory::MemoryFolders::of(documents)),
             inferred_links: Arc::new(memory::MemoryInferredLinks::default()),
             notifications: Arc::new(memory::MemoryNotifications::default()),
             notification_prefs: Arc::new(memory::MemoryPreferences::default()),
@@ -189,6 +193,8 @@ pub struct UseCases {
     pub collections: Arc<CollectionUseCases>,
     pub collection_reminders: CollectionReminderUseCases,
     pub folders: FolderUseCases,
+    pub folder_sharing: FolderSharingUseCases,
+    pub access_list: AccessListUseCases,
     pub files: FileUseCases,
     pub links: LinksUseCases,
     pub search: Arc<SearchUseCases>,
@@ -203,6 +209,7 @@ pub struct UseCases {
 /// The use cases that others build on.
 struct Core {
     access: AccessControl,
+    placement: Placement,
     documents: Arc<DocumentUseCases>,
     realtime: Arc<RealtimeUseCases>,
     knowledge: Arc<KnowledgeUseCases>,
@@ -218,8 +225,15 @@ impl Core {
             rows.memberships.clone(),
             rows.teamspaces.clone(),
             rows.share_links.clone(),
+            rows.folders.clone(),
             services.clock.clone(),
         );
+        let placement = Placement {
+            documents: rows.documents.clone(),
+            folders: rows.folders.clone(),
+            teamspaces: rows.teamspaces.clone(),
+            access: access.clone(),
+        };
         let (clock, ids) = (&services.clock, &services.ids);
         let google = |google: &Arc<dyn GoogleWorkspace>| {
             Arc::new(GoogleWorkspaceUseCases {
@@ -240,6 +254,7 @@ impl Core {
                 teamspaces: rows.teamspaces.clone(),
                 folders: rows.folders.clone(),
                 workspaces: rows.workspaces.clone(),
+                placement: placement.clone(),
             }),
             realtime: Arc::new(RealtimeUseCases {
                 documents: rows.documents.clone(),
@@ -282,6 +297,7 @@ impl Core {
                 channels: services.channels.clone(),
             }),
             access,
+            placement,
         }
     }
 
@@ -316,6 +332,7 @@ impl UseCases {
         let agent = Arc::new(core.agent(rows, services));
         let Core {
             access,
+            placement,
             documents,
             realtime,
             knowledge,
@@ -353,7 +370,7 @@ impl UseCases {
                 memberships: rows.memberships.clone(),
                 access: access.clone(),
                 clock: clock.clone(),
-                directory: services.directory.clone(),
+                org_directory: org_directory.clone(),
             },
             org_directory: org_directory.clone(),
             snapshots: SnapshotUseCases {
@@ -438,17 +455,40 @@ impl UseCases {
                 dispatcher: dispatcher.clone(),
                 ids: ids.clone(),
             },
+            folder_sharing: FolderSharingUseCases {
+                folders: rows.folders.clone(),
+                placement: placement.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+                org_directory,
+            },
+            access_list: AccessListUseCases {
+                documents: rows.documents.clone(),
+                folders: rows.folders.clone(),
+                workspaces: rows.workspaces.clone(),
+                memberships: rows.memberships.clone(),
+                teamspaces: rows.teamspaces.clone(),
+                share_links: rows.share_links.clone(),
+                placement: placement.clone(),
+                access: access.clone(),
+                clock: clock.clone(),
+            },
             folders: FolderUseCases {
                 folders: rows.folders.clone(),
                 documents: rows.documents.clone(),
                 access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
+                placement,
             },
             files: FileUseCases {
                 blobs: services.blobs.clone(),
+                documents: rows.documents.clone(),
+                realtime: realtime.clone(),
                 access: access.clone(),
+                clock: clock.clone(),
                 ids: ids.clone(),
+                references: FileReferences::default(),
             },
             links: LinksUseCases {
                 documents: rows.documents.clone(),

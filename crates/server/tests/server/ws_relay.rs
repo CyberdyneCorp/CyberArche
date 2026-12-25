@@ -171,7 +171,7 @@ async fn snapshot_restore_reaches_open_websocket_clients() {
 const SOON: Duration = Duration::from_millis(100);
 
 /// The relay of `service`, which checks access often.
-async fn attentive(service: &Service, cases: Arc<UseCases>) -> String {
+pub async fn attentive(service: &Service, cases: Arc<UseCases>) -> String {
     let state = ApiState {
         cases,
         ping_interval: SOON,
@@ -180,7 +180,7 @@ async fn attentive(service: &Service, cases: Arc<UseCases>) -> String {
     serve_with_addresses(cyberarche_http::router(state).unwrap()).await
 }
 
-async fn connect(url: &str, document: &Value, user: &str) -> Socket {
+pub async fn connect(url: &str, document: &Value, user: &str) -> Socket {
     let token = format!("{user}-token");
     let mut socket = Socket::open(url, id(document), Some(&token)).await;
     socket.update().await;

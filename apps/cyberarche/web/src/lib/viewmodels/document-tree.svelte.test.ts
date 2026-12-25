@@ -20,7 +20,7 @@ const DOC = (id: string, title: string, parent_id: string | null = null) => ({
 function routedFetch(routes: Record<string, unknown>) {
 	return vi.fn(async (url: string, init?: RequestInit) => {
 		const key = `${init?.method ?? 'GET'} ${url}`;
-		const body = routes[key];
+		const body = routes[key] ?? (url.endsWith('/private') ? [] : undefined);
 		if (body === undefined) throw new Error(`unrouted: ${key}`);
 		return { ok: true, status: 200, json: async () => body };
 	}) as unknown as typeof fetch;
@@ -315,6 +315,21 @@ describe('document tree ViewModel', () => {
 		expect(tree.roots.map((n) => n.document.id)).toEqual(['d-1']);
 	});
 
+	// Regression: it was in no list, because its parent is not shown there.
+	it('has an own private document below one that is elsewhere at the top, once', async () => {
+		const documents = 'GET /api/v1/documents?workspace_id=ws-1';
+		const own = [DOC('d-1', 'Mine'), DOC('d-2', 'Taken', 'hidden')];
+		const routes = {
+			[documents]: [DOC('d-1', 'Mine')],
+			'GET /api/v1/workspaces/ws-1/private': own,
+			'GET /api/v1/workspaces/ws-1/trash': []
+		};
+		vi.stubGlobal('fetch', routedFetch(routes));
+		const tree = createDocumentTree();
+		await tree.open('ws-1');
+		expect(tree.roots.map(({ document }) => document.id)).toEqual(['d-1', 'd-2']);
+	});
+
 	it('restore reloads the parent children only when they were loaded', async () => {
 		let children: unknown[] = [];
 		vi.stubGlobal(
@@ -323,6 +338,7 @@ describe('document tree ViewModel', () => {
 				const key = `${init?.method ?? 'GET'} ${url}`;
 				const routes: Record<string, unknown> = {
 					'GET /api/v1/documents?workspace_id=ws-1': [DOC('d-1', 'Parent')],
+					'GET /api/v1/workspaces/ws-1/private': [],
 					'GET /api/v1/workspaces/ws-1/trash': [DOC('c-1', 'Child', 'd-1')],
 					'GET /api/v1/documents?workspace_id=ws-1&parent_id=d-1': children,
 					'POST /api/v1/documents/c-1/restore': DOC('c-1', 'Child', 'd-1')
@@ -376,5 +392,30 @@ describe('document tree ViewModel', () => {
 
 		expect(tree.trash).toEqual([]);
 		expect(tree.roots).toEqual([]);
+	});
+
+	it('knows whether the caller has a role in the workspace', async () => {
+		let status = 200;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => ({
+				ok: status < 400,
+				status,
+				json: async () => [DOC('d-1', 'One')]
+			})) as unknown as typeof fetch
+		);
+		const tree = createDocumentTree();
+		expect(tree.isMember).toBeNull();
+		await tree.open('ws-1');
+		expect(tree.isMember).toBe(true);
+
+		status = 403;
+		const opening = tree.open('ws-2');
+		expect(tree.isMember).toBeNull();
+		await opening;
+		expect([tree.isMember, tree.roots, tree.trash]).toEqual([false, [], []]);
+
+		status = 500;
+		await expect(tree.open('ws-2')).rejects.toThrow(/500/);
 	});
 });

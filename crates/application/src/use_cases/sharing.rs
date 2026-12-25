@@ -1,6 +1,6 @@
 //! Invites, grants, share links and comments (permissions-sharing spec).
 
-use crate::authz::AccessControl;
+use crate::authz::{AccessControl, distinct};
 use crate::error::{AppError, AppResult};
 use crate::kernel::CallerContext;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository};
@@ -9,7 +9,7 @@ use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::use_cases::documents::{Ancestry, in_order, reachable};
 use crate::use_cases::members::ensure_another_owner;
 use crate::use_cases::notifications::NotificationDispatcher;
-use crate::use_cases::org_directory::OrgDirectoryUseCases;
+use crate::use_cases::org_directory::{OrgDirectoryUseCases, not_a_colleague};
 use chrono::{DateTime, Utc};
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, ShareLinkId, UserId, WorkspaceId};
@@ -62,11 +62,10 @@ impl SharingUseCases {
         {
             ensure_another_owner(&*self.memberships, workspace, &user_id).await?;
         }
-        if existing.is_none() {
-            self.org_directory
-                .require_colleague(caller, &user_id)
-                .await?;
-        }
+        let current = existing.map(|member| member.role);
+        self.org_directory
+            .require_colleague(caller, &user_id, current, role)
+            .await?;
         let membership = WorkspaceMembership {
             workspace_id: workspace.clone(),
             user_id,
@@ -77,8 +76,9 @@ impl SharingUseCases {
         Ok(membership)
     }
 
-    /// Overrides a user's inherited role on one document. Owners cannot lower
-    /// their own role, so a document never loses its last owner this way.
+    /// Gives a user a role on one document. It adds to what they inherit and never
+    /// lowers it. Owners cannot give themselves a lower role, so a document never
+    /// loses its last owner this way.
     pub async fn grant_on_document(
         &self,
         caller: &CallerContext,
@@ -86,20 +86,25 @@ impl SharingUseCases {
         user_id: UserId,
         role: Role,
     ) -> AppResult<DocumentGrant> {
-        let document_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let document = self.with_role(caller, id, Role::Owner).await?;
         if user_id == caller.user_id && role != Role::Owner {
             return Err(AppError::validation(
                 "you cannot lower your own role; another owner can",
             ));
         }
         let existing = self.memberships.document_grant(id, &user_id).await?;
-        if existing.is_none() && user_id != caller.user_id {
+        let current = existing.map(|grant| grant.role);
+        if user_id != caller.user_id {
+            // The colleagues of an owner from elsewhere are outsiders here.
+            if document.tenant_id != caller.tenant_id && Some(role) > current {
+                return Err(not_a_colleague());
+            }
             self.org_directory
-                .require_colleague(caller, &user_id)
+                .require_colleague(caller, &user_id, current, role)
                 .await?;
         }
         let grant = DocumentGrant {
-            document_id,
+            document_id: document.id,
             user_id,
             role,
             granted_at: self.clock.now(),
@@ -237,8 +242,8 @@ impl SharingUseCases {
         Ok(comment)
     }
 
-    /// Notifies each mentioned workspace member who may view the document once, and
-    /// never the author.
+    /// Notifies each mentioned person who may view the document once, and never the
+    /// author.
     async fn notify_mentions(
         &self,
         caller: &CallerContext,
@@ -250,18 +255,16 @@ impl SharingUseCases {
             .map(|found| found[1].into())
             .collect();
         for user in mentioned.into_iter().filter(|user| *user != caller.user_id) {
-            let member = self
-                .memberships
-                .workspace_role(&document.workspace_id, &user)
-                .await?;
-            let mentioned = CallerContext::new(user.clone(), caller.tenant_id.clone());
+            // Mentions are for people of the document's organization, also in the
+            // comment of someone from elsewhere.
+            let mentioned = CallerContext::new(user.clone(), document.tenant_id.clone());
             let role = self.access.document_role(&mentioned, document).await?;
-            if member.is_none() || role.is_none() {
+            if role.is_none() {
                 continue;
             }
             let notification = Notification {
                 id: self.ids.new_id().into(),
-                tenant_id: caller.tenant_id.clone(),
+                tenant_id: document.tenant_id.clone(),
                 recipient_id: user,
                 kind: "mention".to_owned(),
                 actor_id: caller.user_id.clone(),
@@ -311,7 +314,8 @@ impl SharingUseCases {
 
     /// Documents the caller reaches only through a grant or a usable link, the
     /// latest first. Those open to them through a workspace or teamspace role are
-    /// not "shared with" them, nor those that their workspace's tree shows.
+    /// not "shared with" them, nor those that their workspace's tree shows, nor those
+    /// in a folder that is shared with them, which is listed instead.
     pub async fn list_shared_with_me(&self, caller: &CallerContext) -> AppResult<Vec<Document>> {
         let reached = self.reached_directly(&caller.user_id).await?;
         let reached: Vec<_> = reached.into_iter().collect();
@@ -327,16 +331,24 @@ impl SharingUseCases {
             .collect())
     }
 
-    /// Those of the documents that the caller finds in their own workspaces and may
-    /// view. A private one hangs in the tree below its ancestors, so a hidden
-    /// ancestor hides it, and private folders are seen only by their creator.
+    /// Those of the documents that the caller finds in a folder open to them, or in
+    /// their own workspaces and may view. A private one hangs in the tree below its ancestors, so a hidden
+    /// ancestor hides it, and private folders are seen only by their owner.
     async fn listed_in_workspaces(
         &self,
         caller: &CallerContext,
         documents: &[Document],
     ) -> AppResult<HashSet<DocumentId>> {
         let all: Vec<_> = documents.iter().collect();
-        let spaces = self.access.space_roles(caller, &all).await?;
+        let workspaces = documents.iter().map(|found| found.workspace_id.clone());
+        let teamspaces = documents
+            .iter()
+            .filter_map(|found| found.teamspace_id.clone());
+        let (workspaces, teamspaces) = (distinct(workspaces), distinct(teamspaces));
+        let spaces = self.access.roles_in(caller, &workspaces, &teamspaces);
+        let spaces = spaces.await?;
+        let folders = distinct(documents.iter().filter_map(|found| found.folder_id.clone()));
+        let folders = self.access.folders_above(caller, &folders).await?;
         let private = all
             .iter()
             .filter(|document| document.teamspace_id.is_none());
@@ -345,7 +357,8 @@ impl SharingUseCases {
         let above = ancestry.documents();
         let visible = self.access.visible(caller, above).await?;
         let visible: HashSet<_> = visible.iter().map(|document| &document.id).collect();
-        let is_listed = |document: &&Document| match spaces.place(caller, document) {
+        let is_in_tree = |document: &Document| match spaces.place(caller, document) {
+            Place::Elsewhere => false,
             place @ Place::Teamspace { .. } => place.role().is_some(),
             Place::Private { is_owner } => {
                 let mut ancestors = ancestry.of(document).into_iter();
@@ -354,6 +367,9 @@ impl SharingUseCases {
                         || document.folder_id.is_none()
                             && ancestors.all(|ancestor| visible.contains(&ancestor.id)))
             }
+        };
+        let is_listed = |document: &&Document| {
+            folders.role(document.folder_id.as_ref()).is_some() || is_in_tree(document)
         };
         let listed = documents.iter().filter(is_listed);
         Ok(listed.map(|document| document.id.clone()).collect())

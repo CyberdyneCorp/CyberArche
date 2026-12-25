@@ -3,6 +3,7 @@
  * user and last-owner conflicts mapped to a friendly message. */
 
 import { ApiError } from '$lib/api/http';
+import { accessErrorMessage } from '$lib/api/orgUsers';
 import { inviteToWorkspace, type ShareRole } from '$lib/api/sharing';
 import {
 	listWorkspaceMembers,
@@ -17,7 +18,7 @@ function friendlyMessage(err: unknown): string {
 		if (err.status === 409) return 'A workspace must keep at least one owner.';
 		if (err.status === 403) return 'Only workspace owners can manage members.';
 	}
-	return (err as Error).message;
+	return accessErrorMessage(err);
 }
 
 export function createWorkspaceMembers(workspaceId: string) {

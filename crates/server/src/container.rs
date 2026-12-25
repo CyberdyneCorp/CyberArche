@@ -105,7 +105,7 @@ impl Container {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let http = cyberarche_providers::client(READ_TIMEOUT).map_err(failure)?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let identity = identity(settings, &http, &overrides)?;
+        let identity = identity(settings, &http, &overrides, clock.clone())?;
         let (secrets, secrets_name) = secret_box(settings)?;
         let (rag, rag_name) = named(overrides.rag, || {
             rag(settings, &http, identity.service_tokens.clone())
@@ -203,7 +203,12 @@ struct Identity {
     directory: Option<Arc<dyn Directory>>,
 }
 
-fn identity(settings: &Settings, http: &Http, overrides: &Overrides) -> Result<Identity> {
+fn identity(
+    settings: &Settings,
+    http: &Http,
+    overrides: &Overrides,
+    clock: Arc<dyn Clock>,
+) -> Result<Identity> {
     let config = &settings.auth;
     let is_configured = !config.base_url.is_empty();
     let auth_gateway: Option<Arc<dyn AuthGateway>> = if is_configured {
@@ -231,7 +236,7 @@ fn identity(settings: &Settings, http: &Http, overrides: &Overrides) -> Result<I
     let credentials: Arc<dyn ServiceTokens> = Arc::new(credentials);
     let tokens = JwksTokenVerifier::new(config, http.clone(), Some(credentials.clone()));
     let iam = IamAuthorization::new(config, http.clone(), credentials.clone());
-    let directory = CyberdyneDirectory::new(config, http.clone(), credentials.clone());
+    let directory = CyberdyneDirectory::new(config, http.clone(), credentials.clone(), clock);
     let directory: Arc<dyn Directory> = Arc::new(directory.map_err(failure)?);
     Ok(Identity {
         tokens: Arc::new(tokens.map_err(failure)?),

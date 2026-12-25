@@ -3,7 +3,7 @@
  * referenced by relative path from each Markdown file — so the archive holds the
  * documents plus their pictures, not one giant inlined file. */
 import { documentBlocks } from '$lib/api/documents';
-import { getBlob } from '$lib/api/http';
+import { loadFile } from '$lib/api/files';
 import type { BlockData } from '$lib/editor/registry';
 
 import { internalImageUrls, safeFilename, toMarkdown } from './export';
@@ -35,11 +35,11 @@ export async function exportScopeZip(
 	// several documents is stored once.
 	const assets = new Map<string, string>();
 
-	async function collectAssets(blocks: BlockData[]): Promise<void> {
+	async function collectAssets(documentId: string, blocks: BlockData[]): Promise<void> {
 		for (const url of internalImageUrls(blocks)) {
 			if (assets.has(url)) continue;
 			try {
-				const blob = await getBlob(url);
+				const blob = await loadFile(documentId, url);
 				const fileId = url.split('?')[0].split('/').pop() || 'file';
 				const path = `assets/${fileId}.${extensionFor(blob, url)}`;
 				zip.file(path, blob);
@@ -59,7 +59,7 @@ export async function exportScopeZip(
 		} catch {
 			continue; // skip a document we can't read
 		}
-		await collectAssets(blocks);
+		await collectAssets(doc.id, blocks);
 		const base = safeFilename(doc.title || 'Untitled');
 		let name = `${base}.md`;
 		for (let n = 2; used.has(name); n++) name = `${base}-${n}.md`;

@@ -78,10 +78,11 @@ impl Anchor {
         texts.into_iter().try_for_each(|text| storable(text))
     }
 
-    /// The anchor as it fits `text`, the present text of its block: the quote at
-    /// its offsets, or else where the surroundings match best, then the nearest.
-    /// The surroundings are taken anew from the text. A quote that does not occur
-    /// is a conflict.
+    /// The anchor as it fits `text`, the present text of its block: the quote where
+    /// the surroundings match best, then the nearest to its offsets. The offsets do
+    /// not win by themselves, because inserted text can bring another occurrence
+    /// exactly there. The surroundings are taken anew from the text. A quote that
+    /// does not occur is a conflict.
     pub fn attach(self, text: &str) -> DomainResult<Self> {
         let text: Vec<char> = text.chars().collect();
         let quote: Vec<char> = self.quote.chars().collect();
@@ -105,12 +106,6 @@ impl Anchor {
     fn locate(&self, text: &[char], quote: &[char]) -> Option<usize> {
         if quote.is_empty() {
             return None;
-        }
-        if text
-            .get(self.start..)
-            .is_some_and(|rest| rest.starts_with(quote))
-        {
-            return Some(self.start);
         }
         let found = text.windows(quote.len()).enumerate();
         let found = found.filter(|(_, window)| *window == quote);

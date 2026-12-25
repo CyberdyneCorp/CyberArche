@@ -474,6 +474,30 @@ describe('editor ViewModel — access', () => {
 		}
 	});
 
+	it('tells who may annotate and who owns the document', () => {
+		const vm = editor(null);
+		const rights = () => [vm.canAnnotate, vm.isOwner];
+		expect(rights()).toEqual([false, false]);
+		for (const [role, ...expected] of [
+			['commenter', false, false],
+			['annotator', true, false],
+			['editor', true, false],
+			['owner', true, true]
+		] as const) {
+			lastSocket().onmessage!(access(role));
+			expect(rights(), role).toEqual(expected);
+		}
+	});
+
+	it('asks for the annotations on each connection and on each change', () => {
+		const vm = editor();
+		expect([vm.ready, vm.annotationsRevision]).toEqual([false, 0]);
+		lastSocket().onmessage!(syncFrame());
+		expect([vm.ready, vm.annotationsRevision]).toEqual([true, 1]);
+		lastSocket().onmessage!(control({ type: 'annotations_changed' }));
+		expect(vm.annotationsRevision).toBe(2);
+	});
+
 	it('adds no paragraph to an empty document for a reader, but does once they may edit', () => {
 		const vm = editor(null);
 		lastSocket().onmessage!(access('viewer'));

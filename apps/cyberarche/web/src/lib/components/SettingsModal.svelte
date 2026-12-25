@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { ROLE_LABELS, WEAKEST_FIRST } from '$lib/access';
 	import { page } from '$app/state';
 	import { createApiKeys, type ApiKeysVM } from '$lib/viewmodels/api-keys.svelte';
 	import { createConnectors, type ConnectorsVM } from '$lib/viewmodels/connectors.svelte';
@@ -76,7 +77,6 @@
 	let memberInviteTarget = $state<string | null>(null);
 	let memberInviteRole = $state<ShareRole>('editor');
 
-	const MEMBER_ROLES: ShareRole[] = ['owner', 'editor', 'commenter', 'viewer'];
 	const filteredMembers = $derived.by(() => {
 		const q = memberSearch.trim().toLowerCase();
 		const all = members?.members ?? [];
@@ -327,8 +327,8 @@
 					onselect={(userId) => (memberInviteTarget = userId)}
 				/>
 				<select class="input" bind:value={memberInviteRole} data-testid="member-invite-role">
-					{#each MEMBER_ROLES as role (role)}
-						<option value={role}>{role}</option>
+					{#each WEAKEST_FIRST as role (role)}
+						<option value={role}>{ROLE_LABELS[role]}</option>
 					{/each}
 				</select>
 				<button
@@ -385,8 +385,8 @@
 												data-testid="member-role"
 												onchange={(event) => changeMemberRole(member.user_id, event)}
 											>
-												{#each MEMBER_ROLES as role (role)}
-													<option value={role}>{role}</option>
+												{#each WEAKEST_FIRST as role (role)}
+													<option value={role}>{ROLE_LABELS[role]}</option>
 												{/each}
 											</select>
 										</td>
@@ -398,7 +398,7 @@
 											>
 										</td>
 									{:else}
-										<td><span class="chip">{member.role}</span></td>
+										<td><span class="chip">{ROLE_LABELS[member.role]}</span></td>
 										<td><span class="none">—</span></td>
 									{/if}
 								</tr>
@@ -466,7 +466,7 @@
 											</td>
 											<td>
 												{#if workspaceRoleOf(user.id)}
-													<span class="chip">{workspaceRoleOf(user.id)}</span>
+													<span class="chip">{ROLE_LABELS[workspaceRoleOf(user.id)!]}</span>
 												{:else if members.isOwner}
 													<div class="roster-add">
 														<select
@@ -475,8 +475,8 @@
 															data-testid="org-roster-add-role"
 															onchange={(event) => setRosterRole(user.id, event)}
 														>
-															{#each MEMBER_ROLES as role (role)}
-																<option value={role}>{role}</option>
+															{#each WEAKEST_FIRST as role (role)}
+																<option value={role}>{ROLE_LABELS[role]}</option>
 															{/each}
 														</select>
 														<button

@@ -187,6 +187,16 @@ directory.
 - **WHEN** an owner lowers a role or removes a grant
 - **THEN** the change SHALL be made
 
+#### Scenario: A role is raised
+- **GIVEN** a user with `viewer` who is no longer an active member
+- **WHEN** an owner gives them `editor`
+- **THEN** the system SHALL answer with a validation error and keep `viewer`
+
+#### Scenario: An owner of another organization
+- **GIVEN** a user of another organization who holds an `owner` grant on a document
+- **WHEN** they invite someone of their own organization
+- **THEN** the system SHALL answer as for a document that does not exist
+
 #### Scenario: Personal account
 - **WHEN** a user without an organization invites someone
 - **THEN** the system SHALL answer with a validation error

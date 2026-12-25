@@ -11,7 +11,7 @@ import {
 	type TokenSource
 } from '$lib/crdt/provider';
 import { replicaOf, type Replica } from '$lib/crdt/replica';
-import { canComment, canEdit } from '$lib/access';
+import { canAnnotate, canComment, canEdit } from '$lib/access';
 import type { ShareRole } from '$lib/api/sharing';
 import {
 	allBlockDefinitions,
@@ -80,7 +80,10 @@ export function createEditor(
 	// The server refused an edit or the connection; holds until it tells a role.
 	let denied = $state(false);
 	const readOnly = $derived(denied || !canEdit(role));
+	let accessEnded = $state(false);
 	let unsentEdits = $state(false);
+	let ready = $state(false);
+	let annotationsRevision = $state(0);
 	let replica: Replica | null = null; // what blocks write to while read-only
 	let slashFor = $state<string | null>(null); // block id with an open slash menu
 	let slashQuery = $state('');
@@ -129,13 +132,17 @@ export function createEditor(
 		denied = true;
 		closeEditing();
 	};
+	provider.onAccessEnded = () => (accessEnded = true);
 	provider.onAccess = (next) => {
 		role = next;
 		denied = false;
 		if (readOnly) closeEditing();
 		else if (provider.synced) vm.ensureNotEmpty();
 	};
+	provider.onAnnotationsChanged = () => annotationsRevision++;
 	provider.onSynced = () => {
+		ready = true;
+		annotationsRevision++; // changes made while disconnected were not told
 		// Seed an empty document only once the server state is known.
 		vm.ensureNotEmpty();
 	};
@@ -195,6 +202,24 @@ export function createEditor(
 		},
 		get canComment() {
 			return canComment(role);
+		},
+		get canAnnotate() {
+			return canAnnotate(role);
+		},
+		get isOwner() {
+			return role === 'owner';
+		},
+		/** Whether the document's content has been received from the server. */
+		get ready() {
+			return ready;
+		},
+		/** Increments when the annotations have to be read again. */
+		get annotationsRevision() {
+			return annotationsRevision;
+		},
+		/** The caller may not read the document any more. */
+		get accessEnded() {
+			return accessEnded;
 		},
 		/** The document on screen has edits that the server will not take. */
 		get unsentEdits() {

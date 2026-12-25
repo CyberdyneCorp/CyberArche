@@ -2,6 +2,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 
+import * as annotationsApi from '$lib/api/annotations';
 import * as documentsApi from '$lib/api/documents';
 import { ApiError } from '$lib/api/http';
 import type { ShareRole } from '$lib/api/sharing';
@@ -28,6 +29,10 @@ vi.mock('$lib/viewmodels/document-tree.svelte', () => ({ documentTree: { rename:
 vi.mock('$lib/viewmodels/connectors.svelte', () => ({
 	createConnectors: () => ({ load: vi.fn(), items: [], tools: [] })
 }));
+vi.mock('$lib/api/annotations', async (original) => ({
+	...(await original<typeof annotationsApi>()),
+	listAnnotations: vi.fn(async () => [])
+}));
 vi.mock('$lib/viewmodels/sharing.svelte', () => ({
 	createSharing: () => ({ load: vi.fn(), commentsFor: () => [] })
 }));
@@ -44,6 +49,7 @@ class FakeSocket {
 	readyState = 1;
 	sent: Uint8Array[] = [];
 	onmessage: ((event: { data: unknown }) => void) | null = null;
+	onclose: ((event: { code: number }) => void) | null = null;
 	constructor() {
 		FakeSocket.last = this;
 	}
@@ -194,6 +200,23 @@ describe('document page by level of access', () => {
 		expect(panel.querySelector('input[type="file"]') === null).toBe(readOnly);
 	});
 
+	it('reads the annotations at first, on each connection, and when they change', async () => {
+		await open('viewer');
+		const reads = () => vi.mocked(annotationsApi.listAnnotations).mock.calls.length;
+		expect(reads()).toBe(1);
+		FakeSocket.last.access('viewer');
+		FakeSocket.last.state('text');
+		expect(reads()).toBe(2);
+		FakeSocket.last.onmessage!({ data: JSON.stringify({ type: 'annotations_changed' }) });
+		flushSync();
+		expect(reads()).toBe(3);
+
+		expect(find('annotations-panel')).toBeNull();
+		find('annotations-toggle')!.click();
+		flushSync();
+		expect(find('annotations-panel')).not.toBeNull();
+	});
+
 	it('tells of edits that were not saved and copies the text', async () => {
 		const writeText = vi.fn(async () => {});
 		vi.stubGlobal('navigator', { clipboard: { writeText } });
@@ -209,5 +232,42 @@ describe('document page by level of access', () => {
 
 		find('copy-unsent')!.click();
 		expect(writeText).toHaveBeenCalledWith('# Plan\n\ntyped too late\n');
+	});
+
+	const closed = () => find('document-closed')?.textContent?.trim();
+
+	it('closes the document when access ends', async () => {
+		await open('viewer');
+		FakeSocket.last.access('viewer');
+		FakeSocket.last.state('secret');
+		FakeSocket.last.onclose!({ code: 4403 });
+		flushSync();
+		expect(closed()).toBe('You no longer have access to this document.');
+		expect(target.textContent).not.toContain('secret');
+	});
+
+	it('keeps edits that were not saved on screen when access ends', async () => {
+		await open('editor');
+		FakeSocket.last.access('editor');
+		FakeSocket.last.state('typed too late');
+		FakeSocket.last.onmessage!({ data: JSON.stringify({ type: 'error', error: 'NotAuthorized' }) });
+		FakeSocket.last.onclose!({ code: 4403 });
+		flushSync();
+		expect(closed()).toBeUndefined();
+		expect(find('unsent-edits')).not.toBeNull();
+	});
+
+	// Regression: the page said "Loading…" for ever.
+	it.each([
+		[new ApiError(403, 'no'), 'you do not have access'],
+		[new ApiError(404, 'no'), 'does not exist'],
+		[new TypeError('Failed to fetch'), 'could not be loaded']
+	])('tells why a document does not open: %s', async (failure, text) => {
+		vi.mocked(documentsApi.getDocument).mockRejectedValue(failure);
+		instance = mount(Page, { target });
+		await vi.waitFor(() => {
+			flushSync();
+			expect(closed()).toContain(text);
+		});
 	});
 });

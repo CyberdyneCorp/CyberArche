@@ -1,7 +1,10 @@
 <script lang="ts">
-	/** Manage a teamspace's members (teamspace-export-and-members): invite a user
-	 * by CyberdyneAuth id with a role, list members, remove them. The backend
-	 * endpoints already exist; this is the UI. */
+	import { untrack } from 'svelte';
+	/** Manage a teamspace's members (teamspace-export-and-members): invite a member
+	 * of the organization with a role, list members, remove them. */
+	import { ROLE_LABELS, WEAKEST_FIRST } from '$lib/access';
+	import { ApiError } from '$lib/api/http';
+	import { accessErrorMessage } from '$lib/api/orgUsers';
 	import {
 		addTeamspaceMember,
 		removeTeamspaceMember,
@@ -9,7 +12,9 @@
 		type TeamspaceMember
 	} from '$lib/api/teamspaces';
 	import type { ShareRole } from '$lib/api/sharing';
+	import { createOrgUsers } from '$lib/viewmodels/orgUsers.svelte';
 	import { toasts } from '$lib/viewmodels/toasts.svelte';
+	import OrgUserPicker from './OrgUserPicker.svelte';
 
 	let {
 		teamspaceId,
@@ -18,7 +23,13 @@
 	}: { teamspaceId: string; teamspaceName: string; onclose: () => void } = $props();
 
 	let members = $state<TeamspaceMember[]>([]);
-	let inviteId = $state('');
+	const orgUsers = createOrgUsers();
+	// Separate from the picker's list, which shrinks to the current search.
+	const directory = createOrgUsers({ loadAll: true });
+	const emails = $derived(new Map(directory.users.map((user) => [user.id, user.email])));
+
+	let picker = $state<OrgUserPicker | null>(null);
+	let inviteTarget = $state<string | null>(null);
 	let inviteRole = $state<ShareRole>('editor');
 	let busy = $state(false);
 
@@ -31,19 +42,27 @@
 	}
 	$effect(() => {
 		void refresh();
+		untrack(() => {
+			void orgUsers.load();
+			void directory.load();
+		});
 	});
 
+	function refusal(error: unknown): string {
+		const denied = error instanceof ApiError && error.status === 403;
+		return denied ? 'Only owners can invite people' : accessErrorMessage(error);
+	}
+
 	async function invite(): Promise<void> {
-		const id = inviteId.trim();
-		if (!id || busy) return;
+		if (!inviteTarget || busy) return;
 		busy = true;
 		try {
-			await addTeamspaceMember(teamspaceId, id, inviteRole);
-			inviteId = '';
+			await addTeamspaceMember(teamspaceId, inviteTarget, inviteRole);
+			picker?.clear();
 			toasts.success('Member invited');
 			await refresh();
-		} catch {
-			toasts.error("Couldn't invite that user (owners only)");
+		} catch (error) {
+			toasts.error(refusal(error));
 		} finally {
 			busy = false;
 		}
@@ -77,26 +96,26 @@
 				void invite();
 			}}
 		>
-			<input
-				class="input"
-				placeholder="User ID to invite…"
-				bind:value={inviteId}
-				data-testid="ts-invite-id"
+			<OrgUserPicker
+				bind:this={picker}
+				{orgUsers}
+				testid="ts-invite-user"
+				onselect={(userId) => (inviteTarget = userId)}
 			/>
 			<select class="input role" bind:value={inviteRole} data-testid="ts-invite-role">
-				<option value="editor">Editor</option>
-				<option value="viewer">Viewer</option>
-				<option value="owner">Owner</option>
+				{#each WEAKEST_FIRST as role (role)}
+					<option value={role}>{ROLE_LABELS[role]}</option>
+				{/each}
 			</select>
-			<button class="btn" type="submit" disabled={busy} data-testid="ts-invite">Invite</button>
+			<button class="btn" type="submit" disabled={!inviteTarget || busy} data-testid="ts-invite">Invite</button>
 		</form>
-		<p class="hint">Editors and owners can author documents in this teamspace.</p>
+		<p class="hint">People with Write or Owner can author documents in this teamspace.</p>
 
 		<div class="list">
 			{#each members as m (m.user_id)}
 				<div class="member" data-testid="ts-member">
-					<span class="who">{m.user_id}</span>
-					<span class="role">{m.role}</span>
+					<span class="who" title={m.user_id}>{emails.get(m.user_id) ?? m.user_id}</span>
+					<span class="role">{ROLE_LABELS[m.role]}</span>
 					{#if m.role !== 'owner'}
 						<button class="rm" aria-label="Remove" onclick={() => remove(m.user_id)}>Remove</button>
 					{/if}
@@ -149,10 +168,8 @@
 	}
 	.invite {
 		display: flex;
+		align-items: flex-start;
 		gap: 6px;
-	}
-	.invite .input {
-		flex: 1;
 	}
 	.role {
 		flex: 0 0 auto;
@@ -198,7 +215,6 @@
 	.role {
 		font-size: 11.5px;
 		color: var(--tx2);
-		text-transform: capitalize;
 	}
 	.rm {
 		font-size: 12px;

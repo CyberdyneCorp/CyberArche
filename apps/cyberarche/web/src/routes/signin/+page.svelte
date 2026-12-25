@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { nextPath } from '$lib/redirect';
 	import { session } from '$lib/viewmodels/session.svelte';
 
 	let email = $state('');
@@ -8,7 +10,7 @@
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
 		if (await session.login(email, password)) {
-			await goto('/');
+			await goto(nextPath(page.url));
 		}
 	}
 </script>

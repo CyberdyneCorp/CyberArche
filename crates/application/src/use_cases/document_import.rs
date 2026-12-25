@@ -201,6 +201,7 @@ impl ImportUseCases {
             title,
             parent_id,
             teamspace_id: None,
+            folder_id: None,
         };
         let document = self.documents.create(caller, new).await?;
         if !blocks.is_empty() {

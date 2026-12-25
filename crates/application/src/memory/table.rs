@@ -46,6 +46,19 @@ impl<K: Hash + Eq + Clone, V: Clone> Table<K, V> {
             .for_each(change);
     }
 
+    /// A row and everything below it.
+    pub(super) fn tree(&self, root: &K, parent: impl Fn(&V) -> Option<&K>) -> Vec<V> {
+        let rows = self.0.lock();
+        let mut tree: IndexMap<&K, &V> = rows.get_key_value(root).into_iter().collect();
+        let mut at = 0;
+        while let Some(key) = tree.get_index(at).map(|(key, _)| *key) {
+            let below = rows.iter().filter(|(_, value)| parent(value) == Some(key));
+            tree.extend(below);
+            at += 1;
+        }
+        tree.into_values().cloned().collect()
+    }
+
     /// Removes a row and everything below it, and returns the removed keys.
     pub(super) fn remove_tree(&self, root: &K, parent: impl Fn(&V) -> Option<&K>) -> Vec<K> {
         let mut rows = self.0.lock();

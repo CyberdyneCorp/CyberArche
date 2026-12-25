@@ -7,10 +7,12 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::repositories::{DocumentRepository, WorkspaceRepository};
 use crate::ports::teamspaces::TeamspaceRepository;
 use crate::ports::telemetry::{Clock, IdGenerator};
+use crate::use_cases::placement::{Leaving, Placement, Target};
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
-use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId};
+use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
+use cyberarche_domain::placement::{Container, DocumentMove};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -39,6 +41,10 @@ impl PathCrumb {
         }
     }
 
+    fn folder(folder: &Folder) -> Self {
+        Self::new("folder", folder.id.as_str(), &folder.name)
+    }
+
     fn document(document: &Document) -> Self {
         Self::new("document", document.id.as_str(), &document.title)
     }
@@ -48,8 +54,34 @@ impl PathCrumb {
 pub struct CreateDocument {
     pub workspace_id: WorkspaceId,
     pub title: String,
+    /// The new document goes where its parent is.
     pub parent_id: Option<DocumentId>,
+    /// Not needed with a parent or a folder, which the teamspace must then match.
     pub teamspace_id: Option<TeamspaceId>,
+    /// Not needed with a parent, whose folder it must then match.
+    pub folder_id: Option<FolderId>,
+}
+
+impl CreateDocument {
+    fn target(&self) -> Target {
+        match &self.parent_id {
+            Some(parent) => Target::Below(parent.clone()),
+            None => Target::folder_or_teamspace(self.folder_id.clone(), self.teamspace_id.clone()),
+        }
+    }
+
+    fn ensure_matches(&self, container: &Container) -> AppResult<()> {
+        if self.teamspace_id.is_some() && self.teamspace_id.as_ref() != container.scope.teamspace()
+        {
+            return Err(AppError::validation(
+                "the parent or folder is not in that teamspace",
+            ));
+        }
+        if self.folder_id.is_some() && self.folder_id != container.folder_id {
+            return Err(AppError::validation("the parent is not in that folder"));
+        }
+        Ok(())
+    }
 }
 
 /// The documents above some documents.
@@ -140,73 +172,37 @@ pub struct DocumentUseCases {
     pub teamspaces: Arc<dyn TeamspaceRepository>,
     pub folders: Arc<dyn FolderRepository>,
     pub workspaces: Arc<dyn WorkspaceRepository>,
+    pub placement: Placement,
 }
 
 impl DocumentUseCases {
-    /// Creates a document as the last sibling. Inside a teamspace, being an
-    /// editor there is enough; a workspace role is not needed.
+    /// Creates a document as the last sibling. Who may write in the teamspace or
+    /// folder may do so without a workspace role.
     pub async fn create(&self, caller: &CallerContext, new: CreateDocument) -> AppResult<Document> {
-        let CreateDocument {
-            workspace_id,
-            title,
-            parent_id,
-            teamspace_id,
-        } = new;
-        match &teamspace_id {
-            Some(teamspace) => {
-                self.require_teamspace(caller, &workspace_id, teamspace)
-                    .await?
-            }
-            None => {
-                self.access
-                    .require_workspace(caller, &workspace_id, Role::Editor)
-                    .await?;
-            }
-        }
-        if let Some(parent) = &parent_id
-            && self.live(caller, parent).await?.workspace_id != workspace_id
-        {
-            return Err(AppError::validation(
-                "parent document belongs to another workspace",
-            ));
-        }
+        let container = self
+            .placement
+            .enter(caller, &new.workspace_id, &new.target(), Role::Editor)
+            .await?;
+        new.ensure_matches(&container)?;
         let siblings = self
             .documents
-            .children(&caller.tenant_id, &workspace_id, parent_id.as_ref())
+            .children(&caller.tenant_id, &new.workspace_id, new.parent_id.as_ref())
             .await?;
         let document = Document::create(NewDocument {
             id: self.ids.new_id().into(),
-            workspace_id,
+            workspace_id: new.workspace_id,
             tenant_id: caller.tenant_id.clone(),
-            title,
-            parent_id,
+            title: new.title,
+            parent_id: new.parent_id,
             position: position(siblings.len()),
             created_by: caller.user_id.clone(),
             created_at: self.clock.now(),
-            teamspace_id,
+            teamspace_id: None,
             collection_id: None,
-        })?;
-        self.documents.add(&document).await?;
+        })?
+        .placed(&container);
+        self.documents.create(&document).await?;
         Ok(document)
-    }
-
-    async fn require_teamspace(
-        &self,
-        caller: &CallerContext,
-        workspace: &WorkspaceId,
-        teamspace: &TeamspaceId,
-    ) -> AppResult<()> {
-        let teamspace = self.teamspaces.get(&caller.tenant_id, teamspace).await?;
-        let teamspace = teamspace.ok_or_else(|| AppError::not_found("teamspace not found"))?;
-        if teamspace.workspace_id != *workspace {
-            return Err(AppError::validation(
-                "teamspace belongs to another workspace",
-            ));
-        }
-        self.access
-            .require_teamspace(caller, &teamspace, Role::Editor)
-            .await?;
-        Ok(())
     }
 
     pub async fn get(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
@@ -229,13 +225,19 @@ impl DocumentUseCases {
     }
 
     /// The breadcrumb, outermost first: workspace, teamspace, folders, ancestor
-    /// documents, then the document itself. Folders and ancestors that the caller
-    /// may not view are left out.
+    /// documents, then the document itself. What the caller may not view is left out.
     pub async fn path(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Vec<PathCrumb>> {
         let document = self.with_role(caller, id, Role::Viewer).await?;
         let tenant = &caller.tenant_id;
         let mut crumbs = Vec::new();
-        if let Some(workspace) = self.workspaces.get(tenant, &document.workspace_id).await? {
+        let workspace = &document.workspace_id;
+        if self
+            .access
+            .workspace_role(caller, workspace)
+            .await?
+            .is_some()
+            && let Some(workspace) = self.workspaces.get(tenant, workspace).await?
+        {
             crumbs.push(PathCrumb::new(
                 "workspace",
                 workspace.id.as_str(),
@@ -243,6 +245,11 @@ impl DocumentUseCases {
             ));
         }
         if let Some(id) = &document.teamspace_id
+            && self
+                .access
+                .inherited_role(caller, workspace, id)
+                .await?
+                .is_some()
             && let Some(teamspace) = self.teamspaces.get(tenant, id).await?
         {
             crumbs.push(PathCrumb::new(
@@ -251,14 +258,9 @@ impl DocumentUseCases {
                 &teamspace.name,
             ));
         }
-        let folders = self
-            .folder_chain(tenant, document.folder_id.clone())
-            .await?;
-        for folder in &folders {
-            if self.access.folder_role(caller, folder).await?.is_some() {
-                crumbs.push(PathCrumb::new("folder", folder.id.as_str(), &folder.name));
-            }
-        }
+        let folders = self.folder_chain(caller, document.folder_id.as_ref());
+        let folders = folders.await?;
+        crumbs.extend(folders.iter().map(PathCrumb::folder));
         let ancestry = Ancestry::load(&*self.documents, &[&document]).await?;
         let ancestors = ancestry.of(&document).into_iter().cloned().collect();
         let ancestors = self.access.visible(caller, ancestors).await?;
@@ -267,21 +269,20 @@ impl DocumentUseCases {
         Ok(crumbs)
     }
 
+    /// The folder and those that contain it, the outermost first, without those that
+    /// the caller may not view.
     async fn folder_chain(
         &self,
-        tenant: &TenantId,
-        mut next: Option<FolderId>,
+        caller: &CallerContext,
+        folder: Option<&FolderId>,
     ) -> AppResult<Vec<Folder>> {
-        let mut chain = Vec::new();
-        while let Some(id) = next.take().filter(|_| chain.len() < MAX_CHAIN) {
-            let Some(folder) = self.folders.get(tenant, &id).await? else {
-                break;
-            };
-            next.clone_from(&folder.parent_folder_id);
-            chain.push(folder);
-        }
+        let innermost: Vec<_> = folder.cloned().into_iter().collect();
+        let above = self.access.folders_above(caller, &innermost).await?;
+        let chain = above.chain(folder).take(MAX_CHAIN);
+        let mut chain: Vec<_> = chain.map(|item| item.folder.clone()).collect();
         chain.reverse();
-        Ok(chain)
+        let visible = self.access.visible_folders(caller, chain).await?;
+        Ok(visible.into_iter().map(|(folder, _)| folder).collect())
     }
 
     /// The children that the caller may view.
@@ -308,11 +309,14 @@ impl DocumentUseCases {
         title: &str,
     ) -> AppResult<Document> {
         let document = self.with_role(caller, id, Role::Editor).await?;
-        self.save(document.retitle(title, self.clock.now())?).await
+        let document = document.retitle(title, self.clock.now())?;
+        self.documents.update(&document).await?;
+        Ok(document)
     }
 
-    /// Moves a document to a parent and sibling position. Siblings are then
-    /// renumbered from zero without gaps.
+    /// Moves a document to a parent and sibling position. It goes to the container
+    /// of a new parent, and stays in its own otherwise. Siblings are then renumbered
+    /// from zero without gaps.
     pub async fn move_to(
         &self,
         caller: &CallerContext,
@@ -320,121 +324,143 @@ impl DocumentUseCases {
         parent_id: Option<DocumentId>,
         position: i32,
     ) -> AppResult<Document> {
-        let document = self.with_role(caller, id, Role::Editor).await?;
-        if let Some(parent_id) = &parent_id {
-            let parent = self.live(caller, parent_id).await?;
-            if parent.workspace_id != document.workspace_id {
-                return Err(AppError::validation("cannot move across workspaces"));
-            }
-            self.ensure_not_descendant(caller, &document, parent)
-                .await?;
-        }
-        let moved = self
-            .save(document.moved(parent_id, position, self.clock.now())?)
+        let document = self.live(caller, id).await?;
+        let role = self
+            .access
+            .require_document(caller, &document, Role::Editor)
             .await?;
+        let new_parent = parent_id.clone();
+        let new_parent = new_parent.filter(|_| parent_id != document.parent_id);
+        let to = match new_parent.map(Target::Below) {
+            Some(target) => {
+                self.placement
+                    .enter(caller, &document.workspace_id, &target, Role::Viewer)
+                    .await?
+            }
+            None => document.container(),
+        };
+        let relocation = DocumentMove {
+            document,
+            to,
+            parent_id,
+            position,
+            at: self.clock.now(),
+        };
+        let moved = self.relocate(caller, role, relocation).await?;
         self.renumber_siblings(caller, &moved).await?;
         Ok(moved)
     }
 
     pub async fn trash(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
         let document = self.with_role(caller, id, Role::Editor).await?;
-        self.save(document.trash(self.clock.now())).await
+        let now = self.clock.now();
+        self.documents.set_trashed(&document, true, now).await
     }
 
     pub async fn restore(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
-        let document = self
+        let (document, _) = self
             .trashed(caller, id, "document is not in the trash")
             .await?;
-        self.save(document.restore(self.clock.now())).await
+        let now = self.clock.now();
+        self.documents.set_trashed(&document, false, now).await
     }
 
-    /// Permanently deletes a trashed document and its descendants. A live
-    /// document must go through the trash first.
+    /// Permanently deletes a trashed document with those below it in the same
+    /// container. A live document must go through the trash first. An edit share of
+    /// the document is not enough.
     pub async fn purge(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
     ) -> AppResult<Vec<DocumentId>> {
-        self.trashed(caller, id, "only a trashed document can be purged")
-            .await?;
-        self.documents.purge(&caller.tenant_id, id).await
+        let message = "only a trashed document can be purged";
+        let (document, role) = self.trashed(caller, id, message).await?;
+        let item = Leaving {
+            workspace: &document.workspace_id,
+            from: &document.container(),
+            role: Some(role),
+        };
+        self.placement.require_removal(caller, item).await?;
+        self.documents.purge(&document).await
     }
 
-    /// Puts a document in a folder. It takes on the folder's teamspace, so access
-    /// follows the container.
+    /// Files a document in a folder, in a teamspace or in the caller's private
+    /// space, whose people then have access to it. The documents below it that are in
+    /// the same container move too. It stays below its parent.
+    pub async fn place(
+        &self,
+        caller: &CallerContext,
+        id: &DocumentId,
+        target: &Target,
+    ) -> AppResult<Document> {
+        let document = self.live(caller, id).await?;
+        let role = self
+            .access
+            .require_document(caller, &document, Role::Editor)
+            .await?;
+        let to = self
+            .placement
+            .enter(caller, &document.workspace_id, target, Role::Viewer)
+            .await?;
+        let relocation = DocumentMove {
+            to,
+            parent_id: document.parent_id.clone(),
+            position: document.position,
+            at: self.clock.now(),
+            document,
+        };
+        self.relocate(caller, role, relocation).await
+    }
+
     pub async fn place_in_folder(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
-        folder_id: &FolderId,
+        folder: &FolderId,
     ) -> AppResult<Document> {
-        let document = self.relocatable(caller, id).await?;
-        let folder = self.editable_folder(caller, folder_id).await?;
-        if folder.workspace_id != document.workspace_id {
-            return Err(AppError::validation("folder belongs to another workspace"));
-        }
-        self.place(document, Some(folder.id), folder.teamspace_id)
+        self.place(caller, id, &Target::Folder(folder.clone()))
             .await
     }
 
-    /// Moves a document directly into a teamspace, out of any folder.
     pub async fn move_to_teamspace(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
         teamspace: &TeamspaceId,
     ) -> AppResult<Document> {
-        let document = self.relocatable(caller, id).await?;
-        self.require_teamspace(caller, &document.workspace_id, teamspace)
-            .await?;
-        self.place(document, None, Some(teamspace.clone())).await
+        self.place(caller, id, &Target::Teamspace(teamspace.clone()))
+            .await
     }
 
-    /// Takes a document out of any folder and teamspace.
+    /// The caller becomes the owner of the document.
     pub async fn move_to_private(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
     ) -> AppResult<Document> {
-        let document = self.relocatable(caller, id).await?;
-        self.place(document, None, None).await
+        self.place(caller, id, &Target::PrivateSpace).await
     }
 
-    async fn relocatable(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
-        let document = self.live(caller, id).await?;
-        self.access.require_relocation(caller, &document).await?;
-        Ok(document)
-    }
-
-    /// A folder the caller cannot see is reported as missing.
-    async fn editable_folder(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Folder> {
-        let missing = || AppError::not_found("folder not found");
-        let folder = self.folders.get(&caller.tenant_id, id).await?;
-        let folder = folder.ok_or_else(missing)?;
-        let role = self.access.folder_role(caller, &folder).await?;
-        if role.ok_or_else(missing)? < Role::Editor {
-            return Err(AppError::not_authorized("requires edit on the folder"));
-        }
-        Ok(folder)
-    }
-
-    async fn place(
+    async fn relocate(
         &self,
-        document: Document,
-        folder_id: Option<FolderId>,
-        teamspace_id: Option<TeamspaceId>,
+        caller: &CallerContext,
+        role: Role,
+        relocation: DocumentMove,
     ) -> AppResult<Document> {
-        let updated_at = self.clock.now();
-        self.save(Document {
-            folder_id,
-            teamspace_id,
-            updated_at,
-            ..document
-        })
-        .await
+        let item = Leaving {
+            workspace: &relocation.document.workspace_id,
+            from: &relocation.document.container(),
+            role: Some(role),
+        };
+        self.placement
+            .require_leave(caller, item, &relocation.to)
+            .await?;
+        self.documents.relocate(&relocation).await
     }
 
-    /// The caller's own root documents outside any teamspace and folder.
+    /// The caller's own documents outside any teamspace and folder, without those below
+    /// another of them. One below a document that is elsewhere is listed, because the
+    /// caller may not see that one, and no listing of its place shows what is below it.
     pub async fn list_private(
         &self,
         caller: &CallerContext,
@@ -443,16 +469,25 @@ impl DocumentUseCases {
         self.access
             .require_workspace(caller, workspace, Role::Viewer)
             .await?;
-        let mut roots = self
+        let mut documents = self
             .documents
-            .children(&caller.tenant_id, workspace, None)
+            .list_private(&caller.tenant_id, workspace, &caller.user_id)
             .await?;
-        roots.retain(|document| {
-            document.teamspace_id.is_none()
-                && document.folder_id.is_none()
-                && document.created_by == caller.user_id
+        let parents: Vec<_> = documents
+            .iter()
+            .filter_map(|document| document.parent_id.clone())
+            .collect();
+        let parents = self.documents.get_many(&caller.tenant_id, &parents).await?;
+        let containers: HashMap<_, _> = parents
+            .iter()
+            .map(|parent| (&parent.id, parent.container()))
+            .collect();
+        documents.retain(|document| {
+            let parent = document.parent_id.as_ref();
+            let parent = parent.and_then(|parent| containers.get(parent));
+            parent != Some(&document.container())
         });
-        Ok(roots)
+        Ok(documents)
     }
 
     pub async fn list_for_folder(
@@ -532,11 +567,6 @@ impl DocumentUseCases {
         Ok(visible)
     }
 
-    async fn save(&self, document: Document) -> AppResult<Document> {
-        self.documents.update(&document).await?;
-        Ok(document)
-    }
-
     /// A document that exists and is not in the trash.
     async fn live(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
         let document = self.documents.get(&caller.tenant_id, id).await?;
@@ -558,43 +588,24 @@ impl DocumentUseCases {
         Ok(document)
     }
 
-    /// A trashed document the caller may edit, or `otherwise` when it is live.
+    /// A trashed document the caller may edit and their role on it, or `otherwise`
+    /// when it is live.
     async fn trashed(
         &self,
         caller: &CallerContext,
         id: &DocumentId,
         otherwise: &str,
-    ) -> AppResult<Document> {
+    ) -> AppResult<(Document, Role)> {
         let document = self.documents.get(&caller.tenant_id, id).await?;
         let document = document.ok_or_else(|| AppError::not_found("document not found"))?;
         if !document.trashed {
             return Err(AppError::validation(otherwise));
         }
-        self.access
+        let role = self
+            .access
             .require_document(caller, &document, Role::Editor)
             .await?;
-        Ok(document)
-    }
-
-    /// Moving a document below itself would detach the whole subtree.
-    async fn ensure_not_descendant(
-        &self,
-        caller: &CallerContext,
-        document: &Document,
-        candidate: Document,
-    ) -> AppResult<()> {
-        let mut visited = HashSet::new();
-        let mut next = candidate.parent_id;
-        while let Some(id) = next.filter(|id| visited.insert(id.clone())) {
-            if id == document.id {
-                return Err(AppError::validation(
-                    "cannot move a document under its own descendant",
-                ));
-            }
-            let parent = self.documents.get(&caller.tenant_id, &id).await?;
-            next = parent.and_then(|parent| parent.parent_id);
-        }
-        Ok(())
+        Ok((document, role))
     }
 
     async fn renumber_siblings(&self, caller: &CallerContext, moved: &Document) -> AppResult<()> {
@@ -606,22 +617,19 @@ impl DocumentUseCases {
         siblings.retain(|sibling| sibling.id != moved.id);
         let wanted = usize::try_from(moved.position).unwrap_or(0);
         siblings.insert(wanted.min(siblings.len()), moved.clone());
-        let updated_at = self.clock.now();
-        let renumbered: Vec<Document> = siblings
+        let renumbered: Vec<_> = siblings
             .into_iter()
             .enumerate()
             .map(|(index, sibling)| (position(index), sibling))
             .filter(|(position, sibling)| sibling.position != *position)
-            .map(|(position, sibling)| Document {
-                position,
-                updated_at,
-                ..sibling
-            })
+            .map(|(position, sibling)| (sibling.id, position))
             .collect();
         if renumbered.is_empty() {
             return Ok(());
         }
-        self.documents.update_many(&renumbered).await
+        self.documents
+            .set_positions(&renumbered, self.clock.now())
+            .await
     }
 }
 

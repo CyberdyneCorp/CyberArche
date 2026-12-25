@@ -36,12 +36,18 @@ An annotation SHALL record the block, the position in Unicode code points, the
 selected text and up to 32 characters before and after it. A selection SHALL be
 within one block and hold 1 to 1,000 characters. When creating, the system SHALL
 check the selected text against the stored block, correct the position when the
-text is elsewhere in that block, and refuse with a conflict when it is not there.
+text is elsewhere in that block, prefer the occurrence whose surroundings match those
+that were sent, and refuse with a conflict when it is not there.
 
 #### Scenario: The text moved while selecting
 - **GIVEN** another user typed before the selection
 - **WHEN** the annotation is saved
 - **THEN** it SHALL be stored with the position of the selected text
+
+#### Scenario: Another occurrence came to the sent position
+- **GIVEN** the selected words occur more than once with different surroundings
+- **WHEN** text that was typed meanwhile brings another occurrence to the sent position
+- **THEN** the annotation SHALL be stored at the occurrence with the sent surroundings
 
 #### Scenario: The text is gone
 - **WHEN** an annotation is saved for text that is no longer in the block
@@ -53,11 +59,11 @@ text is elsewhere in that block, and refuse with a conflict when it is not there
 - **THEN** the highlight SHALL cover exactly the selected text
 
 ### Requirement: Annotations stay attached when the text changes
-The client SHALL show an annotation at its text after edits: at the recorded
-position, else where the same text occurs in the block with the best matching
-surroundings, else on the changed text between the recorded surroundings, else in
-the only other block where text and surroundings match. When none applies, the
-annotation SHALL be shown as detached with its original text. The system SHALL NOT
+The client SHALL show an annotation at its text after edits: where the same text
+occurs in the block with the best matching surroundings, provided that these show it
+to be the selected text, else on the changed text between the
+recorded surroundings, else in the only other block where text and surroundings
+match. When none applies, the annotation SHALL be shown as detached with its original text. The system SHALL NOT
 delete or rewrite an annotation because the text changed, and its author SHALL be
 able to attach it to a new selection.
 
@@ -77,6 +83,15 @@ able to attach it to a new selection.
 - **GIVEN** the highlighted words occur twice in the block
 - **WHEN** text is inserted before both
 - **THEN** the highlight SHALL stay on the originally selected occurrence
+
+#### Scenario: Only the other occurrence is left
+- **GIVEN** the highlighted words also occur elsewhere in the block or the document
+- **WHEN** the highlighted ones are deleted
+- **THEN** the annotation SHALL be listed as detached, not moved to the others
+
+#### Scenario: The text goes while a note is being written
+- **WHEN** an editor removes the highlighted text while its author is typing a note
+- **THEN** the note SHALL stay open with what was typed, and SHALL be possible to save
 
 #### Scenario: The text is deleted and restored
 - **WHEN** the highlighted text is deleted

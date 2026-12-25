@@ -11,6 +11,8 @@ import {
 	trashDocument,
 	type Document
 } from '$lib/api/documents';
+import { listPrivate } from '$lib/api/folders';
+import { ApiError } from '$lib/api/http';
 import { docTitles } from './doc-titles';
 
 export interface TreeNode {
@@ -28,6 +30,8 @@ export function createDocumentTree() {
 	let workspaceId = $state<string | null>(null);
 	let roots = $state<TreeNode[]>([]);
 	let trash = $state<Document[]>([]);
+	// null until the workspace has answered.
+	let isMember = $state<boolean | null>(null);
 
 	/** The in-flight initial listing, if any. `open()` replaces `roots`
 	 * wholesale, so a mutation racing it would be clobbered by a listing that
@@ -58,6 +62,11 @@ export function createDocumentTree() {
 		get roots() {
 			return roots;
 		},
+		/** Whether the caller has a role in the workspace. Without one its tree and
+		 * trash stay empty, and only what is shared can be opened. */
+		get isMember() {
+			return isMember;
+		},
 		get trash() {
 			return trash;
 		},
@@ -66,13 +75,22 @@ export function createDocumentTree() {
 		},
 
 		async open(workspace: string) {
+			if (workspace !== workspaceId) isMember = null;
 			workspaceId = workspace;
 			loading = (async () => {
-				const [documents, trashed] = await Promise.all([
+				const listed = await Promise.all([
 					listChildren(workspace),
+					listPrivate(workspace),
 					listTrashed(workspace)
-				]);
-				roots = documents.map(node);
+				]).catch((error) => {
+					if (error instanceof ApiError && error.status === 403) return null;
+					throw error;
+				});
+				const [documents, own, trashed] = listed ?? [[], [], []];
+				isMember = listed !== null;
+				// The caller's own below a document that is elsewhere have no other list.
+				const known = new Set(documents.map(({ id }) => id));
+				roots = [...documents, ...own.filter(({ id }) => !known.has(id))].map(node);
 				trash = trashed;
 			})();
 			try {

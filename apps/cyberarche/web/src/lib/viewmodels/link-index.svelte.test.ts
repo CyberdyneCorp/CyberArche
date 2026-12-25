@@ -71,4 +71,21 @@ describe('link index', () => {
 		expect(idx.matches('note')).toHaveLength(8); // default cap
 		expect(idx.matches('note', 2)).toHaveLength(2);
 	});
+
+	it('clear forgets the workspace', async () => {
+		const fetchMock = vi.fn(async () => ({
+			ok: true,
+			status: 200,
+			json: async () => [doc('d1', 'One')]
+		}));
+		vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
+		const idx = createLinkIndex();
+		await idx.load('w1');
+
+		idx.clear();
+		await idx.refresh();
+
+		expect(idx.all).toEqual([]);
+		expect(fetchMock).toHaveBeenCalledTimes(1);
+	});
 });

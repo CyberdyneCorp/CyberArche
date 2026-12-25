@@ -51,10 +51,17 @@ the workspace Members tab list the organization's users through CyberdyneAuth's
 `GET /api/v1/orgs/{org_id}/members` endpoint, called with the
 `cyberarche-backend` client-credentials token. That client must hold the
 `directory:read` grant on CyberdyneAuth (granted by an auth admin). Without it
-— or while CyberdyneAuth is unreachable — `GET /api/v1/org/users` returns 503
-and nobody new can be invited to a document, workspace or teamspace, because the
-backend cannot check that they belong to the organization. Existing access keeps
-working and can be changed and removed.
+— or while CyberdyneAuth is unreachable or does not know the organization —
+`GET /api/v1/org/users` returns 503. Nobody can then be given access to a
+document, workspace or teamspace, or a higher role there, because the backend
+cannot check that they belong to the organization. Existing access keeps working
+and can be lowered and removed.
+
+CyberdyneAuth cannot be asked for one user, so the check reads the list, 200 users
+at a time and at most 5,000. In a larger organization somebody further down gets
+503 unless the inviter found them by searching for their email in the minute
+before. Each api process remembers the members it has seen for 60 seconds, so for
+that long somebody who has just left can still be invited.
 
 The backend settings surface (`crates/server/src/settings.rs`, prefix
 `CYBERARCHE_`, the same for all roles) is larger than the list above. Settings not mapped in
@@ -156,11 +163,97 @@ See the vault note *Infrastructure/Coolify/Coolify Deploy MCP Servers
   `tools/list` works, but every tool call reports "missing bearer token".
 - **The image has uid 1000.** Files in the existing blob volume belong to it.
 
+## Before releasing "the strongest access wins"
+
+A grant on a document used to replace what its user inherits, and could lower it.
+It now only adds, so some people gain access with that release. List them first,
+with ids and roles only:
+
+```bash
+docker exec -i <postgres container> \
+  sh -c 'psql -U "$POSTGRES_USER" "$POSTGRES_DB"' < db/reports/grants_below_inherited_role.sql
+```
+
+The product owner looks at the result before the release. For a deliberate
+restriction, the owner of the document moves it out of the teamspace first. A row
+with `inherited_from = creator` gives a creator their own document back, and one
+with `may_be_link = t` may only be a leftover of an opened link. The report changes
+nothing and the release needs no migration, so going back needs no step: the grants
+are still stored and lower access again.
+
+## Migration `0025`: owners of private documents and folders
+
+It adds `owner_id` to `documents` and `folders`, sets it to the creator, and files
+sub-documents in the folder of their parent where that changes nobody's access. It
+writes every row of both tables in one transaction and keeps them locked meanwhile,
+so look at their size first. Rows that other versions insert without an owner
+belong to their creator.
+
+Documents and folders that do not fit their folder are left as they are. List them,
+with ids only, before or after the migration, with `db/reports/misplaced_items.sql`,
+in the same way as the report above. The owner of an item repairs it by moving it.
+
+The web app from before this migration works with the new api. The other way round
+is not supported, so deploy the api first or both together.
+
+### Going back past it
+
+Versions from before `0025` run on the migrated database, but judge private items by
+`created_by`. Where the owner is someone else, the creator would get access again
+and the owner would lose it. Count those items first:
+
+```sql
+SELECT 'document' AS item, count(*) FROM documents
+WHERE teamspace_id IS NULL AND owner_id <> created_by
+UNION ALL
+SELECT 'folder', count(*) FROM folders
+WHERE teamspace_id IS NULL AND owner_id <> created_by;
+```
+
+If there are any, make the owner the creator too. This loses who wrote them, so keep
+the list if that matters:
+
+```sql
+BEGIN;
+UPDATE documents SET created_by = owner_id
+WHERE teamspace_id IS NULL AND owner_id <> created_by;
+UPDATE folders SET created_by = owner_id
+WHERE teamspace_id IS NULL AND owner_id <> created_by;
+COMMIT;
+```
+
+Do this after stopping the new version, which could otherwise add more. The older
+version does not write `owner_id` when it moves something to a private space. Before
+the new version comes back, stop the older one and run this, which keeps access as
+the older version had it:
+
+```sql
+BEGIN;
+UPDATE documents SET owner_id = created_by WHERE teamspace_id IS NULL;
+UPDATE folders SET owner_id = created_by WHERE teamspace_id IS NULL;
+COMMIT;
+```
+
+The migration itself stays, and is not applied again.
+
+## Migration `0026`: folder grants
+
+It only adds the table `folder_grants`. A role on a folder covers everything inside
+it, and so does owning a private folder: its owner now also has `owner` on items of
+other people that were already misfiled inside. Run `db/reports/misplaced_items.sql`
+before the release and look at the rows with `other_owner`, whose `folder_owner_id`
+gains that access. Rows with `other_teamspace` become readable for the people the
+folder is shared with later.
+
+Going back needs no step. Older versions ignore the table, so people lose the shared
+folders until the new version is back, when the grants apply again.
+
 ## Going back past migration `0023`
 
 Migration `0023` allows the role `annotator`. Versions from before it answer with
 an internal error wherever they read such a row, for example in the list of
-members. Before deploying one of them, count those rows:
+members. Before deploying one of them, count those rows. Those in `folder_grants`
+(migration `0026`) can stay, as these versions do not read that table:
 
 ```sql
 SELECT 'workspace' AS place, count(*) FROM workspace_memberships WHERE role = 'annotator'
@@ -213,8 +306,8 @@ follows from the code and has not been tested. Sharing changes, though:
   that access, and the Python version cannot list or remove grants. They show up
   in the list of grants after the return to the Rust backend.
 
-Migration `0023` needs the step of the section above first, and `0024` none. This
-follows from the code and has not been tested either.
+Migrations `0023` and `0025` need the steps of the sections above first, and `0024`
+and `0026` none. This follows from the code and has not been tested either.
 
 This holds until a migration changes or removes something the Python code uses, or
 a stored format changes.

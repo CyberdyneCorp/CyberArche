@@ -3,13 +3,16 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	addComment,
 	createShareLink,
-	grantOnDocument,
+	grantAccess,
 	inviteToWorkspace,
 	listComments,
-	listDocumentGrants,
+	listAccess,
+	listGrants,
+	listSharedFolders,
 	listShareLinks,
 	listSharedWithMe,
-	removeDocumentGrant,
+	openShareLink,
+	removeGrant,
 	resolveComment,
 	revokeShareLink
 } from './sharing';
@@ -27,6 +30,8 @@ function capturingFetch(body: unknown = null) {
 	}) as unknown as typeof fetch;
 	return { fn, calls };
 }
+
+const DOCUMENT = { kind: 'document', id: 'doc-1' } as const;
 
 describe('sharing API client', () => {
 	beforeEach(() => vi.restoreAllMocks());
@@ -46,11 +51,11 @@ describe('sharing API client', () => {
 		]);
 	});
 
-	it('grantOnDocument posts the user and role to the document grants endpoint', async () => {
+	it('grantAccess posts the user and role to the document grants endpoint', async () => {
 		const { fn, calls } = capturingFetch();
 		vi.stubGlobal('fetch', fn);
 
-		await grantOnDocument('doc-1', 'carol', 'viewer');
+		await grantAccess(DOCUMENT, 'carol', 'viewer');
 
 		expect(calls).toEqual([
 			{
@@ -61,22 +66,22 @@ describe('sharing API client', () => {
 		]);
 	});
 
-	it('listDocumentGrants gets the grants of the document', async () => {
+	it('listGrants gets the grants of the document', async () => {
 		const grants = [{ user_id: 'carol', role: 'viewer', granted_at: '2026-01-01T00:00:00Z' }];
 		const { fn, calls } = capturingFetch(grants);
 		vi.stubGlobal('fetch', fn);
 
-		expect(await listDocumentGrants('doc-1')).toEqual(grants);
+		expect(await listGrants(DOCUMENT)).toEqual(grants);
 		expect(calls).toEqual([
 			{ url: '/api/v1/documents/doc-1/grants', method: 'GET', body: undefined }
 		]);
 	});
 
-	it('removeDocumentGrant deletes the grant of one user, escaping the id', async () => {
+	it('removeGrant deletes the grant of one user, escaping the id', async () => {
 		const { fn, calls } = capturingFetch();
 		vi.stubGlobal('fetch', fn);
 
-		await removeDocumentGrant('doc-1', 'org/carol');
+		await removeGrant(DOCUMENT, 'org/carol');
 
 		expect(calls).toEqual([
 			{ url: '/api/v1/documents/doc-1/grants/org%2Fcarol', method: 'DELETE', body: undefined }
@@ -173,5 +178,27 @@ describe('sharing API client', () => {
 
 		expect(await listSharedWithMe()).toEqual([{ id: 'd-1' }]);
 		expect(calls).toEqual([{ url: '/api/v1/shared', method: 'GET', body: undefined }]);
+	});
+
+	it('folders have the same endpoints for roles and access', async () => {
+		const { fn, calls } = capturingFetch([]);
+		vi.stubGlobal('fetch', fn);
+		const folder = { kind: 'folder', id: 'f-1' } as const;
+
+		await grantAccess(folder, 'carol', 'viewer');
+		await listGrants(folder);
+		await removeGrant(folder, 'carol');
+		await listAccess(folder);
+		await listSharedFolders();
+		await openShareLink('link-1');
+
+		expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+			'POST /api/v1/folders/f-1/grants',
+			'GET /api/v1/folders/f-1/grants',
+			'DELETE /api/v1/folders/f-1/grants/carol',
+			'GET /api/v1/folders/f-1/access',
+			'GET /api/v1/shared/folders',
+			'POST /api/v1/share-links/link-1/open'
+		]);
 	});
 });

@@ -9,6 +9,7 @@ mod collections;
 mod connectors;
 mod documents;
 mod files;
+mod folder_sharing;
 mod folders;
 mod google;
 mod knowledge;
@@ -40,6 +41,7 @@ pub fn all() -> Router<ApiState> {
         connectors::routes(),
         documents::routes(),
         files::routes(),
+        folder_sharing::routes(),
         folders::routes(),
         google::routes(),
         knowledge::routes(),

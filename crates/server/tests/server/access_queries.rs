@@ -2,20 +2,25 @@
 //! filter (permissions-sharing spec). Skipped without `TEST_DATABASE_URL`.
 
 use crate::empty_database::{EmptyDatabase, run_sql};
-use crate::support::{Service, with_tokens};
+use crate::support::Service;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_domain::ids::DocumentId;
 use cyberarche_postgres::migrate;
+use std::cell::RefCell;
 use std::fmt::{Debug, Write};
-use std::sync::{Arc, Mutex};
 use tracing::field::{Field, Visit};
-use tracing::{Event, Subscriber};
+use tracing::{Event, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::{Layer, registry};
 
-/// The statements that sqlx reports.
-#[derive(Clone, Default)]
-struct Statements(Arc<Mutex<Vec<String>>>);
+thread_local! {
+    /// The statements that sqlx reported in this thread, which is that of one test.
+    static STATEMENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Set for all threads. A subscriber of one thread alone misses events that another
+/// thread, running a test without one, was the first to report.
+struct Statements;
 
 struct Text(String);
 
@@ -26,20 +31,22 @@ impl Visit for Text {
 }
 
 impl<S: Subscriber> Layer<S> for Statements {
+    fn enabled(&self, metadata: &Metadata<'_>, _: Context<'_, S>) -> bool {
+        metadata.target() == "sqlx::query"
+    }
+
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        if event.metadata().target() == "sqlx::query" {
-            let mut text = Text(String::new());
-            event.record(&mut text);
-            self.0.lock().unwrap().push(text.0);
-        }
+        let mut text = Text(String::new());
+        event.record(&mut text);
+        STATEMENTS.with_borrow_mut(|statements| statements.push(text.0));
     }
 }
 
 impl Statements {
     /// How many there were since the last call. Reading the content of documents
     /// is not about access and is left out.
-    fn take(&self) -> usize {
-        let statements = std::mem::take(&mut *self.0.lock().unwrap());
+    fn take() -> usize {
+        let statements = STATEMENTS.take();
         let about_content = |text: &&String| text.contains("crdt_updates");
         statements.len() - statements.iter().filter(about_content).count()
     }
@@ -49,8 +56,9 @@ fn bob() -> CallerContext {
     CallerContext::new("bob", "acme")
 }
 
-/// For each number a teamspace with a live and a trashed document, and a private
-/// document that bob has a grant on and a link to, below one hidden from him.
+/// For each number a teamspace with a live and a trashed document, a private
+/// document that bob has a grant on and a link to, below one hidden from him, and a
+/// private folder shared with him, with a folder and in that a document.
 fn rows(count: usize) -> String {
     let document = |id: &str, parent: &str, teamspace: &str, trashed: bool| {
         format!(
@@ -89,6 +97,18 @@ fn rows(count: usize) -> String {
          SELECT 'link-' || n, 'shared-' || n, 'comment', 'alice', now() FROM numbers;
          INSERT INTO share_link_openings (share_link_id, document_id, user_id, opened_at)
          SELECT 'link-' || n, 'shared-' || n, 'bob', now() FROM numbers;
+         INSERT INTO folders (id, workspace_id, tenant_id, name, created_by, owner_id,
+             created_at, parent_folder_id)
+         SELECT kind || n, 'ws', 'acme', kind, 'alice', 'alice', now(),
+             CASE kind WHEN 'inner-' THEN 'outer-' || n END
+         FROM numbers, unnest(ARRAY['outer-', 'inner-']) AS kind;
+         INSERT INTO folder_grants (folder_id, user_id, role, granted_by, granted_at)
+         SELECT 'outer-' || n, 'bob', 'viewer', 'alice', now() FROM numbers;
+         INSERT INTO documents (id, workspace_id, tenant_id, title, position, created_by,
+             owner_id, created_at, updated_at, folder_id)
+         SELECT 'filed-' || n, 'ws', 'acme', 'Plan filed', n, 'alice', 'alice',
+             now(), now(), 'inner-' || n
+         FROM numbers;
          COMMIT;",
         documents.concat()
     )
@@ -99,16 +119,7 @@ async fn start(count: usize) -> Option<(Service, EmptyDatabase)> {
     let database = EmptyDatabase::create().await?;
     migrate(&database.url).await.unwrap();
     run_sql(&database.url, rows(count)).await;
-    let changes = [
-        ("backend", "postgres"),
-        ("database_url", database.url.as_str()),
-        (
-            "connector_secret_key",
-            "a-test-key-of-at-least-32-characters",
-        ),
-    ];
-    let service = Service::with(&changes, with_tokens()).await;
-    Some((service, database))
+    Some((Service::on(&database).await, database))
 }
 
 /// Each list with its length and the number of queries it took.
@@ -121,10 +132,9 @@ async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
         .documents
         .list_in_workspace(&bob.tenant_id, &workspace);
     let everything = everything.await.unwrap();
-    let statements = Statements::default();
-    let _guard = tracing::subscriber::set_default(registry().with(statements.clone()));
+    Statements::take();
     let mut measured = Vec::new();
-    let mut note = |list, length| measured.push((list, length, statements.take()));
+    let mut note = |list, length| measured.push((list, length, Statements::take()));
 
     let access = &cases.sharing.access;
     let roles = access.document_roles(&bob, &everything).await.unwrap();
@@ -144,6 +154,10 @@ async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
     note("favorites", found.unwrap().len());
     let found = cases.sharing.list_shared_with_me(&bob).await;
     note("shared with me", found.unwrap().len());
+    let found = cases.folders.list_for_workspace(&bob, &workspace).await;
+    note("folders", found.unwrap().len());
+    let found = cases.folder_sharing.list_shared_with_me(&bob).await;
+    note("shared folders", found.unwrap().len());
     let target = DocumentId::from("team-1");
     let found = cases.links.backlinks(&bob, &target).await;
     note("backlinks", found.unwrap().len());
@@ -152,6 +166,8 @@ async fn measure(service: &Service) -> Vec<(&'static str, usize, usize)> {
 
 #[tokio::test]
 async fn the_number_of_queries_does_not_depend_on_the_number_of_documents() {
+    let subscriber = registry().with(Statements);
+    tracing::subscriber::set_global_default(subscriber).unwrap();
     let Some((service, _database)) = start(1).await else {
         return;
     };
@@ -162,6 +178,6 @@ async fn the_number_of_queries_does_not_depend_on_the_number_of_documents() {
         assert_eq!(queries, queries_for_more, "{list}");
         assert_eq!(few * 200, *more, "{list}");
     }
-    // Grants, workspaces, teamspaces and links.
-    assert_eq!(one[0], ("roles", 2, 4));
+    // Grants, workspaces, teamspaces, folders and links.
+    assert_eq!(one[0], ("roles", 3, 5));
 }

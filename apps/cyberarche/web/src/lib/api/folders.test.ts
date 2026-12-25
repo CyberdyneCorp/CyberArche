@@ -4,9 +4,12 @@ import { ApiError } from './http';
 import {
 	createFolder,
 	deleteFolder,
+	folderChildren,
 	folderDocuments,
+	getFolder,
 	listFolders,
 	listPrivate,
+	moveFolder,
 	moveToPrivate,
 	moveToTeamspace,
 	placeInFolder,
@@ -173,5 +176,30 @@ describe('folders API', () => {
 
 		await expect(createFolder('ws-1', 'Nope')).rejects.toThrow(ApiError);
 		await expect(deleteFolder('f-1')).rejects.toThrow('403: not allowed');
+	});
+
+	it.each([
+		[{ parent_folder_id: 'f-2' }, { parent_folder_id: 'f-2' }],
+		[{ teamspace_id: 'ts-1' }, { teamspace_id: 'ts-1' }],
+		[{}, {}]
+	])('moveFolder POSTs the place %j', async (place, body) => {
+		const fetchMock = mockFetch(200, FOLDER);
+		vi.stubGlobal('fetch', fetchMock);
+
+		expect(await moveFolder('f-1', place)).toEqual(FOLDER);
+
+		const [url, init] = lastCall(fetchMock);
+		expect([init.method, url]).toEqual(['POST', '/api/v1/folders/f-1/location']);
+		expect(JSON.parse(String(init.body))).toEqual(body);
+	});
+
+	it('getFolder and folderChildren GET by id', async () => {
+		const fetchMock = mockFetch(200, []);
+		vi.stubGlobal('fetch', fetchMock);
+
+		await getFolder('f-1');
+		expect(lastCall(fetchMock)[0]).toBe('/api/v1/folders/f-1');
+		await folderChildren('f-1');
+		expect(lastCall(fetchMock)[0]).toBe('/api/v1/folders/f-1/folders');
 	});
 });

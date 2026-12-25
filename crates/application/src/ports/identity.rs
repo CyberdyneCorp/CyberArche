@@ -47,6 +47,11 @@ pub trait Directory: Send + Sync {
         page: usize,
         page_size: usize,
     ) -> AppResult<DirectoryPage>;
+
+    /// A user of an organization, active or not. `None` means that the directory
+    /// has no such user there. Whenever that is not certain this fails with
+    /// `UpstreamUnavailable`.
+    async fn find_member(&self, org_id: &str, user_id: &str) -> AppResult<Option<DirectoryUser>>;
 }
 
 /// A token with which the service itself calls other services.

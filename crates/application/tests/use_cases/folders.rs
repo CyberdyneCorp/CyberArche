@@ -45,7 +45,7 @@ async fn names(world: &World, caller: &CallerContext, workspace: &Workspace) -> 
         .list_for_workspace(caller, &workspace.id)
         .await
         .unwrap();
-    folders.into_iter().map(|folder| folder.name).collect()
+    folders.into_iter().map(|(folder, _)| folder.name).collect()
 }
 
 #[tokio::test]
@@ -76,7 +76,7 @@ async fn folders_nest_and_inherit_scope() {
     assert_eq!(child.parent_folder_id, Some(parent.id.clone()));
     assert_eq!(child.teamspace_id, Some(team.id));
     let children = world.folders.children(&alice(), &parent.id).await.unwrap();
-    assert_eq!(children, [child]);
+    assert_eq!(children, [(child, Role::Owner)]);
 }
 
 #[tokio::test]
@@ -342,6 +342,7 @@ async fn a_document_is_placed_only_in_an_editable_folder_of_its_workspace() {
         title: "Own".to_owned(),
         parent_id: None,
         teamspace_id: None,
+        folder_id: None,
     };
     world.join(&workspace, &carol(), Role::Editor).await;
     let own = world.documents.create(&carol(), own).await.unwrap();

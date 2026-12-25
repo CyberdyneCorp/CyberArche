@@ -1,13 +1,16 @@
 //! A document repository that cannot list the rows of one collection.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use cyberarche_application::AppResult;
 use cyberarche_application::memory::MemoryDocuments;
 use cyberarche_application::ports::repositories::DocumentRepository;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{
-    CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, WorkspaceId,
+    CollectionId, DocumentId, FolderId, TeamspaceId, TenantId, UserId, WorkspaceId,
 };
+use cyberarche_domain::placement::DocumentMove;
+use cyberarche_domain::teamspaces::Teamspace;
 
 pub struct BrokenDocuments {
     pub stored: MemoryDocuments,
@@ -18,6 +21,10 @@ pub struct BrokenDocuments {
 impl DocumentRepository for BrokenDocuments {
     async fn add(&self, document: &Document) -> AppResult<()> {
         self.stored.add(document).await
+    }
+
+    async fn create(&self, document: &Document) -> AppResult<()> {
+        self.stored.create(document).await
     }
 
     async fn get(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Option<Document>> {
@@ -61,6 +68,15 @@ impl DocumentRepository for BrokenDocuments {
         self.stored.list_in_workspace(tenant, workspace).await
     }
 
+    async fn list_private(
+        &self,
+        tenant: &TenantId,
+        workspace: &WorkspaceId,
+        owner: &UserId,
+    ) -> AppResult<Vec<Document>> {
+        self.stored.list_private(tenant, workspace, owner).await
+    }
+
     async fn list_for_teamspace(
         &self,
         tenant: &TenantId,
@@ -92,8 +108,29 @@ impl DocumentRepository for BrokenDocuments {
         self.stored.update(document).await
     }
 
-    async fn update_many(&self, documents: &[Document]) -> AppResult<()> {
-        self.stored.update_many(documents).await
+    async fn set_trashed(
+        &self,
+        document: &Document,
+        trashed: bool,
+        at: DateTime<Utc>,
+    ) -> AppResult<Document> {
+        self.stored.set_trashed(document, trashed, at).await
+    }
+
+    async fn trash_teamspace(&self, teamspace: &Teamspace, at: DateTime<Utc>) -> AppResult<()> {
+        self.stored.trash_teamspace(teamspace, at).await
+    }
+
+    async fn relocate(&self, relocation: &DocumentMove) -> AppResult<Document> {
+        self.stored.relocate(relocation).await
+    }
+
+    async fn set_positions(
+        &self,
+        positions: &[(DocumentId, i32)],
+        updated_at: DateTime<Utc>,
+    ) -> AppResult<()> {
+        self.stored.set_positions(positions, updated_at).await
     }
 
     async fn search_by_title(
@@ -108,7 +145,7 @@ impl DocumentRepository for BrokenDocuments {
             .await
     }
 
-    async fn purge(&self, tenant: &TenantId, id: &DocumentId) -> AppResult<Vec<DocumentId>> {
-        self.stored.purge(tenant, id).await
+    async fn purge(&self, document: &Document) -> AppResult<Vec<DocumentId>> {
+        self.stored.purge(document).await
     }
 }

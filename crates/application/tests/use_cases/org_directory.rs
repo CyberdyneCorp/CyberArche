@@ -2,6 +2,7 @@ use crate::world::*;
 use cyberarche_application::memory::MemoryDirectory;
 use cyberarche_application::ports::identity::{DirectoryPage, DirectoryUser};
 use cyberarche_application::use_cases::org_directory::OrgDirectoryUseCases;
+use cyberarche_domain::memberships::Role;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -67,4 +68,15 @@ async fn unconfigured_directory_is_unavailable() {
         cases.list_org_users(&alice(), None, 1, 50).await,
         UpstreamUnavailable
     );
+}
+
+#[tokio::test]
+async fn nobody_is_a_colleague_without_a_directory() {
+    let cases = OrgDirectoryUseCases { directory: None };
+    let (alice, bob) = (alice(), bob().user_id);
+    let check = async |current, role| cases.require_colleague(&alice, &bob, current, role).await;
+    assert_fails!(check(None, Role::Viewer).await, UpstreamUnavailable);
+    let raised = check(Some(Role::Viewer), Role::Editor).await;
+    assert_fails!(raised, UpstreamUnavailable);
+    check(Some(Role::Editor), Role::Editor).await.unwrap();
 }

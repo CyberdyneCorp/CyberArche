@@ -13,6 +13,8 @@ export interface Document {
 	trashed: boolean;
 	teamspace_id: string | null;
 	folder_id?: string | null;
+	/** Whose private document it is; null in a teamspace. */
+	owner_id?: string | null;
 }
 
 /** One document as read by id: the only answer that carries the caller's role.
@@ -21,17 +23,21 @@ export interface DocumentWithRole extends Document {
 	role?: ShareRole;
 }
 
+/** Below a parent or in a folder, the document belongs where that is, so the
+ * teamspace can be left out. */
 export const createDocument = (
 	workspaceId: string,
 	title = '',
 	parentId?: string,
-	teamspaceId?: string
+	teamspaceId?: string,
+	folderId?: string
 ) =>
 	post<Document>('/api/v1/documents', {
 		workspace_id: workspaceId,
 		title,
 		parent_id: parentId ?? null,
-		teamspace_id: teamspaceId ?? null
+		teamspace_id: teamspaceId ?? null,
+		folder_id: folderId
 	});
 
 export const getDocument = (id: string) => get<DocumentWithRole>(`/api/v1/documents/${id}`);

@@ -34,6 +34,11 @@ impl Directory for MemoryDirectory {
             page_size,
         })
     }
+
+    async fn find_member(&self, org_id: &str, user_id: &str) -> AppResult<Option<DirectoryUser>> {
+        let mut users = self.0.get(org_id).into_iter().flatten();
+        Ok(users.find(|user| user.id == user_id).cloned())
+    }
 }
 
 /// Accepts a fixed set of tokens.

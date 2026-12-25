@@ -258,6 +258,7 @@ impl ScheduledAgentUseCases {
                     title: format!("{} — agent output", task.name),
                     parent_id: None,
                     teamspace_id: None,
+                    folder_id: None,
                 };
                 let id = self.documents.create(&owner, new).await?.id;
                 document_id.insert(id).clone()

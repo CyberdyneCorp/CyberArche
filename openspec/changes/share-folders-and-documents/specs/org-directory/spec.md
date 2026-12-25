@@ -38,6 +38,10 @@ be "no answer".
 - **WHEN** a page of the directory cannot be read before the user was found
 - **THEN** the result SHALL be "no answer"
 
+#### Scenario: An organization the directory does not know
+- **WHEN** the directory answers that it has no such organization
+- **THEN** the result SHALL be "no answer"
+
 ## REMOVED Requirements
 
 ### Requirement: Directory unavailability degrades gracefully

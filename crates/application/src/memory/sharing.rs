@@ -63,6 +63,15 @@ impl ShareLinkRepository for MemoryShareLinks {
         Ok(openings.into_iter().map(|opening| opening.link).collect())
     }
 
+    async fn openings_for_document(
+        &self,
+        document: &DocumentId,
+    ) -> AppResult<Vec<ShareLinkOpening>> {
+        let mut openings = self.opened(|opening| opening.link.document_id == *document);
+        openings.sort_by_key(|opening| (opening.opened_at, opening.user_id.clone()));
+        Ok(openings)
+    }
+
     async fn openings_for_user(&self, user: &UserId) -> AppResult<Vec<ShareLinkOpening>> {
         let mut openings = self.opened(|opening| opening.user_id == *user);
         openings.sort_by_key(|opening| Reverse(opening.opened_at));

@@ -103,6 +103,7 @@ impl TemplateUseCases {
             title,
             parent_id: None,
             teamspace_id,
+            folder_id: None,
         };
         let document = self.documents.create(caller, new).await?;
         if !template.content.is_empty() {

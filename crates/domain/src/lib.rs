@@ -15,6 +15,7 @@ pub mod ids;
 pub mod markdown_blocks;
 pub mod memberships;
 pub mod notifications;
+pub mod placement;
 pub mod push;
 pub mod pydatetime;
 pub mod pyvalue;

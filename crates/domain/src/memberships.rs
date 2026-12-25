@@ -1,6 +1,6 @@
 //! Roles and memberships (permissions-sharing spec).
 
-use crate::ids::{DocumentId, UserId, WorkspaceId};
+use crate::ids::{DocumentId, FolderId, UserId, WorkspaceId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -47,12 +47,22 @@ pub struct WorkspaceMembership {
     pub granted_at: DateTime<Utc>,
 }
 
-/// Document-level override of the inherited role.
+/// A role on one document, on top of what the user inherits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentGrant {
     pub document_id: DocumentId,
     pub user_id: UserId,
     pub role: Role,
+    pub granted_at: DateTime<Utc>,
+}
+
+/// A role on a folder and everything inside it, at any depth.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderGrant {
+    pub folder_id: FolderId,
+    pub user_id: UserId,
+    pub role: Role,
+    pub granted_by: UserId,
     pub granted_at: DateTime<Utc>,
 }
 
@@ -66,6 +76,8 @@ pub enum Place {
     },
     /// Outside any teamspace, where a workspace role gives nothing.
     Private { is_owner: bool },
+    /// In another organization, where only a grant on the document counts.
+    Elsewhere,
 }
 
 impl Place {
@@ -77,6 +89,7 @@ impl Place {
                 teamspace,
             } => workspace.max(teamspace),
             Self::Private { is_owner } => is_owner.then_some(Role::Owner),
+            Self::Elsewhere => None,
         }
     }
 }
@@ -85,15 +98,18 @@ impl Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentAccess {
     pub place: Place,
+    /// The strongest role on the folders that contain it. None in another
+    /// organization, as for links.
+    pub folders: Option<Role>,
     pub grant: Option<Role>,
     /// The strongest usable link that the caller opened.
     pub link: Option<Role>,
 }
 
 impl DocumentAccess {
-    /// A grant replaces the role from the place and may deliberately lower it. A
-    /// link only ever adds.
+    /// The strongest one counts: no source lowers what another gives.
     pub fn role(self) -> Option<Role> {
-        self.grant.or(self.place.role()).max(self.link)
+        let inherited = self.place.role().max(self.folders);
+        inherited.max(self.grant).max(self.link)
     }
 }

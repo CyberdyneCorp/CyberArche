@@ -1,5 +1,6 @@
 use anyhow::{Context, anyhow};
 use cyberarche_application::AppResult;
+use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::memberships::Role;
 use serde::de::DeserializeOwned;
 use sqlx::postgres::{PgArguments, PgPoolOptions, PgRow, Postgres};
@@ -82,9 +83,17 @@ impl Columns {
     }
 
     pub fn role(&self) -> AppResult<Role> {
-        let role: String = self.get("role")?;
-        Ok(Role::parse(&role).ok_or_else(|| anyhow!("unknown stored role {role}"))?)
+        parse_role(&self.get::<String>("role")?)
     }
+
+    pub fn optional_role(&self, name: &str) -> AppResult<Option<Role>> {
+        let role: Option<String> = self.get(name)?;
+        role.as_deref().map(parse_role).transpose()
+    }
+}
+
+fn parse_role(role: &str) -> AppResult<Role> {
+    Ok(Role::parse(role).ok_or_else(|| anyhow!("unknown stored role {role}"))?)
 }
 
 /// Runs `statement` as part of `transaction`.
@@ -94,6 +103,26 @@ pub async fn execute_in(
 ) -> AppResult<u64> {
     let done = statement.execute(&mut **transaction).await;
     Ok(done.map_err(anyhow::Error::from)?.rows_affected())
+}
+
+pub async fn all_in<T: Record>(
+    transaction: &mut Transaction<'static, Postgres>,
+    statement: Statement<'_>,
+) -> AppResult<Vec<T>> {
+    let rows = statement.fetch_all(&mut **transaction).await;
+    let rows = rows.map_err(anyhow::Error::from)?.into_iter();
+    rows.map(|row| T::read(&Columns(row))).collect()
+}
+
+/// Lets one move at a time run in a workspace, until `transaction` ends. Two at the
+/// same time could each be valid and together make a cycle.
+pub async fn lock_moves(
+    transaction: &mut Transaction<'static, Postgres>,
+    workspace: &WorkspaceId,
+) -> AppResult<()> {
+    let lock = sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 FOR NO KEY UPDATE");
+    execute_in(transaction, lock.bind(workspace.as_str())).await?;
+    Ok(())
 }
 
 pub async fn commit(transaction: Transaction<'static, Postgres>) -> AppResult<()> {

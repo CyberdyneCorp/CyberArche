@@ -11,6 +11,7 @@ mod postgres_collections;
 mod postgres_inferred_links;
 mod postgres_ingestions;
 mod postgres_repositories;
+mod reports;
 mod sharing_records;
 mod support;
 mod update_log;

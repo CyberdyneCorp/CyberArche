@@ -116,16 +116,14 @@
 	// ---- rows as pages ----
 	const workspaceId = $derived(page.params.workspaceId!);
 	const parentDocId = $derived(page.params.documentId!);
-	let parentTeamspace: string | null | undefined = undefined;
-	async function resolveTeamspace(): Promise<string | null> {
-		if (parentTeamspace === undefined) {
-			try {
-				parentTeamspace = (await getDocument(parentDocId)).teamspace_id ?? null;
-			} catch {
-				parentTeamspace = null;
-			}
+	/** The folder or teamspace of this document, where its row pages belong too. */
+	async function resolvePlace(): Promise<{ teamspace?: string; folder?: string }> {
+		try {
+			const { teamspace_id, folder_id } = await getDocument(parentDocId);
+			return { teamspace: teamspace_id ?? undefined, folder: folder_id ?? undefined };
+		} catch {
+			return {};
 		}
-		return parentTeamspace;
 	}
 	/** The page is created on first open, which is an edit. */
 	function canOpen(row: Row): boolean {
@@ -134,12 +132,9 @@
 	async function openRowPage(row: Row): Promise<void> {
 		let pid = row.pageId;
 		if (!pid) {
-			const doc = await createDocument(
-				workspaceId,
-				cardTitle(row) || 'Untitled',
-				undefined,
-				(await resolveTeamspace()) ?? undefined
-			);
+			const { teamspace, folder } = await resolvePlace();
+			const title = cardTitle(row) || 'Untitled';
+			const doc = await createDocument(workspaceId, title, undefined, teamspace, folder);
 			pid = doc.id;
 			db.setRowPage(row.id, pid);
 		}
