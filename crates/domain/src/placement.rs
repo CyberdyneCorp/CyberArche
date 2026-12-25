@@ -275,13 +275,15 @@ impl FolderMove {
     }
 
     /// Whether a document in one of the moved folders goes along. One of another
-    /// scope is there from before moves were checked. The mover may not even see
-    /// it, so it keeps its scope.
+    /// workspace or scope is there from before moves were checked. The mover may
+    /// not even see it, so it keeps its scope.
     pub fn takes_along(&self, document: &Document, moved: &HashSet<&FolderId>) -> bool {
         let is_inside = document
             .folder_id
             .as_ref()
             .is_some_and(|folder| moved.contains(folder));
-        is_inside && document.scope() == self.folder.scope()
+        is_inside
+            && document.workspace_id == self.folder.workspace_id
+            && document.scope() == self.folder.scope()
     }
 }

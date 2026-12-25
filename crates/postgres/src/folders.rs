@@ -165,11 +165,13 @@ impl FolderRepository for PostgresFolders {
         let documents = query(
             "UPDATE documents SET teamspace_id = $2, owner_id = COALESCE($3, owner_id)
              WHERE folder_id = ANY($1) AND teamspace_id IS NOT DISTINCT FROM $4
-               AND ($5::text IS NULL OR COALESCE(owner_id, created_by) = $5)",
+               AND ($5::text IS NULL OR COALESCE(owner_id, created_by) = $5)
+               AND workspace_id = $6",
         );
         let documents = place(documents, &ids, &to.scope)
             .bind(from.teamspace().map(TeamspaceId::as_str))
-            .bind(from.owner().map(UserId::as_str));
+            .bind(from.owner().map(UserId::as_str))
+            .bind(workspace.as_str());
         execute_in(&mut transaction, documents).await?;
         execute_in(&mut transaction, place(folders, &ids, &to.scope)).await?;
         let parent = query("UPDATE folders SET parent_folder_id = $2 WHERE id = $1")

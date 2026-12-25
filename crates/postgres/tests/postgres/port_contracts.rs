@@ -1623,6 +1623,29 @@ async fn a_folder_is_relocated_with_its_contents() {
     }
 }
 
+/// Such documents are from before places were checked. A teamspace of the folder's
+/// workspace would open them to people who have no role in their own.
+#[tokio::test]
+async fn a_folder_takes_no_document_of_another_workspace_along() {
+    for adapters in Adapters::all().await {
+        adapters.teamspaces.add(&teamspace("ts-1")).await.unwrap();
+        adapters.workspaces.add(&workspace("ws-2")).await.unwrap();
+        let [a, ..] = add_folders(&adapters).await;
+        let misplaced = Document {
+            workspace_id: "ws-2".into(),
+            folder_id: Some("a".into()),
+            ..document("misplaced")
+        };
+        adapters.documents.add(&misplaced).await.unwrap();
+        let relocation = FolderMove {
+            folder: a,
+            to: in_teamspace(None),
+        };
+        adapters.folders.relocate(&relocation).await.unwrap();
+        assert_eq!(adapters.document("misplaced").await, Some(misplaced));
+    }
+}
+
 #[tokio::test]
 async fn a_folder_is_not_relocated_into_itself_or_from_where_it_was() {
     for adapters in Adapters::all().await {
