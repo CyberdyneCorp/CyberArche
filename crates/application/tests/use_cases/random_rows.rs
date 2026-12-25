@@ -6,7 +6,7 @@
 
 use chrono::Duration;
 use cyberarche_application::AppResult;
-use cyberarche_application::authz::AccessControl;
+use cyberarche_application::authz::{AccessControl, BothRules};
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::{
     FixedClock, MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryMemberships,
@@ -22,6 +22,7 @@ use cyberarche_application::ports::teamspaces::TeamspaceRepository;
 use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState};
+use cyberarche_application::use_cases::access_verify::AccessVerify;
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::{Folder, MAX_DEPTH, level, subtree};
 use cyberarche_domain::ids::{FolderId, TeamspaceId, TenantId, UserId, WorkspaceId};
@@ -101,6 +102,7 @@ pub struct RandomRows {
     prefix: String,
     users: Vec<UserId>,
     clock: Arc<FixedClock>,
+    workspaces: Arc<MemoryWorkspaces>,
     memberships: Arc<MemoryMemberships>,
     teamspaces: Arc<MemoryTeamspaces>,
     folders: Arc<MemoryFolders>,
@@ -161,6 +163,7 @@ impl RandomRows {
             prefix: prefix.to_owned(),
             users,
             clock,
+            workspaces,
             memberships,
             teamspaces,
             folders,
@@ -173,11 +176,11 @@ impl RandomRows {
             done: vec![format!("seed {seed}")],
             seen: BTreeSet::new(),
         };
-        rows.add_spaces(&workspaces).await;
+        rows.add_spaces().await;
         rows
     }
 
-    async fn add_spaces(&self, workspaces: &MemoryWorkspaces) {
+    async fn add_spaces(&self) {
         for (number, tenant) in WORKSPACES.into_iter().enumerate() {
             let workspace = Workspace {
                 id: self.workspace(number),
@@ -187,7 +190,7 @@ impl RandomRows {
                 created_at: self.clock.now(),
                 rag_project_slug: None,
             };
-            workspaces.add(&workspace).await.unwrap();
+            self.workspaces.add(&workspace).await.unwrap();
         }
         for (number, workspace) in TEAMSPACES.into_iter().enumerate() {
             let teamspace = Teamspace {
@@ -602,6 +605,19 @@ impl RandomRows {
                 self.compare().await;
             }
         }
+    }
+
+    /// The command that compares everything finds nothing either.
+    pub async fn verify(&self) {
+        deliver_changes(&self.relay).await;
+        let (rows, changes) = (self.relay.rows.clone(), self.relay.changes.clone());
+        let verify = AccessVerify {
+            both: BothRules::new(rows, self.relay.relationships.clone(), changes),
+            workspaces: self.workspaces.clone(),
+        };
+        let found = verify.run().await.unwrap();
+        assert!(found.is_passed(), "{found:#?} after {:#?}", self.done);
+        assert!(found.pairs > 0 && found.not_accounts.is_empty());
     }
 
     /// Deletes all rows, after which the graph has nothing of them.

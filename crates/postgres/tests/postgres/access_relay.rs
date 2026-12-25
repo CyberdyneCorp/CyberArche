@@ -118,6 +118,10 @@ impl AccessChanges for Changes {
         self.inner.objects(kind, after, limit).await
     }
 
+    async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>> {
+        self.inner.queued(objects).await
+    }
+
     async fn waiting(&self) -> AppResult<Waiting> {
         self.inner.waiting().await
     }

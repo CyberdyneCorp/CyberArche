@@ -498,6 +498,7 @@ async fn it_gives_what_the_local_rules_give(graph: &Graph) {
         let (users, relationships) = (graph.users.to_vec(), graph.relationships.clone());
         let mut rows = RandomRows::new(seed, &prefix, users, relationships).await;
         rows.run(60).await;
+        rows.verify().await;
         rows.clear().await;
         assert!(rows.seen.len() > 1);
     }

@@ -1,6 +1,7 @@
 //! Use-case tests, one module per feature.
 #![allow(clippy::unwrap_used)]
 
+pub(crate) mod access_comparison;
 pub(crate) mod access_graph;
 pub(crate) mod access_setup;
 pub(crate) mod access_sync;

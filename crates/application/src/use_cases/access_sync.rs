@@ -95,7 +95,8 @@ pub async fn queue_everything(changes: &dyn AccessChanges) -> AppResult<usize> {
     Ok(queued)
 }
 
-async fn objects_after(
+/// The next objects of a type after an id, none after the last.
+pub(crate) async fn objects_after(
     changes: &dyn AccessChanges,
     kind: ObjectType,
     after: Option<&str>,

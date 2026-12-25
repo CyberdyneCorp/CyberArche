@@ -13,7 +13,7 @@ use crate::ports::repositories::MembershipRepository;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{FolderId, TeamspaceId, UserId};
-use cyberarche_domain::relationships::{ObjectRef, Permission};
+use cyberarche_domain::relationships::{ObjectRef, ObjectType, Permission};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,43 +34,56 @@ pub(super) struct GraphRules {
     pub folders: Arc<dyn FolderRepository>,
 }
 
-/// A document or folder, with what can give access to it.
-struct Item<'a> {
-    object: ObjectRef,
-    teamspace: Option<&'a TeamspaceId>,
+/// Something in the graph, with what can give access to it.
+#[derive(Debug, Clone)]
+pub(super) struct Item {
+    pub object: ObjectRef,
+    teamspace: Option<TeamspaceId>,
     /// The folder it is in.
-    folder: Option<&'a FolderId>,
-    private_owner: Option<&'a UserId>,
+    folder: Option<FolderId>,
+    private_owner: Option<UserId>,
 }
 
-impl<'a> From<&'a Document> for Item<'a> {
-    fn from(document: &'a Document) -> Self {
+impl Item {
+    /// A workspace or teamspace. What contains it is not looked at.
+    pub fn space(space: impl Into<ObjectRef>) -> Self {
+        Self {
+            object: space.into(),
+            teamspace: None,
+            folder: None,
+            private_owner: None,
+        }
+    }
+}
+
+impl From<&Document> for Item {
+    fn from(document: &Document) -> Self {
         Self {
             object: (&document.id).into(),
-            teamspace: document.teamspace_id.as_ref(),
-            folder: document.folder_id.as_ref(),
-            private_owner: document.private_owner(),
+            teamspace: document.teamspace_id.clone(),
+            folder: document.folder_id.clone(),
+            private_owner: document.private_owner().cloned(),
         }
     }
 }
 
-impl<'a> From<&'a Folder> for Item<'a> {
-    fn from(folder: &'a Folder) -> Self {
+impl From<&Folder> for Item {
+    fn from(folder: &Folder) -> Self {
         Self {
             object: (&folder.id).into(),
-            teamspace: folder.teamspace_id.as_ref(),
-            folder: folder.parent_folder_id.as_ref(),
-            private_owner: folder.private_owner(),
+            teamspace: folder.teamspace_id.clone(),
+            folder: folder.parent_folder_id.clone(),
+            private_owner: folder.private_owner().cloned(),
         }
     }
 }
 
-impl Item<'_> {
+impl Item {
     /// Each of these proves the permission. A folder does not pass on the roles of its
     /// teamspace, so it is asked for what it gives inside.
     fn containers(&self, permission: Permission) -> impl Iterator<Item = Check> {
-        let teamspace = self.teamspace.map(|id| Check::on(id, permission));
-        let folder = self.folder.map(|id| Check::inside(id, permission));
+        let teamspace = self.teamspace.as_ref().map(|id| Check::on(id, permission));
+        let folder = self.folder.as_ref().map(|id| Check::inside(id, permission));
         teamspace.into_iter().chain(folder)
     }
 
@@ -80,65 +93,60 @@ impl Item<'_> {
 }
 
 impl GraphRules {
-    /// The level on one object, by asking about the object itself.
-    pub async fn level(
+    /// The level on each item, in their order, as far as the wanted permissions tell it.
+    /// The items of a list are all of one kind.
+    pub async fn levels(
         &self,
         user: &UserId,
-        object: impl Into<ObjectRef>,
+        items: &[Item],
         wanted: &[Permission],
-    ) -> Level {
-        let object = object.into();
+    ) -> AppResult<Vec<Level>> {
+        if items.len() <= 1 {
+            return Ok(self.levels_of_each(user, items, wanted).await);
+        }
         let mut inquiry = Inquiry::new(&self.relationships, user, wanted);
-        let checks = wanted.iter().map(|it| Check::on(object.clone(), *it));
+        let rest = inquiry.ask_containers(items).await;
+        if !rest.is_empty() {
+            let granted = self.granted(user, &rest).await?;
+            inquiry.ask_themselves(&rest, &granted).await;
+        }
+        Ok(inquiry.levels(items))
+    }
+
+    /// As `levels`, by asking about every item itself. It takes more calls, and does not
+    /// rely on the stored rows for what needs no question.
+    pub async fn levels_of_each(
+        &self,
+        user: &UserId,
+        items: &[Item],
+        wanted: &[Permission],
+    ) -> Vec<Level> {
+        let mut inquiry = Inquiry::new(&self.relationships, user, wanted);
+        let checks = items
+            .iter()
+            .flat_map(|item| wanted.iter().map(|it| item.check(*it)));
         inquiry.ask(checks.collect()).await;
-        inquiry.level(|permission| inquiry.answer(&Check::on(object.clone(), permission)))
+        let answer = |item: &Item| inquiry.level(|it| inquiry.answer(&item.check(it)));
+        items.iter().map(answer).collect()
     }
 
-    /// The level on each document, in their order, as far as the wanted permissions
-    /// tell it.
-    pub async fn documents(
-        &self,
-        user: &UserId,
-        documents: &[&Document],
-        wanted: &[Permission],
-    ) -> AppResult<Vec<Level>> {
-        if let [document] = documents {
-            return Ok(vec![self.level(user, &document.id, wanted).await]);
-        }
-        let items: Vec<Item> = documents.iter().copied().map(Into::into).collect();
-        let mut inquiry = Inquiry::new(&self.relationships, user, wanted);
-        let rest = inquiry.ask_containers(&items).await;
-        if !rest.is_empty() {
-            let ids: Vec<_> = rest
-                .iter()
-                .map(|item| item.object.id.as_str().into())
-                .collect();
-            let grants = self.memberships.document_grants(&ids, user).await?;
-            let granted = grants.iter().map(|grant| grant.document_id.as_str());
-            inquiry.ask_themselves(&rest, &granted.collect()).await;
-        }
-        Ok(inquiry.levels(&items))
-    }
-
-    /// As `documents`.
-    pub async fn folders(
-        &self,
-        user: &UserId,
-        folders: &[&Folder],
-        wanted: &[Permission],
-    ) -> AppResult<Vec<Level>> {
-        if let [folder] = folders {
-            return Ok(vec![self.level(user, &folder.id, wanted).await]);
-        }
-        let items: Vec<Item> = folders.iter().copied().map(Into::into).collect();
-        let mut inquiry = Inquiry::new(&self.relationships, user, wanted);
-        let rest = inquiry.ask_containers(&items).await;
-        if !rest.is_empty() {
+    /// The ids of what the user has a grant on by the stored rows, at least those among
+    /// the items.
+    async fn granted(&self, user: &UserId, items: &[&Item]) -> AppResult<HashSet<String>> {
+        let kind = items.first().map(|item| item.object.kind);
+        if kind == Some(ObjectType::Folder) {
             let grants = self.folders.grants_for_user(user).await?;
-            let granted = grants.iter().map(|grant| grant.folder_id.as_str());
-            inquiry.ask_themselves(&rest, &granted.collect()).await;
+            return Ok(grants.into_iter().map(|grant| grant.folder_id.0).collect());
         }
-        Ok(inquiry.levels(&items))
+        let ids: Vec<_> = items
+            .iter()
+            .map(|item| item.object.id.as_str().into())
+            .collect();
+        let grants = self.memberships.document_grants(&ids, user).await?;
+        Ok(grants
+            .into_iter()
+            .map(|grant| grant.document_id.0)
+            .collect())
     }
 }
 
@@ -171,7 +179,7 @@ impl<'a> Inquiry<'a> {
 
     /// Asks what the containers of the items give. Returns the items that they do not
     /// give everything wanted.
-    async fn ask_containers<'i>(&mut self, items: &'i [Item<'i>]) -> Vec<&'i Item<'i>> {
+    async fn ask_containers<'i>(&mut self, items: &'i [Item]) -> Vec<&'i Item> {
         let wanted = self.wanted;
         let checks = items
             .iter()
@@ -183,11 +191,11 @@ impl<'a> Inquiry<'a> {
 
     /// Asks about the items that the user owns or has a grant on, by the stored rows. The
     /// others have no relationship of their own to the user.
-    async fn ask_themselves(&mut self, items: &[&Item<'_>], granted: &HashSet<&str>) {
+    async fn ask_themselves(&mut self, items: &[&Item], granted: &HashSet<String>) {
         let is_related = |item: &&&Item| {
-            item.private_owner == Some(self.user) || granted.contains(item.object.id.as_str())
+            item.private_owner.as_ref() == Some(self.user) || granted.contains(&item.object.id)
         };
-        let missing = |item: &&Item<'_>| {
+        let missing = |item: &&Item| {
             let missing = self.wanted.iter().copied();
             let missing = missing.filter(|it| !self.is_contained(item, *it));
             missing.map(|it| item.check(it)).collect::<Vec<_>>()

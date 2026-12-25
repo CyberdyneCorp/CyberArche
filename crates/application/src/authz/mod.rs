@@ -5,10 +5,14 @@
 //! stored rows or from the relationship graph. Share links and the limit to the
 //! organization are always decided here.
 
+mod both;
+mod comparison;
 mod graph;
 mod level;
 mod rows;
 
+pub use both::{BothRules, Difference, Verdict};
+pub use comparison::{AccessComparison, ComparisonReport};
 pub(crate) use level::Level;
 pub(crate) use rows::{FoldersAbove, Located, SpaceRoles};
 
@@ -27,7 +31,7 @@ use cyberarche_domain::memberships::Role;
 use cyberarche_domain::relationships::Permission;
 use cyberarche_domain::sharing::SharePermission;
 use cyberarche_domain::teamspaces::Teamspace;
-use graph::GraphRules;
+use graph::{GraphRules, Item};
 use rows::LocalRules;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -38,6 +42,8 @@ pub struct AccessControl {
     local: LocalRules,
     /// Decides instead of the local rules when it is there.
     graph: Option<GraphRules>,
+    /// Is told what the local rules decide.
+    comparison: Option<Arc<AccessComparison>>,
     share_links: Arc<dyn ShareLinkRepository>,
     clock: Arc<dyn Clock>,
 }
@@ -74,6 +80,7 @@ impl AccessControl {
                 folders,
             },
             graph: None,
+            comparison: None,
             share_links,
             clock,
         }
@@ -90,6 +97,27 @@ impl AccessControl {
         Self {
             graph: Some(graph),
             ..self
+        }
+    }
+
+    /// The same, with some decisions of the local rules compared with those of the
+    /// relationship graph afterwards. That changes no decision and delays none.
+    pub fn compared_by(self, comparison: Arc<AccessComparison>) -> Self {
+        Self {
+            comparison: Some(comparison),
+            ..self
+        }
+    }
+
+    /// Passes on what the local rules decided on items of the caller's organization.
+    fn note(
+        &self,
+        caller: &CallerContext,
+        wanted: &[Permission],
+        decided: impl FnOnce() -> Vec<(Item, Option<Role>)>,
+    ) {
+        if let Some(comparison) = &self.comparison {
+            comparison.note(caller, wanted, decided);
         }
     }
 
@@ -116,14 +144,24 @@ impl AccessControl {
         caller: &CallerContext,
         workspace: &WorkspaceId,
     ) -> AppResult<Level> {
-        let user = &caller.user_id;
-        match &self.graph {
-            Some(graph) => Ok(graph.level(user, workspace, &Permission::ALL).await),
-            None => {
-                let role = self.local.workspace_role(caller, workspace).await?;
-                Ok(Level::exactly(role))
-            }
+        let space = Item::space(workspace);
+        if let Some(graph) = &self.graph {
+            return Self::space_level(graph, caller, space).await;
         }
+        let role = self.local.workspace_role(caller, workspace).await?;
+        self.note(caller, &Permission::ALL, || vec![(space, role)]);
+        Ok(Level::exactly(role))
+    }
+
+    async fn space_level(
+        graph: &GraphRules,
+        caller: &CallerContext,
+        space: Item,
+    ) -> AppResult<Level> {
+        let space = [space];
+        let levels = graph.levels(&caller.user_id, &space, &Permission::ALL);
+        let level = levels.await?.into_iter().next();
+        Ok(level.unwrap_or(Level::exactly(None)))
     }
 
     /// The stronger of the caller's teamspace and workspace roles.
@@ -155,14 +193,14 @@ impl AccessControl {
         workspace: &WorkspaceId,
         teamspace: &TeamspaceId,
     ) -> AppResult<Level> {
-        let user = &caller.user_id;
-        match &self.graph {
-            Some(graph) => Ok(graph.level(user, teamspace, &Permission::ALL).await),
-            None => {
-                let role = self.local.teamspace_role(caller, workspace, teamspace);
-                Ok(Level::exactly(role.await?))
-            }
+        let space = Item::space(teamspace);
+        if let Some(graph) = &self.graph {
+            return Self::space_level(graph, caller, space).await;
         }
+        let role = self.local.teamspace_role(caller, workspace, teamspace);
+        let role = role.await?;
+        self.note(caller, &Permission::ALL, || vec![(space, role)]);
+        Ok(Level::exactly(role))
     }
 
     pub async fn folder_role(
@@ -180,12 +218,18 @@ impl AccessControl {
         caller: &CallerContext,
         folders: &[Folder],
     ) -> AppResult<Vec<Option<Role>>> {
-        let Some(graph) = &self.graph else {
-            return self.local.folder_roles(caller, folders).await;
-        };
         let is_own = |folder: &&Folder| folder.tenant_id == caller.tenant_id;
-        let own: Vec<_> = folders.iter().filter(is_own).collect();
-        let own = graph.folders(&caller.user_id, &own, &Permission::ALL);
+        let Some(graph) = &self.graph else {
+            let roles = self.local.folder_roles(caller, folders).await?;
+            self.note(caller, &Permission::ALL, || {
+                let decided = folders.iter().zip(roles.iter().copied());
+                let own = decided.filter(|(folder, _)| is_own(folder));
+                own.map(|(folder, role)| (folder.into(), role)).collect()
+            });
+            return Ok(roles);
+        };
+        let own: Vec<Item> = folders.iter().filter(is_own).map(Into::into).collect();
+        let own = graph.levels(&caller.user_id, &own, &Permission::ALL);
         let levels = with_foreign(folders.iter().map(|it| is_own(&it)), own.await?);
         levels.into_iter().map(Level::role).collect()
     }
@@ -345,9 +389,16 @@ impl AccessControl {
         wanted: &[Permission],
     ) -> AppResult<Vec<Level>> {
         if let Some(graph) = &self.graph {
-            return graph.documents(&caller.user_id, documents, wanted).await;
+            let items: Vec<Item> = documents.iter().copied().map(Into::into).collect();
+            return graph.levels(&caller.user_id, &items, wanted).await;
         }
         let roles = self.local.document_roles(caller, documents).await?;
+        self.note(caller, wanted, || {
+            let decided = documents.iter().zip(roles.iter().copied());
+            decided
+                .map(|(document, role)| ((*document).into(), role))
+                .collect()
+        });
         Ok(roles.into_iter().map(Level::exactly).collect())
     }
 

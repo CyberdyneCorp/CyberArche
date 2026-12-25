@@ -260,9 +260,11 @@ async fn both_evaluators_agree_on_random_rows() {
     for seed in 0..40 {
         let graph = Arc::new(MemoryRelationships::default());
         graph.write_model(access_model()).await.unwrap();
-        let users = ["ana", "bo", "cy", "di"].map(UserId::from).into();
+        let user = |number| UserId(format!("00000000-0000-4000-8000-00000000000{number}"));
+        let users = (0..4).map(user).collect();
         let mut rows = RandomRows::new(seed, "", users, graph).await;
         rows.run(80).await;
+        rows.verify().await;
         rows.clear().await;
         seen.append(&mut rows.seen);
     }

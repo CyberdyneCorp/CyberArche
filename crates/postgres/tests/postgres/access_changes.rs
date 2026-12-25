@@ -521,6 +521,23 @@ async fn objects_to_look_at_again_come_after_changes() {
 }
 
 #[tokio::test]
+async fn it_tells_which_of_some_objects_are_queued() {
+    for queue in Queue::all().await {
+        queue.change("d").await;
+        queue.change("e").await;
+        queue.changes.queue_again(&[object("f")]).await.unwrap();
+        // Being delivered is not being done.
+        queue.claim("a", 0).await.unwrap();
+        let folder = ObjectRef::new(ObjectType::Folder, "e");
+        let asked = [object("d"), object("f"), object("g"), folder];
+        let mut queued = queue.changes.queued(&asked).await.unwrap();
+        queued.sort_unstable();
+        assert_eq!(queued, [object("d"), object("f")]);
+        assert_eq!(queue.changes.queued(&[]).await.unwrap(), []);
+    }
+}
+
+#[tokio::test]
 async fn one_process_at_a_time_has_the_turn_to_compare() {
     for queue in Queue::all().await {
         let turn = async || queue.changes.comparison_turn().await.unwrap();

@@ -44,6 +44,11 @@ impl WorkspaceRepository for PostgresWorkspaces {
             .await
     }
 
+    async fn get_any_tenant(&self, id: &WorkspaceId) -> AppResult<Option<Workspace>> {
+        let select = query("SELECT * FROM workspaces WHERE id = $1");
+        self.0.first(select.bind(id.as_str())).await
+    }
+
     async fn list_for_tenant(&self, tenant: &TenantId) -> AppResult<Vec<Workspace>> {
         let select = query("SELECT * FROM workspaces WHERE tenant_id = $1 ORDER BY created_at");
         self.0.all(select.bind(tenant.as_str())).await

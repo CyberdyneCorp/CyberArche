@@ -1,7 +1,7 @@
 //! A server that speaks `openapi/rebac.yaml` of Pyloros over the in-memory graph. It
 //! accepts only the exact shapes from there.
 
-use crate::support::{json, serve};
+use super::support::{json, serve};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;

@@ -58,12 +58,29 @@ impl Delivered {
     }
 }
 
-impl Record for Claim {
+struct Queued(ObjectRef);
+
+impl Record for Queued {
     fn read(row: &Columns) -> AppResult<Self> {
         let kind: String = row.get("object_type")?;
         let kind = ObjectType::parse(&kind).with_context(|| format!("unknown object {kind}"))?;
+        let id: String = row.get("object_id")?;
+        Ok(Self(ObjectRef::new(kind, id)))
+    }
+}
+
+/// Types and ids, to be joined with `unnest`.
+fn columns(objects: &[ObjectRef]) -> (Vec<&str>, Vec<&str>) {
+    let pairs = objects.iter();
+    pairs
+        .map(|object| (object.kind.as_str(), object.id.as_str()))
+        .unzip()
+}
+
+impl Record for Claim {
+    fn read(row: &Columns) -> AppResult<Self> {
         Ok(Self {
-            object: ObjectRef::new(kind, row.get::<String>("object_id")?),
+            object: Queued::read(row)?.0,
             version: row.get("version")?,
             attempts: count(row, "attempts")?,
             token: row.get("lease_token")?,
@@ -136,10 +153,7 @@ fn is_lock_timeout(error: &AppError) -> bool {
 
 impl PostgresAccessChanges {
     async fn try_queue_again(&self, objects: &[ObjectRef]) -> AppResult<usize> {
-        let (kinds, ids): (Vec<_>, Vec<_>) = objects
-            .iter()
-            .map(|object| (object.kind.as_str(), object.id.as_str()))
-            .unzip();
+        let (kinds, ids) = columns(objects);
         let mut transaction = self.0.begin().await?;
         // This holds many rows of the queue. It gives up long before PostgreSQL would end
         // a deadlock by failing the change of a user.
@@ -310,6 +324,17 @@ impl AccessChanges for PostgresAccessChanges {
         let select = query(select).bind(kind.as_str()).bind(after);
         let ids: Vec<Id> = self.0.all(select.bind(limit(count))).await?;
         Ok(ids.into_iter().map(|id| id.0).collect())
+    }
+
+    async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>> {
+        let (kinds, ids) = columns(objects);
+        let select = query(
+            "SELECT object_type, object_id FROM access_changes
+             JOIN unnest($1::text[], $2::text[]) AS o (kind, id)
+                 ON object_type = kind AND object_id = id",
+        );
+        let queued: Vec<Queued> = self.0.all(select.bind(kinds).bind(ids)).await?;
+        Ok(queued.into_iter().map(|queued| queued.0).collect())
     }
 
     async fn waiting(&self) -> AppResult<Waiting> {

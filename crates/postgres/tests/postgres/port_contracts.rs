@@ -129,6 +129,12 @@ async fn workspace_repository_contract() {
         let found = repository.get(&acme(), &ws_1()).await.unwrap();
         assert_eq!(found, Some(workspace("ws-1")));
         assert_eq!(repository.get(&globex(), &ws_1()).await.unwrap(), None);
+        let found = repository.get_any_tenant(&ws_1()).await.unwrap();
+        assert_eq!(found, Some(workspace("ws-1")));
+        assert_eq!(
+            repository.get_any_tenant(&"none".into()).await.unwrap(),
+            None
+        );
         assert_eq!(repository.list_for_tenant(&acme()).await.unwrap().len(), 1);
 
         let mut renamed = workspace("ws-1");
