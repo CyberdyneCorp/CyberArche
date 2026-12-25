@@ -1,0 +1,166 @@
+{
+  "types": {
+    "workspace": {
+      "relations": {
+        "owner": ["user"],
+        "editor": ["user"],
+        "annotator": ["user"],
+        "commenter": ["user"],
+        "viewer": ["user"]
+      },
+      "permissions": {
+        "read": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"relation": "viewer"}
+        ],
+        "comment": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"}
+        ],
+        "annotate": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"}
+        ],
+        "write": [
+          {"relation": "owner"},
+          {"relation": "editor"}
+        ],
+        "manage": [
+          {"relation": "owner"}
+        ]
+      }
+    },
+    "teamspace": {
+      "relations": {
+        "owner": ["user"],
+        "editor": ["user"],
+        "annotator": ["user"],
+        "commenter": ["user"],
+        "viewer": ["user"],
+        "parent": ["workspace"]
+      },
+      "permissions": {
+        "read": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"relation": "viewer"},
+          {"via": "parent", "permission": "read"}
+        ],
+        "comment": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"via": "parent", "permission": "comment"}
+        ],
+        "annotate": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"via": "parent", "permission": "annotate"}
+        ],
+        "write": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"via": "parent", "permission": "write"}
+        ],
+        "manage": [
+          {"relation": "owner"},
+          {"via": "parent", "permission": "manage"}
+        ]
+      }
+    },
+    "folder": {
+      "relations": {
+        "owner": ["user"],
+        "editor": ["user"],
+        "annotator": ["user"],
+        "commenter": ["user"],
+        "viewer": ["user"],
+        "parent": ["teamspace", "folder"]
+      },
+      "permissions": {
+        "read": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"relation": "viewer"},
+          {"via": "parent", "permission": "read"}
+        ],
+        "comment": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"via": "parent", "permission": "comment"}
+        ],
+        "annotate": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"via": "parent", "permission": "annotate"}
+        ],
+        "write": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"via": "parent", "permission": "write"}
+        ],
+        "manage": [
+          {"relation": "owner"},
+          {"via": "parent", "permission": "manage"}
+        ]
+      }
+    },
+    "document": {
+      "relations": {
+        "owner": ["user"],
+        "editor": ["user"],
+        "annotator": ["user"],
+        "commenter": ["user"],
+        "viewer": ["user"],
+        "parent": ["teamspace", "folder"]
+      },
+      "permissions": {
+        "read": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"relation": "viewer"},
+          {"via": "parent", "permission": "read"}
+        ],
+        "comment": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"via": "parent", "permission": "comment"}
+        ],
+        "annotate": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"via": "parent", "permission": "annotate"}
+        ],
+        "write": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"via": "parent", "permission": "write"}
+        ],
+        "manage": [
+          {"relation": "owner"},
+          {"via": "parent", "permission": "manage"}
+        ]
+      }
+    }
+  }
+}

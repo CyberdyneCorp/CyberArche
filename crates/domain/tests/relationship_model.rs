@@ -1,0 +1,80 @@
+//! The model that is installed in the identity service.
+#![allow(clippy::unwrap_used)]
+
+use cyberarche_domain::relationship_model::RelationshipModel;
+use serde_json::{Value, json};
+
+fn stored() -> Value {
+    let file = include_str!("../../../deploy/pyloros/rebac-model.json");
+    serde_json::from_str(file).unwrap()
+}
+
+fn model(value: Value) -> RelationshipModel {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn the_deployed_model_is_one_that_pyloros_accepts() {
+    assert_eq!(model(stored()).defect(), None);
+}
+
+#[test]
+fn models_that_pyloros_refuses_have_a_defect() {
+    let direct = json!([{"relation": "viewer"}]);
+    let inherited = json!([{"via": "parent", "permission": "read"}]);
+    let with = |relations: Value, read: Value| json!({"types": {"doc": {"relations": relations, "permissions": {"read": read}}}});
+    let organization = json!([{"via": "owner", "permission": "member"}]);
+    let accepted = [
+        with(json!({"viewer": ["user"]}), direct.clone()),
+        with(json!({"parent": ["doc"]}), inherited.clone()),
+        with(json!({"owner": ["organization"]}), organization),
+    ];
+    for accepted in accepted {
+        assert_eq!(model(accepted.clone()).defect(), None, "{accepted}");
+    }
+    let refused = [
+        with(json!({}), direct.clone()),
+        with(json!({"viewer": []}), direct.clone()),
+        with(json!({"viewer": ["doc"]}), direct),
+        with(json!({"parent": ["nothing"]}), inherited.clone()),
+        with(json!({"parent": ["user"]}), inherited.clone()),
+        with(json!({"parent": ["organization"]}), inherited),
+        with(json!({"viewer": ["user"]}), json!([])),
+        json!({"types": {"user": {"relations": {}, "permissions": {}}}}),
+    ];
+    for refused in refused {
+        assert!(model(refused.clone()).defect().is_some(), "{refused}");
+    }
+}
+
+#[test]
+fn the_order_of_subjects_is_no_difference() {
+    let mut other = stored();
+    other["types"]["folder"]["relations"]["parent"] = json!(["folder", "teamspace"]);
+    let (expected, other) = (model(stored()), model(other));
+    assert_eq!(expected.differences(&other), Vec::<String>::new());
+}
+
+#[test]
+fn every_difference_is_named() {
+    let mut other = stored();
+    let types = other["types"].as_object_mut().unwrap();
+    types.remove("workspace");
+    types.insert("group".into(), json!({"relations": {}, "permissions": {}}));
+    let folder = &mut types["folder"];
+    folder["relations"]["parent"] = json!(["folder"]);
+    folder["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("annotate");
+    folder["permissions"]["read"] = json!([{"relation": "viewer"}]);
+    let expected = [
+        "type group is installed but not expected",
+        "type workspace is not installed",
+        "folder: relation parent is different",
+        "folder: permission annotate is not installed",
+        "folder: permission read is different",
+    ];
+    let installed: RelationshipModel = model(other);
+    assert_eq!(model(stored()).differences(&installed), expected);
+}
