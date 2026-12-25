@@ -151,8 +151,11 @@ pub(crate) async fn reachable(
     let not_found = || AppError::not_found("document not found");
     let document = documents.get_any_tenant(id).await?;
     let document = document.ok_or_else(not_found)?;
-    let role = access.document_role(caller, &document).await?;
-    role.map(|_| document).ok_or_else(not_found)
+    let level = access.document_level(caller, &document).await?;
+    match level.reaches(Role::Viewer)? {
+        true => Ok(document),
+        false => Err(not_found()),
+    }
 }
 
 /// The documents found for `ids`, in the order of `ids`.
@@ -327,7 +330,7 @@ impl DocumentUseCases {
         let document = self.live(caller, id).await?;
         let role = self
             .access
-            .require_document(caller, &document, Role::Editor)
+            .require_known_role(caller, &document, Role::Editor)
             .await?;
         let new_parent = parent_id.clone();
         let new_parent = new_parent.filter(|_| parent_id != document.parent_id);
@@ -396,7 +399,7 @@ impl DocumentUseCases {
         let document = self.live(caller, id).await?;
         let role = self
             .access
-            .require_document(caller, &document, Role::Editor)
+            .require_known_role(caller, &document, Role::Editor)
             .await?;
         let to = self
             .placement
@@ -603,7 +606,7 @@ impl DocumentUseCases {
         }
         let role = self
             .access
-            .require_document(caller, &document, Role::Editor)
+            .require_known_role(caller, &document, Role::Editor)
             .await?;
         Ok((document, role))
     }

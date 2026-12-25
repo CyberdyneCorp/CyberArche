@@ -9,15 +9,13 @@ use cyberarche_application::memory::{
     FixedClock, MemoryDocuments, MemoryFolders, MemoryMemberships, MemoryRelationships,
     MemoryShareLinks, MemoryTeamspaces,
 };
-use cyberarche_application::ports::relationships::{
-    Check, Decision, RelationshipBatch, Relationships,
-};
+use cyberarche_application::ports::relationships::{RelationshipBatch, Relationships};
 use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::access_model;
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
-use cyberarche_domain::relationships::{ObjectRef, ObjectType, Permission};
+use cyberarche_domain::relationships::{ObjectRef, ObjectType};
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
 use std::sync::Arc;
 
@@ -47,7 +45,8 @@ const PEOPLE: [&str; 9] = [
 struct Access {
     rows: AccessRows,
     rules: AccessControl,
-    graph: MemoryRelationships,
+    by_graph: AccessControl,
+    graph: Arc<MemoryRelationships>,
 }
 
 impl Access {
@@ -64,7 +63,7 @@ impl Access {
             folders.clone(),
             Arc::new(FixedClock::default()),
         );
-        let graph = MemoryRelationships::default();
+        let graph = Arc::new(MemoryRelationships::default());
         graph.write_model(access_model()).await.unwrap();
         let access = Self {
             rows: AccessRows {
@@ -73,6 +72,7 @@ impl Access {
                 folders,
                 documents,
             },
+            by_graph: rules.clone().decided_by(graph.clone()),
             rules,
             graph,
         };
@@ -189,27 +189,13 @@ impl Access {
         self.graph.write(&batch).await.unwrap();
     }
 
-    /// The role of the strongest permission that the graph gives.
-    async fn graph_role(&self, user: &str, object: impl Into<ObjectRef>) -> Option<Role> {
-        let object = object.into();
-        let checks = Permission::ALL.map(|permission| Check {
-            object: object.clone(),
-            permission,
-        });
-        let decisions = self.graph.check_bulk(&user.into(), &checks).await.unwrap();
-        assert!(!decisions.contains(&Decision::NoAnswer));
-        let allowed = checks.iter().zip(decisions);
-        let allowed = allowed.filter(|(_, decision)| *decision == Decision::Allowed);
-        allowed.map(|(check, _)| check.permission.role()).max()
-    }
-
     /// The people whose role on a folder differs.
     async fn on_folder(&self, folder: &Folder) -> Vec<String> {
         let mut found = Vec::new();
         for user in PEOPLE {
             let caller = CallerContext::new(user, "acme");
             let local = self.rules.folder_role(&caller, folder).await.unwrap();
-            let graph = self.graph_role(user, &folder.id).await;
+            let graph = self.by_graph.folder_role(&caller, folder).await.unwrap();
             found.extend(difference(user, folder.id.as_str(), local, graph));
         }
         found
@@ -220,7 +206,11 @@ impl Access {
         for user in PEOPLE {
             let caller = CallerContext::new(user, "acme");
             let local = self.rules.document_role(&caller, document).await.unwrap();
-            let graph = self.graph_role(user, &document.id).await;
+            let graph = self
+                .by_graph
+                .document_role(&caller, document)
+                .await
+                .unwrap();
             found.extend(difference(user, document.id.as_str(), local, graph));
         }
         found

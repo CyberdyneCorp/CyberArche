@@ -69,10 +69,7 @@ fn document() -> ObjectRef {
 }
 
 fn checks(count: usize) -> Vec<Check> {
-    let check = Check {
-        object: document(),
-        permission: Permission::Read,
-    };
+    let check = Check::on(document(), Permission::Read);
     vec![check; count]
 }
 

@@ -136,8 +136,10 @@ impl Placement {
         let parent = self.documents.get(&caller.tenant_id, id).await?;
         let parent = parent.filter(|parent| !parent.trashed);
         let parent = parent.ok_or_else(missing)?;
-        let role = self.access.document_role(caller, &parent).await?;
-        let role = role.ok_or_else(missing)?;
+        let level = self.access.document_level(caller, &parent).await?;
+        if !level.reaches(Role::Viewer)? {
+            return Err(missing());
+        }
         if parent.workspace_id != *workspace {
             return Err(AppError::validation(
                 "parent document belongs to another workspace",
@@ -149,12 +151,7 @@ impl Placement {
             true => Role::Owner,
             false => Role::Editor,
         };
-        if role < required {
-            return Err(AppError::not_authorized(&format!(
-                "requires {} on the parent document",
-                required.as_str()
-            )));
-        }
+        level.require(required, "the parent document")?;
         Ok(container)
     }
 

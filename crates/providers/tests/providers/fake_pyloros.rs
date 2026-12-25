@@ -151,13 +151,17 @@ async fn check(graph: &MemoryRelationships, body: &Value) -> Response {
         .map(|item| {
             let name = item["permission"].as_str().unwrap();
             assert_eq!(item.as_object().unwrap().len(), 2);
-            Check {
-                object: object(&item["object"]),
-                permission: Permission::ALL
-                    .into_iter()
-                    .find(|permission| permission.as_str() == name)
-                    .unwrap(),
-            }
+            let object = object(&item["object"]);
+            let known = Permission::ALL.into_iter().flat_map(|permission| {
+                let on = Check::on(object.clone(), permission);
+                let inside = Check {
+                    is_inside: true,
+                    ..on.clone()
+                };
+                [on, inside]
+            });
+            let mut known = known.filter(|check| check.permission_name() == name);
+            known.next().unwrap()
         })
         .collect();
     let user = body["user_id"].as_str().unwrap().into();

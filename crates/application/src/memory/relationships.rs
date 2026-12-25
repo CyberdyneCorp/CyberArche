@@ -4,6 +4,7 @@ use crate::ports::relationships::{
 };
 use async_trait::async_trait;
 use cyberarche_domain::ids::UserId;
+use cyberarche_domain::memberships::Role;
 use cyberarche_domain::relationship_model::{Proof, RelationshipModel};
 use cyberarche_domain::relationships::{ObjectRef, Relationship, Subject};
 use parking_lot::Mutex;
@@ -60,6 +61,16 @@ fn accepts(model: &RelationshipModel, relationship: &Relationship) -> bool {
     model.accepts(kind, relationship.relation(), subject)
 }
 
+/// The relationships are ordered by object, and then the users before what it is in.
+fn of_object<'a>(
+    relationships: &'a BTreeSet<Relationship>,
+    object: &ObjectRef,
+) -> impl Iterator<Item = &'a Relationship> {
+    let first = Relationship::role(object.clone(), Role::Viewer, &UserId::from(""));
+    let from_there = relationships.range(first..);
+    from_there.take_while(move |known| known.object == *object)
+}
+
 fn ensure_size(items: usize) -> RelationshipResult<()> {
     if (1..=MAX_ITEMS).contains(&items) {
         return Ok(());
@@ -108,7 +119,7 @@ impl Relationships for MemoryRelationships {
         let model = graph.model.as_ref().ok_or(RelationshipError::NoModel)?;
         let is_known = |check: &Check| {
             let kind = check.object.kind.as_str();
-            model.proofs(kind, check.permission.as_str()).is_some()
+            model.proofs(kind, check.permission_name()).is_some()
         };
         if !checks.iter().all(is_known) {
             let reason = "Unknown object type or permission".to_owned();
@@ -130,11 +141,7 @@ impl Relationships for MemoryRelationships {
 
     async fn of_object(&self, object: &ObjectRef) -> RelationshipResult<BTreeSet<Relationship>> {
         let graph = self.graph.lock();
-        let of_object = graph.relationships.iter();
-        Ok(of_object
-            .filter(|relationship| relationship.object == *object)
-            .cloned()
-            .collect())
+        Ok(of_object(&graph.relationships, object).cloned().collect())
     }
 
     async fn read_model(&self) -> RelationshipResult<Option<RelationshipModel>> {
@@ -195,7 +202,7 @@ impl<'a> Search<'a> {
     }
 
     fn decide(&mut self, check: &'a Check) -> Decision {
-        self.visit_later(&check.object, check.permission.as_str(), 0);
+        self.visit_later(&check.object, check.permission_name(), 0);
         while let Some((object, permission, steps)) = self.next.pop_front() {
             if self.is_proved(object, permission, steps) {
                 return Decision::Allowed;
@@ -250,18 +257,18 @@ impl<'a> Search<'a> {
         let Proof::Direct { relation } = proof else {
             return false;
         };
-        self.relationships.iter().any(|known| {
+        of_object(self.relationships, object).any(|known| {
             let is_user = matches!(&known.subject, Subject::User(_, user) if user == self.user);
-            is_user && known.object == *object && known.relation() == relation
+            is_user && known.relation() == relation
         })
     }
 
     fn related(&self, object: &ObjectRef, relation: &str) -> Vec<&'a ObjectRef> {
-        let related = self.relationships.iter().filter_map(|known| {
+        let related = of_object(self.relationships, object).filter_map(|known| {
             let Subject::Parent(parent) = &known.subject else {
                 return None;
             };
-            (known.object == *object && known.relation() == relation).then_some(parent)
+            (known.relation() == relation).then_some(parent)
         });
         related.collect()
     }

@@ -1,7 +1,7 @@
 //! Highlights and notes on selected text (annotations spec). They are kept beside
 //! the document: nothing here writes to its content or its update log.
 
-use crate::authz::AccessControl;
+use crate::authz::{AccessControl, Level};
 use crate::error::{AppError, AppResult};
 use crate::kernel::CallerContext;
 use crate::ports::annotations::AnnotationRepository;
@@ -120,9 +120,9 @@ impl AnnotationUseCases {
         id: &DocumentId,
         annotation: &str,
     ) -> AppResult<()> {
-        let role = self.require(caller, id, Role::Viewer).await?;
+        let level = self.require(caller, id, Role::Viewer).await?;
         let annotation = self.find(id, annotation).await?;
-        if annotation.author_id != caller.user_id && role < Role::Owner {
+        if annotation.author_id != caller.user_id && !level.reaches(Role::Owner)? {
             return Err(AppError::not_authorized(
                 "only the author or an owner may delete an annotation",
             ));
@@ -162,11 +162,13 @@ impl AnnotationUseCases {
         caller: &CallerContext,
         id: &DocumentId,
         role: Role,
-    ) -> AppResult<Role> {
+    ) -> AppResult<Level> {
         let document = reachable(&*self.documents, &self.access, caller, id).await?;
         if document.trashed {
             return Err(AppError::not_found("document not found"));
         }
-        self.access.require_document(caller, &document, role).await
+        let level = self.access.document_level(caller, &document).await?;
+        level.require(role, "document")?;
+        Ok(level)
     }
 }

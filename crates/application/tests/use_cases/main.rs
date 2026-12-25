@@ -20,6 +20,7 @@ mod documents;
 mod folder_sharing;
 mod folders;
 mod google_workspace;
+mod graph_access;
 mod jobs;
 mod knowledge;
 mod links;

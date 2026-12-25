@@ -31,4 +31,5 @@ zip.workspace = true
 [dev-dependencies]
 cyberarche-crdt.workspace = true
 cyberarche-extraction.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 yrs.workspace = true

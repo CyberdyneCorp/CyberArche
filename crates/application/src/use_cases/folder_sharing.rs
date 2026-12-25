@@ -100,11 +100,9 @@ impl FolderSharingUseCases {
         let shared = granted
             .into_iter()
             .filter(|folder| !is_reached_otherwise(folder));
-        let shared = shared.filter_map(|folder| {
-            let role = above.role(Some(&folder.id))?;
-            Some((folder.clone(), role))
-        });
-        Ok(shared.collect())
+        self.access
+            .visible_folders(caller, shared.cloned().collect())
+            .await
     }
 
     async fn owned(&self, caller: &CallerContext, id: &FolderId) -> AppResult<Folder> {

@@ -133,10 +133,7 @@ async fn a_check_ends_without_an_answer_when_it_is_too_much_work() {
         };
         relationships.write(&batch).await.unwrap();
     }
-    let check = Check {
-        object: document.clone(),
-        permission: Permission::Manage,
-    };
+    let check = Check::on(document.clone(), Permission::Manage);
     let decision = relationships.check(&ana, &check).await;
     assert_eq!(decision, Ok(Decision::NoAnswer));
     let grant = Relationship::role(document, Permission::Manage.role(), &ana);

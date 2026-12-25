@@ -32,7 +32,7 @@ pub(super) fn batch(batch: &RelationshipBatch) -> Value {
 
 pub(super) fn bulk_check(user: &UserId, checks: &[Check]) -> Value {
     let checks = checks.iter().map(
-        |check| json!({"object": object(&check.object), "permission": check.permission.as_str()}),
+        |check| json!({"object": object(&check.object), "permission": check.permission_name()}),
     );
     json!({"user_id": user.as_str(), "checks": checks.collect::<Vec<_>>()})
 }

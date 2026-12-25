@@ -47,10 +47,7 @@ fn new(kind: ObjectType) -> ObjectRef {
 }
 
 fn check(object: &ObjectRef, permission: Permission) -> Check {
-    Check {
-        object: object.clone(),
-        permission,
-    }
+    Check::on(object.clone(), permission)
 }
 
 impl Graph {
