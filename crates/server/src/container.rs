@@ -181,7 +181,7 @@ impl Container {
     }
 }
 
-fn failure(error: AppError) -> anyhow::Error {
+pub(crate) fn failure(error: AppError) -> anyhow::Error {
     match error {
         AppError::Domain(error) => anyhow!(error.to_string()),
         AppError::Internal(error) => error,

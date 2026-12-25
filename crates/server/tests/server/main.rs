@@ -10,6 +10,7 @@ mod support;
 mod upstream;
 
 mod access_queries;
+mod access_setup;
 mod agent;
 mod agent_persona;
 mod agent_skills;

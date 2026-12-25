@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use cyberarche_server::{
-    Container, Environment, Overrides, Settings, api, mcp, serve, start_schedulers, work,
+    Container, Environment, Overrides, Settings, access_setup, api, mcp, serve, start_schedulers,
+    work,
 };
 use std::io::{IsTerminal, stderr};
 use std::time::Duration;
@@ -15,7 +16,10 @@ commands:
   mcp           serve the MCP tools
   workers       run queued jobs
   migrate       bring the database up to date
-  health <url>  fail unless the URL answers with success";
+  health <url>  fail unless the URL answers with success
+  access setup [--check]
+                install the relationship model in the identity service, or only
+                check it and the permissions of the service client";
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -37,6 +41,8 @@ async fn main() -> Result<()> {
         ["workers"] => run_workers().await,
         ["migrate"] => migrate().await,
         ["health", url] => health(url).await,
+        ["access", "setup"] => set_up_access(Setup::Install).await,
+        ["access", "setup", "--check"] => set_up_access(Setup::Check).await,
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -118,5 +124,26 @@ async fn health(url: &str) -> Result<()> {
     let http = cyberarche_providers::client(HEALTH_TIMEOUT);
     let http = http.map_err(|error| anyhow::anyhow!("{error:#}"))?;
     http.get(url).send().await?.error_for_status()?;
+    Ok(())
+}
+
+enum Setup {
+    Install,
+    Check,
+}
+
+async fn set_up_access(setup: Setup) -> Result<()> {
+    let access = access_setup(&Settings::load()?)?;
+    let problems = match setup {
+        Setup::Install => access.install().await,
+        Setup::Check => access.check().await,
+    };
+    for problem in &problems {
+        println!("{problem}");
+    }
+    if !problems.is_empty() {
+        bail!("relationships are not ready");
+    }
+    println!("relationships are ready");
     Ok(())
 }
