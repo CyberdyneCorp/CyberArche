@@ -119,19 +119,27 @@ fn a_folder_grant_is_a_role_on_the_folder() {
         granted_by: "owner".into(),
         granted_at: AT,
     };
-    let expected = ["folder:f#commenter@user:ana", "folder:f#parent@teamspace:t"];
+    let expected = [
+        "folder:f#commenter@user:ana",
+        "folder:f#teamspace@teamspace:t",
+    ];
     assert_are(
         &of_folder(&folder("f", Some("t"), None), &[grant]),
         &expected,
     );
 }
 
+/// Each on its own, because the folder may be in one of another teamspace.
 #[test]
-fn a_folder_is_in_its_folder_or_else_in_its_teamspace() {
-    let nested = folder("f", Some("t"), Some("above"));
-    assert_are(&of_folder(&nested, &[]), &["folder:f#parent@folder:above"]);
+fn a_folder_is_in_its_folder_and_in_its_teamspace() {
     let top = folder("f", Some("t"), None);
-    assert_are(&of_folder(&top, &[]), &["folder:f#parent@teamspace:t"]);
+    assert_are(&of_folder(&top, &[]), &["folder:f#teamspace@teamspace:t"]);
+    let nested = folder("f", Some("t"), Some("above"));
+    let expected = [
+        "folder:f#parent@folder:above",
+        "folder:f#teamspace@teamspace:t",
+    ];
+    assert_are(&of_folder(&nested, &[]), &expected);
 }
 
 #[test]
@@ -153,56 +161,43 @@ fn a_document_grant_is_a_role_on_the_document() {
     };
     let expected = [
         "document:d#viewer@user:ana",
-        "document:d#parent@teamspace:t",
+        "document:d#teamspace@teamspace:t",
     ];
     let document = document(Some("t"), None);
-    assert_are(&of_document(&document, None, &[grant]), &expected);
+    assert_are(&of_document(&document, &[grant]), &expected);
 }
 
 /// The document above it, its parent in the tree, gives nothing.
 #[test]
-fn a_document_is_in_its_folder_or_else_in_its_teamspace() {
-    let in_folder = document(Some("t"), Some("f"));
-    let around = folder("f", Some("t"), None);
-    let expected = ["document:d#parent@folder:f"];
-    assert_are(&of_document(&in_folder, Some(&around), &[]), &expected);
-    let expected = ["document:d#parent@teamspace:t"];
-    assert_are(
-        &of_document(&document(Some("t"), None), None, &[]),
-        &expected,
-    );
-}
-
-#[test]
-fn a_document_of_another_teamspace_than_its_folder_is_in_both() {
-    let document = document(Some("t"), Some("f"));
+fn a_document_is_in_its_folder_and_in_its_teamspace() {
+    let top = document(Some("t"), None);
+    let expected = ["document:d#teamspace@teamspace:t"];
+    assert_are(&of_document(&top, &[]), &expected);
+    let filed = document(Some("t"), Some("f"));
     let expected = [
         "document:d#parent@folder:f",
-        "document:d#parent@teamspace:t",
+        "document:d#teamspace@teamspace:t",
     ];
-    for around in [folder("f", Some("other"), None), folder("f", None, None)] {
-        assert_are(&of_document(&document, Some(&around), &[]), &expected);
-    }
+    assert_are(&of_document(&filed, &[]), &expected);
 }
 
 #[test]
 fn a_private_document_belongs_to_its_owner_and_not_to_its_author() {
     let expected = ["document:d#owner@user:owner"];
-    assert_are(&of_document(&document(None, None), None, &[]), &expected);
-    let around = folder("f", None, None);
+    assert_are(&of_document(&document(None, None), &[]), &expected);
     let expected = ["document:d#owner@user:owner", "document:d#parent@folder:f"];
     let filed = document(None, Some("f"));
-    assert_are(&of_document(&filed, Some(&around), &[]), &expected);
+    assert_are(&of_document(&filed, &[]), &expected);
 }
 
 #[test]
 fn relationships_can_be_read_back_from_their_names() {
     let object = ObjectRef::new(ObjectType::Folder, "f");
-    let above = ObjectRef::new(ObjectType::Teamspace, "t");
     let ana = UserId::from("ana");
     let role = Relationship::role(object.clone(), Role::Annotator, &ana);
-    let parent = Relationship::parent(object.clone(), above);
-    for known in [role, parent] {
+    let place = |kind| Relationship::parent(object.clone(), ObjectRef::new(kind, "p"));
+    let places = [place(ObjectType::Folder), place(ObjectType::Teamspace)];
+    for known in [role].into_iter().chain(places) {
         let read = Relationship::parse(object.clone(), known.relation(), known.subject());
         assert_eq!(read, Some(known));
     }
@@ -211,6 +206,8 @@ fn relationships_can_be_read_back_from_their_names() {
         ("viewer", ("folder", "f")),
         ("guest", ("user", "ana")),
         ("parent", ("organization", "o")),
+        ("parent", ("teamspace", "t")),
+        ("teamspace", ("folder", "f")),
     ];
     for (relation, subject) in unknown {
         assert_eq!(Relationship::parse(object.clone(), relation, subject), None);

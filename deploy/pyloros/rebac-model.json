@@ -85,7 +85,8 @@
         "annotator": ["user"],
         "commenter": ["user"],
         "viewer": ["user"],
-        "parent": ["teamspace", "folder"]
+        "parent": ["folder"],
+        "teamspace": ["teamspace"]
       },
       "permissions": {
         "read": [
@@ -94,29 +95,64 @@
           {"relation": "annotator"},
           {"relation": "commenter"},
           {"relation": "viewer"},
-          {"via": "parent", "permission": "read"}
+          {"via": "parent", "permission": "read_inside"},
+          {"via": "teamspace", "permission": "read"}
         ],
         "comment": [
           {"relation": "owner"},
           {"relation": "editor"},
           {"relation": "annotator"},
           {"relation": "commenter"},
-          {"via": "parent", "permission": "comment"}
+          {"via": "parent", "permission": "comment_inside"},
+          {"via": "teamspace", "permission": "comment"}
         ],
         "annotate": [
           {"relation": "owner"},
           {"relation": "editor"},
           {"relation": "annotator"},
-          {"via": "parent", "permission": "annotate"}
+          {"via": "parent", "permission": "annotate_inside"},
+          {"via": "teamspace", "permission": "annotate"}
         ],
         "write": [
           {"relation": "owner"},
           {"relation": "editor"},
-          {"via": "parent", "permission": "write"}
+          {"via": "parent", "permission": "write_inside"},
+          {"via": "teamspace", "permission": "write"}
         ],
         "manage": [
           {"relation": "owner"},
-          {"via": "parent", "permission": "manage"}
+          {"via": "parent", "permission": "manage_inside"},
+          {"via": "teamspace", "permission": "manage"}
+        ],
+        "read_inside": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"relation": "viewer"},
+          {"via": "parent", "permission": "read_inside"}
+        ],
+        "comment_inside": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"relation": "commenter"},
+          {"via": "parent", "permission": "comment_inside"}
+        ],
+        "annotate_inside": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"relation": "annotator"},
+          {"via": "parent", "permission": "annotate_inside"}
+        ],
+        "write_inside": [
+          {"relation": "owner"},
+          {"relation": "editor"},
+          {"via": "parent", "permission": "write_inside"}
+        ],
+        "manage_inside": [
+          {"relation": "owner"},
+          {"via": "parent", "permission": "manage_inside"}
         ]
       }
     },
@@ -127,7 +163,8 @@
         "annotator": ["user"],
         "commenter": ["user"],
         "viewer": ["user"],
-        "parent": ["teamspace", "folder"]
+        "parent": ["folder"],
+        "teamspace": ["teamspace"]
       },
       "permissions": {
         "read": [
@@ -136,29 +173,34 @@
           {"relation": "annotator"},
           {"relation": "commenter"},
           {"relation": "viewer"},
-          {"via": "parent", "permission": "read"}
+          {"via": "parent", "permission": "read_inside"},
+          {"via": "teamspace", "permission": "read"}
         ],
         "comment": [
           {"relation": "owner"},
           {"relation": "editor"},
           {"relation": "annotator"},
           {"relation": "commenter"},
-          {"via": "parent", "permission": "comment"}
+          {"via": "parent", "permission": "comment_inside"},
+          {"via": "teamspace", "permission": "comment"}
         ],
         "annotate": [
           {"relation": "owner"},
           {"relation": "editor"},
           {"relation": "annotator"},
-          {"via": "parent", "permission": "annotate"}
+          {"via": "parent", "permission": "annotate_inside"},
+          {"via": "teamspace", "permission": "annotate"}
         ],
         "write": [
           {"relation": "owner"},
           {"relation": "editor"},
-          {"via": "parent", "permission": "write"}
+          {"via": "parent", "permission": "write_inside"},
+          {"via": "teamspace", "permission": "write"}
         ],
         "manage": [
           {"relation": "owner"},
-          {"via": "parent", "permission": "manage"}
+          {"via": "parent", "permission": "manage_inside"},
+          {"via": "teamspace", "permission": "manage"}
         ]
       }
     }

@@ -18,6 +18,18 @@ local rules.
 - **WHEN** the user's level on the document is decided
 - **THEN** it SHALL be `annotator`
 
+#### Scenario: A private document in a folder of a teamspace
+- **GIVEN** a private document that is in a folder of a teamspace
+- **WHEN** the level of a member of that teamspace on the document is decided
+- **THEN** access SHALL be denied, unless the document or a folder above it is shared
+  with them
+
+#### Scenario: A folder in a folder of another teamspace
+- **GIVEN** a folder of teamspace A that is in a folder of teamspace B
+- **WHEN** the level on the inner folder is decided
+- **THEN** members of A SHALL have their role there
+- **AND** members of only B SHALL have none
+
 #### Scenario: An expired link
 - **GIVEN** a user whose only access is an opened link
 - **WHEN** the link expires

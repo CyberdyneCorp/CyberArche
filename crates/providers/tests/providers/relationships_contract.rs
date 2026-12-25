@@ -193,43 +193,80 @@ async fn a_role_has_its_permissions_and_those_of_weaker_ones(graph: &Graph) {
     graph.delete(&written).await;
 }
 
-/// The longest path there is: 10 folders, their teamspace and its workspace.
-async fn a_role_reaches_everything_inside(graph: &Graph) {
+/// The longest path there is: 10 folders.
+async fn a_role_on_a_folder_reaches_everything_inside(graph: &Graph) {
     let [ana, _] = &graph.users;
-    let workspace = new(ObjectType::Workspace);
-    let mut path = vec![workspace.clone(), new(ObjectType::Teamspace)];
-    path.extend((0..10).map(|_| new(ObjectType::Folder)));
+    let mut path: Vec<_> = (0..10).map(|_| new(ObjectType::Folder)).collect();
     path.push(new(ObjectType::Document));
     let parents = path
         .windows(2)
         .map(|pair| Relationship::parent(pair[1].clone(), pair[0].clone()));
     let mut written: Vec<_> = parents.collect();
-    let role = Relationship::role(workspace.clone(), Role::Annotator, ana);
-    written.push(role.clone());
-    graph.write(&written).await;
     let document = path.last().unwrap();
+    let role = Relationship::role(path[0].clone(), Role::Annotator, ana);
+    graph.write(&written).await;
+    graph.write(from_ref(&role)).await;
     graph
         .assert(ana, document, Permission::Annotate, Decision::Allowed)
         .await;
     graph
         .assert(ana, document, Permission::Write, Decision::Denied)
         .await;
-
-    graph.delete(from_ref(&role)).await;
+    graph.delete(&[role]).await;
     graph
         .assert(ana, document, Permission::Read, Decision::Denied)
         .await;
 
     // A role further down does not reach up.
-    let below = Relationship::role(path[3].clone(), Role::Owner, ana);
+    let below = Relationship::role(path[1].clone(), Role::Owner, ana);
     graph.write(from_ref(&below)).await;
     graph
         .assert(ana, document, Permission::Manage, Decision::Allowed)
         .await;
     graph
-        .assert(ana, &path[2], Permission::Read, Decision::Denied)
+        .assert(ana, &path[0], Permission::Read, Decision::Denied)
         .await;
-    graph.delete(&[below]).await;
+    written.push(below);
+    graph.delete(&written).await;
+}
+
+/// Roles on a workspace and a teamspace count for what is in the teamspace itself, not for
+/// what is only in a folder there.
+async fn a_role_on_a_teamspace_does_not_pass_through_folders(graph: &Graph) {
+    let [ana, bo] = &graph.users;
+    let (workspace, teamspace) = (new(ObjectType::Workspace), new(ObjectType::Teamspace));
+    let (outer, inner) = (new(ObjectType::Folder), new(ObjectType::Folder));
+    let document = new(ObjectType::Document);
+    let written = [
+        Relationship::parent(teamspace.clone(), workspace.clone()),
+        Relationship::parent(outer.clone(), teamspace.clone()),
+        Relationship::parent(inner.clone(), outer.clone()),
+        Relationship::parent(document.clone(), inner.clone()),
+        Relationship::role(workspace, Role::Annotator, ana),
+        Relationship::role(teamspace.clone(), Role::Editor, bo),
+    ];
+    graph.write(&written).await;
+    for (user, allowed, denied) in [
+        (ana, Permission::Annotate, Permission::Write),
+        (bo, Permission::Write, Permission::Manage),
+    ] {
+        graph.assert(user, &outer, allowed, Decision::Allowed).await;
+        graph.assert(user, &outer, denied, Decision::Denied).await;
+        for object in [&inner, &document] {
+            graph
+                .assert(user, object, Permission::Read, Decision::Denied)
+                .await;
+        }
+    }
+    let there = Relationship::parent(document.clone(), teamspace);
+    graph.write(from_ref(&there)).await;
+    graph
+        .assert(ana, &document, Permission::Annotate, Decision::Allowed)
+        .await;
+    graph
+        .assert(bo, &document, Permission::Write, Decision::Allowed)
+        .await;
+    graph.delete(&[there]).await;
     graph.delete(&written).await;
 }
 
@@ -405,7 +442,8 @@ async fn a_model_must_fit_what_is_stored(graph: &Graph) {
 async fn check_contract(graph: &Graph) {
     the_model_reads_back_as_installed(graph).await;
     a_role_has_its_permissions_and_those_of_weaker_ones(graph).await;
-    a_role_reaches_everything_inside(graph).await;
+    a_role_on_a_folder_reaches_everything_inside(graph).await;
+    a_role_on_a_teamspace_does_not_pass_through_folders(graph).await;
     an_object_in_two_others_gets_the_roles_of_both(graph).await;
     beyond_16_steps_there_is_no_answer(graph).await;
     a_cycle_ends(graph).await;

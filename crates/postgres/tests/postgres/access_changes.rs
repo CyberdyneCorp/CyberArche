@@ -198,10 +198,11 @@ async fn folders_are_queued_when_their_place_or_owner_changes() {
             "UPDATE folders SET owner_id = NULL, created_by = 'bob' WHERE id = 'own'",
             &[],
         ),
-        // Its document is in another teamspace now, and needs that one as a parent.
+        // Nothing is looked up for what is inside, which would read all documents once
+        // for each folder of a move.
         (
             "UPDATE folders SET teamspace_id = 'ts-2' WHERE id = 'sub'",
-            &["document d-sub", "folder sub"],
+            &["folder sub"],
         ),
         (
             "DELETE FROM folders WHERE id = 'own'",

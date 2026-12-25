@@ -49,9 +49,13 @@ fn models_that_pyloros_refuses_have_a_defect() {
 
 #[test]
 fn the_order_of_subjects_is_no_difference() {
-    let mut other = stored();
-    other["types"]["folder"]["relations"]["parent"] = json!(["folder", "teamspace"]);
-    let (expected, other) = (model(stored()), model(other));
+    let with = |subjects| {
+        let mut changed = stored();
+        changed["types"]["folder"]["relations"]["parent"] = subjects;
+        model(changed)
+    };
+    let expected = with(json!(["folder", "teamspace"]));
+    let other = with(json!(["teamspace", "folder"]));
     assert_eq!(expected.differences(&other), Vec::<String>::new());
 }
 
@@ -62,7 +66,7 @@ fn every_difference_is_named() {
     types.remove("workspace");
     types.insert("group".into(), json!({"relations": {}, "permissions": {}}));
     let folder = &mut types["folder"];
-    folder["relations"]["parent"] = json!(["folder"]);
+    folder["relations"]["parent"] = json!(["teamspace"]);
     folder["permissions"]
         .as_object_mut()
         .unwrap()

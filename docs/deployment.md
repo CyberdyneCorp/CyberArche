@@ -355,7 +355,7 @@ folders until the new version is back, when the grants apply again.
 
 ## Migration `0027`: queue of access changes
 
-It adds the tables `access_changes` and `access_delivered`, three functions and the
+It adds the tables `access_changes` and `access_delivered`, two functions and the
 triggers described under "Keeping the relationships up to date". It changes no rows. The
 triggers need a short lock on seven tables, so it waits for running transactions.
 
@@ -368,8 +368,7 @@ If the triggers themselves cause trouble, remove them, with any version running:
 
 ```sql
 BEGIN;
-DROP FUNCTION queue_access_of_row(), queue_access_in_folder(),
-    queue_access_changes(TEXT, TEXT[]) CASCADE;
+DROP FUNCTION queue_access_of_row(), queue_access_changes(TEXT, TEXT[]) CASCADE;
 DROP TABLE access_changes, access_delivered;
 DELETE FROM schema_migrations WHERE name = '0027_access_changes.sql';
 COMMIT;

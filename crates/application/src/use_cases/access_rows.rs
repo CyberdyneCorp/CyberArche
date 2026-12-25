@@ -5,7 +5,6 @@ use crate::error::AppResult;
 use crate::ports::folders::FolderRepository;
 use crate::ports::repositories::{DocumentRepository, MembershipRepository};
 use crate::ports::teamspaces::TeamspaceRepository;
-use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, UserId, WorkspaceId};
 use cyberarche_domain::relationships::{
     ObjectRef, ObjectType, Relationship, Subject, of_document, of_folder, of_teamspace,
@@ -61,12 +60,8 @@ impl AccessRows {
         let Some(document) = self.documents.get_any_tenant(id).await? else {
             return Ok(BTreeSet::new());
         };
-        let folder: Option<Folder> = match &document.folder_id {
-            Some(folder) => self.folders.get_any_tenant(folder).await?,
-            None => None,
-        };
         let grants = self.memberships.list_document_grants(id).await?;
-        Ok(of_document(&document, folder.as_ref(), &grants))
+        Ok(of_document(&document, &grants))
     }
 }
 

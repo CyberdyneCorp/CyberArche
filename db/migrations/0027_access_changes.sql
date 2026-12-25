@@ -65,18 +65,6 @@ BEGIN
 END;
 $$;
 
--- A document has its teamspace as a second parent while its folder is in another one.
-CREATE FUNCTION queue_access_in_folder() RETURNS trigger
-LANGUAGE plpgsql AS $$
-BEGIN
-    PERFORM queue_access_changes('document', ARRAY(
-        SELECT id FROM documents
-        WHERE folder_id = NEW.id AND teamspace_id IN (OLD.teamspace_id, NEW.teamspace_id)
-    ));
-    RETURN NULL;
-END;
-$$;
-
 CREATE TRIGGER queue_access AFTER INSERT OR UPDATE OR DELETE ON workspace_memberships
     FOR EACH ROW EXECUTE FUNCTION queue_access_of_row('workspace', 'workspace_id');
 CREATE TRIGGER queue_access AFTER INSERT OR UPDATE OR DELETE ON teamspace_memberships
@@ -101,10 +89,6 @@ CREATE TRIGGER queue_moved_access AFTER UPDATE ON folders
         IS DISTINCT FROM
         (NEW.parent_folder_id, NEW.teamspace_id, COALESCE(NEW.owner_id, NEW.created_by)))
     EXECUTE FUNCTION queue_access_of_row('folder', 'id');
-CREATE TRIGGER queue_access_inside AFTER UPDATE ON folders
-    FOR EACH ROW
-    WHEN (OLD.teamspace_id IS DISTINCT FROM NEW.teamspace_id)
-    EXECUTE FUNCTION queue_access_in_folder();
 
 CREATE TRIGGER queue_access AFTER INSERT OR DELETE ON documents
     FOR EACH ROW EXECUTE FUNCTION queue_access_of_row('document', 'id');

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 
 pub const USER: &str = "user";
 pub const PARENT: &str = "parent";
+pub const TEAMSPACE: &str = "teamspace";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ObjectType {
@@ -30,7 +31,7 @@ impl ObjectType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Workspace => "workspace",
-            Self::Teamspace => "teamspace",
+            Self::Teamspace => TEAMSPACE,
             Self::Folder => "folder",
             Self::Document => "document",
         }
@@ -117,7 +118,8 @@ impl Permission {
 pub enum Subject {
     /// Someone who has a role on it.
     User(Role, UserId),
-    /// What it is in, whose roles also count for it.
+    /// What it is in. All roles on a workspace or teamspace also count for it, but of
+    /// a folder only those on that folder and the ones above.
     Parent(ObjectRef),
 }
 
@@ -146,6 +148,7 @@ impl Relationship {
     pub fn relation(&self) -> &'static str {
         match &self.subject {
             Subject::User(role, _) => role.as_str(),
+            Subject::Parent(parent) if parent.kind == ObjectType::Teamspace => TEAMSPACE,
             Subject::Parent(_) => PARENT,
         }
     }
@@ -161,12 +164,12 @@ impl Relationship {
     /// `None` for a relation and a type of subject that do not go together.
     pub fn parse(object: ObjectRef, relation: &str, subject: (&str, &str)) -> Option<Self> {
         let (kind, id) = subject;
-        let subject = match (kind, relation) {
-            (USER, _) => Subject::User(Role::parse(relation)?, id.into()),
-            (_, PARENT) => Subject::Parent(ObjectRef::new(ObjectType::parse(kind)?, id)),
-            _ => return None,
+        let subject = match kind {
+            USER => Subject::User(Role::parse(relation)?, id.into()),
+            _ => Subject::Parent(ObjectRef::new(ObjectType::parse(kind)?, id)),
         };
-        Some(Self { object, subject })
+        let read = Self { object, subject };
+        (read.relation() == relation).then_some(read)
     }
 }
 
@@ -178,6 +181,18 @@ fn roles<'a>(
     members
         .map(|(role, user)| Relationship::role(object.clone(), role, user))
         .collect()
+}
+
+/// What a folder or document is in. Its folder does not lead to its teamspace, because
+/// items may be in a folder of another one (`db/reports/misplaced_items.sql`).
+fn places(
+    object: &ObjectRef,
+    folder: Option<&FolderId>,
+    teamspace: Option<&TeamspaceId>,
+) -> impl Iterator<Item = Relationship> {
+    let folder = folder.map(|folder| Relationship::parent(object.clone(), folder));
+    let teamspace = teamspace.map(|teamspace| Relationship::parent(object.clone(), teamspace));
+    folder.into_iter().chain(teamspace)
 }
 
 pub fn of_workspace(
@@ -204,28 +219,17 @@ pub fn of_folder(folder: &Folder, grants: &[FolderGrant]) -> BTreeSet<Relationsh
     let owner = folder.private_owner().map(|owner| (Role::Owner, owner));
     let grants = grants.iter().map(|grant| (grant.role, &grant.user_id));
     let mut all = roles(&object, grants.chain(owner));
-    let teamspace = || folder.teamspace_id.as_ref().map(ObjectRef::from);
-    let parent = folder.parent_folder_id.as_ref().map(ObjectRef::from);
-    let parent = parent.or_else(teamspace);
-    all.extend(parent.map(|parent| Relationship::parent(object, parent)));
+    let (above, teamspace) = (&folder.parent_folder_id, &folder.teamspace_id);
+    all.extend(places(&object, above.as_ref(), teamspace.as_ref()));
     all
 }
 
-/// `folder` is the one that the document is in.
-pub fn of_document(
-    document: &Document,
-    folder: Option<&Folder>,
-    grants: &[DocumentGrant],
-) -> BTreeSet<Relationship> {
+pub fn of_document(document: &Document, grants: &[DocumentGrant]) -> BTreeSet<Relationship> {
     let object = ObjectRef::from(&document.id);
     let owner = document.private_owner().map(|owner| (Role::Owner, owner));
     let grants = grants.iter().map(|grant| (grant.role, &grant.user_id));
     let mut all = roles(&object, grants.chain(owner));
-    // The folder leads to its own teamspace, which old rows may not share.
-    let leads_there = folder.is_some_and(|folder| folder.teamspace_id == document.teamspace_id);
-    let teamspace = document.teamspace_id.as_ref().filter(|_| !leads_there);
-    let parents = document.folder_id.as_ref().map(ObjectRef::from);
-    let parents = parents.into_iter().chain(teamspace.map(ObjectRef::from));
-    all.extend(parents.map(|parent| Relationship::parent(object.clone(), parent)));
+    let (folder, teamspace) = (&document.folder_id, &document.teamspace_id);
+    all.extend(places(&object, folder.as_ref(), teamspace.as_ref()));
     all
 }

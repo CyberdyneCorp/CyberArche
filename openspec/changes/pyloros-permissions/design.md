@@ -39,41 +39,52 @@ rules, which allow a simpler and safer path.
 
 `deploy/pyloros/rebac-model.json`:
 
-| Type | Relations | `parent` may be |
-| --- | --- | --- |
-| `workspace` | `owner`, `editor`, `annotator`, `commenter`, `viewer` | none |
-| `teamspace` | the same | `workspace` |
-| `folder` | the same | `teamspace`, `folder` |
-| `document` | the same | `teamspace`, `folder` |
+| Type | Roles | `parent` is a | `teamspace` is a |
+| --- | --- | --- | --- |
+| `workspace` | `owner`, `editor`, `annotator`, `commenter`, `viewer` | | |
+| `teamspace` | the same | `workspace` | |
+| `folder` | the same | `folder` | `teamspace` |
+| `document` | the same | `folder` | `teamspace` |
 
 Each type has the permissions `read`, `comment`, `annotate`, `write`, `manage`. A
-permission is proved by its own role, by any stronger role, or by the same
-permission on the parent:
+permission is proved by its own role, by any stronger role, or by what the item is in:
 
 ```json
 "annotate": [
   {"relation": "owner"}, {"relation": "editor"}, {"relation": "annotator"},
-  {"via": "parent", "permission": "annotate"}
+  {"via": "parent", "permission": "annotate_inside"},
+  {"via": "teamspace", "permission": "annotate"}
 ]
 ```
 
-`workspace` has no `via` proofs. All five permissions exist on all types, because
-Pyloros needs the permission on everything a `parent` can point to.
+`workspace` has no `via` proofs, and `teamspace` asks its workspace for the same
+permission.
+
+**What a folder passes on.** A folder also has `read_inside` to `manage_inside`: what it
+gives on everything inside it. They are proved by the roles on the folder, its private
+owner included, and by the same permission on the folder above, but not by its teamspace.
+The local rules work the same way: grants reach down through folders, while the roles of a
+teamspace and its workspace count only for the items that are in it themselves.
+
+This matters for items in a folder of another teamspace or owner, which exist from before
+places were checked (`db/reports/misplaced_items.sql`). If a folder passed on the roles of
+its teamspace, those people could read a colleague's private document in it. A folder
+nested in one of another teamspace would lose its own members.
 
 | Row | Relationship |
 | --- | --- |
 | `workspace_memberships`, `teamspace_memberships`, `folder_grants`, `document_grants` | user is `<role>` of the object |
 | teamspace | `parent` its workspace |
-| folder | `parent` its folder, otherwise its teamspace |
-| document | `parent` its folder, otherwise its teamspace |
-| document whose teamspace differs from its folder's | `parent` both |
+| folder or document in a folder | `parent` that folder |
+| folder or document in a teamspace | `teamspace` that teamspace, also when it is in a folder |
 | private folder or document | its owner (`owner_id`) is `owner` |
 
-A private item in no folder has no parent, so a workspace role does not reach it.
-Object ids are CyberArche's own. They are never reused.
+So the relationships of an object follow from its own row and its own grants alone. A
+private item has no `teamspace`, so a workspace role does not reach it. Object ids are
+CyberArche's own. They are never reused.
 
-The longest path, a document 10 folders deep to a person of the workspace, has 13
-relationships. Folders deeper than 10 from before the limit must be gone before
+The longest path, a document 10 folders deep to a person with a grant on the outermost
+folder, has 11 relationships. Folders deeper than 10 from before the limit must be gone before
 switching (the check in D-8 fails otherwise).
 
 ### D-2: What stays in CyberArche
@@ -119,9 +130,8 @@ CREATE TABLE access_delivered (
 Triggers on the four grant and membership tables and on `teamspaces`, `folders`
 and `documents` add or bump the object's row, in the transaction of the change.
 On `documents` and `folders` only insert, delete and changes of folder, teamspace
-or owner count, so saving a title or trashing queues nothing. A folder that changes its
-teamspace also queues the documents in it that were or are in the same one, because
-their second `parent` depends on it.
+or owner count, so saving a title or trashing queues nothing. No trigger looks at other
+rows, so a change of many rows stays about as fast as without them.
 
 The relay handles one object at a time:
 
@@ -184,7 +194,8 @@ only when something is queued.
 
 - For one document, one bulk call with the five permissions gives the role.
 - To filter a list, only the needed permission is asked. First the distinct
-  containers of the list. A document in a permitted container needs no question of
+  containers of the list: teamspaces for the permission itself, folders for the one that
+  ends in `_inside`. A document in a permitted container needs no question of
   its own. Of the rest, only private documents of the caller and documents with a
   grant to the caller are asked, which CyberArche knows from its rows. All others
   have no relationship that could give access.
@@ -193,7 +204,7 @@ only when something is queued.
   more than 10,000 objects.
 - Timeouts: 1 s for a call, 3 s for all checks of a request.
 
-A list of 200 documents in 10 folders costs one call.
+A list of 200 documents in 10 folders of one teamspace costs one call.
 
 ### D-6: Cache
 
@@ -320,9 +331,8 @@ compares both evaluators.
   a note in `docs/deployment.md`.
 - [A long outage grows the queue] → at most one row per object.
 - [A backlog of one large move: thousands of documents] → only a change of
-  teamspace or owner queues the contents, and a document in a folder of a teamspace
-  keeps the same relationships, so most entries need no call. The relay may combine
-  the others in batches of 100.
+  teamspace or owner queues the contents. Each document then needs a call, because it has
+  its own relationship to the teamspace. The relay may combine them in batches of 100.
 
 ## Migration Plan
 
