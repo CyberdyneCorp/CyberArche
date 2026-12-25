@@ -17,7 +17,7 @@ pub use directory::CyberdyneDirectory;
 pub use gateway::CyberdyneGateway;
 pub use iam::IamAuthorization;
 pub use relationships::{PylorosRelationships, RelationshipLimits};
-pub use service_tokens::{ClientCredentials, StaticToken};
+pub use service_tokens::{ClientCredentials, SharedCredentials, StaticToken};
 pub use verifier::JwksTokenVerifier;
 
 #[derive(Clone)]

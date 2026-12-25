@@ -9,7 +9,7 @@ use cyberarche_application::ports::identity::{
 };
 use cyberarche_domain::DomainError;
 use cyberarche_providers::{
-    AuthConfig, ClientCredentials, IamAuthorization, JwksTokenVerifier, StaticToken,
+    AuthConfig, IamAuthorization, JwksTokenVerifier, SharedCredentials, StaticToken,
 };
 use jsonwebtoken::jwk::Jwk;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -221,7 +221,7 @@ async fn opaque_token_uses_introspection() {
     let token = json!({"access_token": "svc-token", "expires_in": 300});
     let introspection = json!({"active": true, "sub": "svc-user", "scope": "docs.read"});
     let provider = Provider::with_answers(token, introspection).await;
-    let credentials = Arc::new(ClientCredentials::new(&provider.config, http()).unwrap());
+    let credentials = Arc::new(SharedCredentials::new(&provider.config, http()).unwrap());
     let verifier = JwksTokenVerifier::new(&provider.config, http(), Some(credentials)).unwrap();
 
     let claims = verifier.verify("opaque-token-no-dots").await.unwrap();
@@ -245,7 +245,7 @@ async fn inactive_or_unverifiable_opaque_tokens_are_rejected() {
 async fn client_credentials_token_is_cached() {
     let token = json!({"access_token": "svc-token", "expires_in": 3600});
     let provider = Provider::with_answers(token, json!({})).await;
-    let credentials = ClientCredentials::new(&provider.config, http()).unwrap();
+    let credentials = SharedCredentials::new(&provider.config, http()).unwrap();
     for _ in 0..2 {
         assert_eq!(credentials.service_token().await.unwrap(), "svc-token");
     }
@@ -261,11 +261,59 @@ async fn client_credentials_token_is_cached() {
 async fn a_service_token_is_replaced_shortly_before_it_expires() {
     let token = json!({"access_token": "svc-token", "expires_in": 29});
     let provider = Provider::with_answers(token, json!({})).await;
-    let credentials = ClientCredentials::new(&provider.config, http()).unwrap();
+    let credentials = SharedCredentials::new(&provider.config, http()).unwrap();
     for _ in 0..2 {
         credentials.service_token().await.unwrap();
     }
     assert_eq!(provider.calls("/api/v1/auth/oauth2/token"), 2);
+}
+
+/// The identity provider answers like Pyloros: without `scope` a token has all `allowed`.
+async fn tokens_of_client(allowed: &'static str) -> (Server, SharedCredentials) {
+    let server = Server::start(move |request| {
+        let form = request.form();
+        let scopes = form.get("scope").map_or(allowed, |scopes| scopes.as_str());
+        json(
+            200,
+            json!({"access_token": scopes, "expires_in": 300, "scope": scopes}),
+        )
+    });
+    let server = server.await;
+    let config = AuthConfig {
+        base_url: server.url.clone(),
+        client_id: "cyberarche".into(),
+        client_secret: "s3cret".into(),
+        ..AuthConfig::default()
+    };
+    let credentials = SharedCredentials::new(&config, http()).unwrap();
+    (server, credentials)
+}
+
+/// The interpreter and RAG get this token, and could change who has access with it.
+#[tokio::test]
+async fn a_service_token_never_reaches_relationships() {
+    let allowed = "directory:read interpreter:execute rebac:check rebac:manage rebac:read";
+    let (server, credentials) = tokens_of_client(allowed).await;
+    for _ in 0..2 {
+        let token = credentials.service_token().await.unwrap();
+        assert_eq!(token, "directory:read interpreter:execute");
+    }
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_client_without_relationships_needs_one_request_for_a_token() {
+    let (server, credentials) = tokens_of_client("directory:read").await;
+    assert_eq!(credentials.service_token().await.unwrap(), "directory:read");
+    assert!(!server.request().form().contains_key("scope"));
+}
+
+/// Asking for no scopes would give all of them.
+#[tokio::test]
+async fn there_is_no_service_token_with_only_relationships() {
+    let (server, credentials) = tokens_of_client("rebac:manage rebac:read").await;
+    credentials.service_token().await.unwrap_err();
+    assert_eq!(server.requests().len(), 1);
 }
 
 /// Guards the check of the signature: these would pass without it.

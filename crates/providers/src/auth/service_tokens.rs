@@ -1,6 +1,7 @@
 use super::AuthConfig;
 use crate::http::{Api, read_json, send};
 use crate::json::filled_text;
+use anyhow::anyhow;
 use async_trait::async_trait;
 use cyberarche_application::ports::identity::ServiceTokens;
 use cyberarche_application::{AppError, AppResult};
@@ -11,6 +12,8 @@ use std::time::{Duration, Instant};
 const DEFAULT_LIFETIME: f64 = 300.0;
 /// Tokens are replaced this long before they expire.
 const MARGIN: Duration = Duration::from_secs(30);
+/// Scopes of relationships, which decide who has access.
+const RELATIONSHIP_SCOPES: &str = "rebac:";
 
 struct Token {
     text: String,
@@ -18,6 +21,22 @@ struct Token {
     scopes: String,
     requested_at: Instant,
     expires_at: Instant,
+}
+
+impl Token {
+    fn reaches_relationships(&self) -> bool {
+        self.scopes
+            .split_whitespace()
+            .any(|scope| scope.starts_with(RELATIONSHIP_SCOPES))
+    }
+
+    fn other_scopes(&self) -> String {
+        let scopes = self.scopes.split_whitespace();
+        let others: Vec<_> = scopes
+            .filter(|scope| !scope.starts_with(RELATIONSHIP_SCOPES))
+            .collect();
+        others.join(" ")
+    }
 }
 
 /// Why there is no token.
@@ -32,7 +51,9 @@ impl From<anyhow::Error> for GrantError {
     }
 }
 
-/// Client-credentials grant. A token is used until shortly before it expires.
+/// Client-credentials grant. A token is used until shortly before it expires. It has all
+/// scopes of the client, so it is only for the identity service itself: other services
+/// get [`SharedCredentials`].
 pub struct ClientCredentials {
     api: Api,
     config: AuthConfig,
@@ -48,12 +69,14 @@ impl ClientCredentials {
         })
     }
 
-    async fn fetch(&self) -> Result<Token, GrantError> {
-        let form = [
+    /// Without `scopes` the token has all that the client is allowed.
+    async fn fetch(&self, scopes: Option<&str>) -> Result<Token, GrantError> {
+        let mut form = vec![
             ("grant_type", "client_credentials"),
             ("client_id", &self.config.client_id),
             ("client_secret", &self.config.client_secret),
         ];
+        form.extend(scopes.map(|scopes| ("scope", scopes)));
         let url = self.api.url("api/v1/auth/oauth2/token", &[]);
         let requested_at = Instant::now();
         let response = send(self.api.http.post(url).form(&form)).await?;
@@ -82,16 +105,18 @@ impl ClientCredentials {
         if let Some(token) = self.current() {
             return Ok(token);
         }
-        let token = self.fetch().await?;
-        let text = token.text.clone();
-        *self.current.lock() = Some(token);
-        Ok(text)
+        Ok(self.keep(self.fetch(None).await?))
     }
 
-    /// What the client may do now, from a new token. Tokens are asked for
-    /// without naming scopes, and then have all that the client is allowed.
+    fn keep(&self, token: Token) -> String {
+        let text = token.text.clone();
+        *self.current.lock() = Some(token);
+        text
+    }
+
+    /// What the client may do now, from a new token.
     pub(super) async fn scopes(&self) -> Result<Vec<String>, GrantError> {
-        let token = self.fetch().await?;
+        let token = self.fetch(None).await?;
         let scopes = token.scopes.split_whitespace().map(str::to_owned).collect();
         *self.current.lock() = Some(token);
         Ok(scopes)
@@ -111,8 +136,42 @@ impl ClientCredentials {
     }
 }
 
+/// The same grant for tokens that also go to other services. They never have the scopes
+/// of relationships, with which those services could change who has access.
+pub struct SharedCredentials(ClientCredentials);
+
+impl SharedCredentials {
+    pub fn new(config: &AuthConfig, http: Client) -> AppResult<Self> {
+        ClientCredentials::new(config, http).map(Self)
+    }
+
+    async fn token(&self) -> Result<String, GrantError> {
+        if let Some(token) = self.0.current() {
+            return Ok(token);
+        }
+        let mut token = self.0.fetch(None).await?;
+        if token.reaches_relationships() {
+            token = self.fetch_without_relationships(&token).await?;
+        }
+        Ok(self.0.keep(token))
+    }
+
+    async fn fetch_without_relationships(&self, full: &Token) -> Result<Token, GrantError> {
+        let others = full.other_scopes();
+        // Asking for no scopes would give all of them.
+        if others.is_empty() {
+            return Err(anyhow!("the client has no scopes besides those of relationships").into());
+        }
+        let token = self.0.fetch(Some(&others)).await?;
+        if token.reaches_relationships() {
+            return Err(anyhow!("the token has scopes of relationships unasked").into());
+        }
+        Ok(token)
+    }
+}
+
 #[async_trait]
-impl ServiceTokens for ClientCredentials {
+impl ServiceTokens for SharedCredentials {
     async fn service_token(&self) -> AppResult<String> {
         self.token().await.map_err(|error| match error {
             GrantError::Refused(_) => {

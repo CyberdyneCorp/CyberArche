@@ -32,10 +32,10 @@ use cyberarche_platform::{
 };
 use cyberarche_postgres::{self as postgres, Database};
 use cyberarche_providers::{
-    Anthropic, ClientCredentials, CyberdyneDirectory, CyberdyneGateway, CyberdyneInterpreter,
-    CyberdyneRag, Cyberflies, DaoBackend, GoogleClient, GoogleHosts, HttpMcpClient, IMAGE_TIMEOUT,
-    IamAuthorization, JwksTokenVerifier, OpenAiCompatible, OpenAiImages, READ_TIMEOUT, StaticToken,
-    VapidKey, WebPush, Webhook,
+    Anthropic, CyberdyneDirectory, CyberdyneGateway, CyberdyneInterpreter, CyberdyneRag,
+    Cyberflies, DaoBackend, GoogleClient, GoogleHosts, HttpMcpClient, IMAGE_TIMEOUT,
+    IamAuthorization, JwksTokenVerifier, OpenAiCompatible, OpenAiImages, READ_TIMEOUT,
+    SharedCredentials, StaticToken, VapidKey, WebPush, Webhook,
 };
 use std::sync::Arc;
 
@@ -232,7 +232,7 @@ fn identity(
     if !is_configured {
         bail!("auth_base_url is required unless a token verifier is injected");
     }
-    let credentials = ClientCredentials::new(config, http.clone()).map_err(failure)?;
+    let credentials = SharedCredentials::new(config, http.clone()).map_err(failure)?;
     let credentials: Arc<dyn ServiceTokens> = Arc::new(credentials);
     let tokens = JwksTokenVerifier::new(config, http.clone(), Some(credentials.clone()));
     let iam = IamAuthorization::new(config, http.clone(), credentials.clone());
