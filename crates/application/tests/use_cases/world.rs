@@ -1,5 +1,6 @@
 //! Every use case wired to in-memory adapters.
 
+use crate::followed_graph::FollowedGraph;
 use cyberarche_application::AppResult;
 use cyberarche_application::authz::AccessControl;
 use cyberarche_application::kernel::CallerContext;
@@ -9,6 +10,7 @@ use cyberarche_application::ports::identity::{Directory, DirectoryUser};
 use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_application::use_cases::access_list::AccessListUseCases;
+use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::agent::AgentUseCases;
 use cyberarche_application::use_cases::agent_persona::AgentPersonaUseCases;
 use cyberarche_application::use_cases::annotations::AnnotationUseCases;
@@ -96,6 +98,35 @@ pub fn person(id: &str) -> DirectoryUser {
     }
 }
 
+/// Whether the relationship graph decides about access in this test program.
+pub const IS_OVER_THE_GRAPH: bool = matches!(
+    env!("CARGO_CRATE_NAME").as_bytes(),
+    b"use_cases_over_the_graph"
+);
+
+fn followed_graph(
+    workspaces: &Arc<MemoryWorkspaces>,
+    teamspaces: &Arc<MemoryTeamspaces>,
+    folders: &Arc<MemoryFolders>,
+    documents: &Arc<MemoryDocuments>,
+    memberships: &Arc<MemoryMemberships>,
+    clock: &Arc<FixedClock>,
+) -> FollowedGraph {
+    let rows = AccessRows {
+        memberships: memberships.clone(),
+        teamspaces: teamspaces.clone(),
+        folders: folders.clone(),
+        documents: documents.clone(),
+    };
+    let changes = MemoryAccessChanges::of(
+        workspaces.clone(),
+        teamspaces.clone(),
+        folders.clone(),
+        documents.clone(),
+    );
+    FollowedGraph::new(rows, changes, clock.clone())
+}
+
 pub struct World {
     pub clock: Arc<FixedClock>,
     pub memberships: Arc<MemoryMemberships>,
@@ -177,6 +208,17 @@ impl World {
             folders.clone(),
             clock.clone(),
         );
+        let access = match IS_OVER_THE_GRAPH {
+            true => access.decided_by(Arc::new(followed_graph(
+                &workspaces,
+                &teamspaces,
+                &folders,
+                &documents,
+                &memberships,
+                &clock,
+            ))),
+            false => access,
+        };
         let snapshots = Arc::new(MemorySnapshots::default());
         let update_log = Arc::new(MemoryUpdateLog::new(clock.clone()));
         let llm = Arc::new(ScriptedLlm::default());

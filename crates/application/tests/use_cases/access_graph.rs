@@ -2,6 +2,7 @@
 //! (relationship-permissions spec), also where an item does not fit the folder that it
 //! is in (`db/reports/misplaced_items.sql`).
 
+use crate::random_rows::RandomRows;
 use chrono::{DateTime, Utc};
 use cyberarche_application::authz::AccessControl;
 use cyberarche_application::kernel::CallerContext;
@@ -14,9 +15,11 @@ use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::access_model;
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
+use cyberarche_domain::ids::UserId;
 use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
 use cyberarche_domain::relationships::{ObjectRef, ObjectType};
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 const AT: DateTime<Utc> = DateTime::UNIX_EPOCH;
@@ -248,4 +251,21 @@ async fn the_graph_gives_what_the_local_rules_give_wherever_an_item_is() {
         }
     }
     assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Random trees with grants, links and organizations, that change and move.
+#[tokio::test]
+async fn both_evaluators_agree_on_random_rows() {
+    let mut seen = BTreeSet::new();
+    for seed in 0..40 {
+        let graph = Arc::new(MemoryRelationships::default());
+        graph.write_model(access_model()).await.unwrap();
+        let users = ["ana", "bo", "cy", "di"].map(UserId::from).into();
+        let mut rows = RandomRows::new(seed, "", users, graph).await;
+        rows.run(80).await;
+        rows.clear().await;
+        seen.append(&mut rows.seen);
+    }
+    // Nobody having anything would be agreement too.
+    assert_eq!(seen.len(), 6, "{seen:?}");
 }

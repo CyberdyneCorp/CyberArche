@@ -14,6 +14,8 @@ mod notifications;
 mod org_directory;
 mod push;
 mod rag_adapter;
+#[path = "../../../application/tests/use_cases/random_rows.rs"]
+mod random_rows;
 mod relationships;
 mod relationships_contract;
 mod ssrf_guard;
