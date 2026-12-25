@@ -64,20 +64,25 @@ impl RealtimeUseCases {
         caller: &CallerContext,
         id: &DocumentId,
     ) -> AppResult<(Role, Vec<u8>)> {
-        let (_, role) = self.require(caller, id, Role::Viewer).await?;
+        let role = self.check_access(caller, id).await?;
         Ok((role, self.stored_state(id).await?))
     }
 
     /// The caller's role now, for connections that stay open. Fails when they may no
-    /// longer view the document.
+    /// longer view the document, and when the role is not known for certain: the client
+    /// would take a lower one for a change.
     pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Role> {
-        let (_, role) = self.require(caller, id, Role::Viewer).await?;
-        Ok(role)
+        let document = self.live(caller, id).await?;
+        self.access
+            .require_known_role(caller, &document, Role::Viewer)
+            .await
     }
 
     pub async fn can_edit(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<bool> {
-        let (_, role) = self.require(caller, id, Role::Viewer).await?;
-        Ok(role >= Role::Editor)
+        let document = self.live(caller, id).await?;
+        let level = self.access.document_level(caller, &document).await?;
+        level.require(Role::Viewer, "document")?;
+        level.reaches(Role::Editor)
     }
 
     /// Stores and broadcasts an update. `origin` attributes it, for example to
@@ -166,20 +171,18 @@ impl RealtimeUseCases {
             .await
     }
 
-    async fn require(
-        &self,
-        caller: &CallerContext,
-        id: &DocumentId,
-        role: Role,
-    ) -> AppResult<(Document, Role)> {
-        let document = self.documents.get(&caller.tenant_id, id).await?;
-        let document = document
-            .filter(|document| !document.trashed)
-            .ok_or_else(|| AppError::not_found("document not found"))?;
-        let role = self
-            .access
+    async fn require(&self, caller: &CallerContext, id: &DocumentId, role: Role) -> AppResult<()> {
+        let document = self.live(caller, id).await?;
+        self.access
             .require_document(caller, &document, role)
             .await?;
-        Ok((document, role))
+        Ok(())
+    }
+
+    async fn live(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
+        let document = self.documents.get(&caller.tenant_id, id).await?;
+        document
+            .filter(|document| !document.trashed)
+            .ok_or_else(|| AppError::not_found("document not found"))
     }
 }

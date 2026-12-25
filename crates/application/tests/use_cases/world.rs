@@ -45,6 +45,7 @@ use cyberarche_crdt::YrsEngine;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::{Role, WorkspaceMembership};
+use cyberarche_domain::relationships::Permission;
 use cyberarche_domain::teamspaces::Teamspace;
 use cyberarche_domain::workspaces::Workspace;
 use cyberarche_extraction::LocalFileExtractor;
@@ -128,6 +129,8 @@ fn followed_graph(
 }
 
 pub struct World {
+    /// Decides about access if it is there.
+    pub graph: Option<Arc<FollowedGraph>>,
     pub clock: Arc<FixedClock>,
     pub memberships: Arc<MemoryMemberships>,
     pub document_rows: Arc<MemoryDocuments>,
@@ -191,6 +194,21 @@ impl World {
     }
 
     pub fn with_directory(directory: Arc<dyn Directory>) -> Self {
+        Self::new(directory, IS_OVER_THE_GRAPH)
+    }
+
+    /// Access is decided by the relationship graph in both test programs.
+    pub fn over_the_graph() -> Self {
+        Self::new(Arc::<MemoryDirectory>::default(), true)
+    }
+
+    /// See `FollowedGraph::stop_answering`.
+    pub fn stop_answering(&self, permissions: &[Permission]) {
+        let graph = self.graph.as_ref().unwrap();
+        graph.stop_answering(permissions);
+    }
+
+    fn new(directory: Arc<dyn Directory>, is_over_the_graph: bool) -> Self {
         let clock = Arc::new(FixedClock::default());
         let ids = Arc::new(SequentialIds::default());
         let workspaces = Arc::new(MemoryWorkspaces::default());
@@ -208,16 +226,19 @@ impl World {
             folders.clone(),
             clock.clone(),
         );
-        let access = match IS_OVER_THE_GRAPH {
-            true => access.decided_by(Arc::new(followed_graph(
+        let graph = is_over_the_graph.then(|| {
+            Arc::new(followed_graph(
                 &workspaces,
                 &teamspaces,
                 &folders,
                 &documents,
                 &memberships,
                 &clock,
-            ))),
-            false => access,
+            ))
+        });
+        let access = match &graph {
+            Some(graph) => access.decided_by(graph.clone()),
+            None => access,
         };
         let snapshots = Arc::new(MemorySnapshots::default());
         let update_log = Arc::new(MemoryUpdateLog::new(clock.clone()));
@@ -333,6 +354,7 @@ impl World {
             google: Some(google.clone()),
         });
         Self {
+            graph,
             skills: AgentSkillUseCases {
                 skills: Arc::new(MemoryAgentSkills::default()),
                 access: access.clone(),

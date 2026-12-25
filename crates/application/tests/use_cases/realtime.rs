@@ -5,6 +5,8 @@ use cyberarche_application::use_cases::realtime::{
     COMPACTION_THRESHOLD, RealtimeUseCases, updates_channel,
 };
 use cyberarche_domain::memberships::Role;
+use cyberarche_domain::relationships::Permission;
+use cyberarche_domain::sharing::SharePermission;
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, GetString, Text, Transact, Update};
 
@@ -222,4 +224,52 @@ async fn accepted_updates_are_published() {
         .await
         .unwrap();
     assert_eq!(*subscription.recv().await.unwrap(), *update);
+}
+
+/// Regression: what a link gives was taken for the role of an owner while the graph gave
+/// no answer, which turned their open document read-only (design D-7).
+#[tokio::test]
+async fn a_role_that_is_not_known_is_not_taken_for_a_lower_one() {
+    let world = World::over_the_graph();
+    let (_, document) = world.shared_document("Doc").await;
+    let (alice, id) = (alice(), &document.id);
+    let open_link = async |permission| {
+        let link = world
+            .sharing
+            .create_share_link(&alice, id, permission, None);
+        let link = link.await.unwrap().id;
+        world.sharing.open_share_link(&alice, &link).await.unwrap();
+    };
+    open_link(SharePermission::View).await;
+    let realtime = &world.realtime;
+    assert!(realtime.can_edit(&alice, id).await.unwrap());
+    let role = realtime.check_access(&alice, id).await;
+    assert_eq!(role.unwrap(), Role::Owner);
+    let (_, role) = world.documents.get_with_role(&alice, id).await.unwrap();
+    assert_eq!(role, Role::Owner);
+
+    world.stop_answering(&Permission::ALL);
+    assert_fails!(realtime.can_edit(&alice, id).await, UpstreamUnavailable);
+    assert_fails!(realtime.check_access(&alice, id).await, UpstreamUnavailable);
+    assert_fails!(realtime.join(&alice, id).await, UpstreamUnavailable);
+    let read = world.documents.get_with_role(&alice, id).await;
+    assert_fails!(read, UpstreamUnavailable);
+    // For reading, the link suffices.
+    world.documents.get(&alice, id).await.unwrap();
+    realtime.current_state(&alice, id).await.unwrap();
+
+    world.stop_answering(&[]);
+    open_link(SharePermission::Edit).await;
+    world.stop_answering(&Permission::ALL);
+    assert!(realtime.can_edit(&alice, id).await.unwrap());
+}
+
+#[tokio::test]
+async fn whether_a_viewer_can_edit_is_known_without_a_failure() {
+    let world = World::over_the_graph();
+    let (workspace, document) = world.shared_document("Doc").await;
+    world.join(&workspace, &carol(), Role::Viewer).await;
+    let (realtime, id) = (&world.realtime, &document.id);
+    assert!(!realtime.can_edit(&carol(), id).await.unwrap());
+    assert_fails!(realtime.can_edit(&bob(), id).await, NotAuthorized);
 }

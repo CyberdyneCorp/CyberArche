@@ -209,11 +209,10 @@ impl DocumentUseCases {
     }
 
     pub async fn get(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
-        let (document, _) = self.get_with_role(caller, id).await?;
-        Ok(document)
+        self.with_role(caller, id, Role::Viewer).await
     }
 
-    /// The document and what the caller may do with it.
+    /// The document and what the caller may do with it, which has to be known for certain.
     pub async fn get_with_role(
         &self,
         caller: &CallerContext,
@@ -222,7 +221,7 @@ impl DocumentUseCases {
         let document = self.live(caller, id).await?;
         let role = self
             .access
-            .require_document(caller, &document, Role::Viewer)
+            .require_known_role(caller, &document, Role::Viewer)
             .await?;
         Ok((document, role))
     }

@@ -12,7 +12,7 @@ use cyberarche_application::use_cases::access_setup::access_model;
 use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState};
 use cyberarche_domain::ids::UserId;
 use cyberarche_domain::relationship_model::RelationshipModel;
-use cyberarche_domain::relationships::{ObjectRef, Relationship};
+use cyberarche_domain::relationships::{ObjectRef, Permission, Relationship};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -21,6 +21,7 @@ use tokio::sync::Mutex;
 pub struct FollowedGraph {
     relay: Mutex<AccessSync>,
     graph: Arc<MemoryRelationships>,
+    unanswered: parking_lot::Mutex<Vec<Permission>>,
 }
 
 impl FollowedGraph {
@@ -37,7 +38,13 @@ impl FollowedGraph {
         Self {
             relay: Mutex::new(relay),
             graph,
+            unanswered: parking_lot::Mutex::default(),
         }
+    }
+
+    /// From now on there is no answer about these permissions, on anything.
+    pub fn stop_answering(&self, permissions: &[Permission]) {
+        *self.unanswered.lock() = permissions.to_vec();
     }
 }
 
@@ -57,7 +64,14 @@ impl Relationships for FollowedGraph {
             self.graph.write_model(access_model()).await?;
         }
         deliver_changes(&relay).await;
-        self.graph.check_bulk(user, checks).await
+        let mut decisions = self.graph.check_bulk(user, checks).await?;
+        let unanswered = self.unanswered.lock();
+        for (check, decision) in checks.iter().zip(&mut decisions) {
+            if unanswered.contains(&check.permission) {
+                *decision = Decision::NoAnswer;
+            }
+        }
+        Ok(decisions)
     }
 
     async fn of_object(&self, object: &ObjectRef) -> RelationshipResult<BTreeSet<Relationship>> {

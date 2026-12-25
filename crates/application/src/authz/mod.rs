@@ -139,7 +139,8 @@ impl AccessControl {
         level.require(required, "workspace")
     }
 
-    async fn workspace_level(
+    /// For rules that need only part of it to be known.
+    pub(crate) async fn workspace_level(
         &self,
         caller: &CallerContext,
         workspace: &WorkspaceId,

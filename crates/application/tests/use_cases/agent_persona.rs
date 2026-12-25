@@ -8,6 +8,7 @@ use cyberarche_application::use_cases::agent_persona::InstructionScope::{
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::memberships::Role;
+use cyberarche_domain::relationships::Permission;
 use serde_json::json;
 
 const SECRET: &str = "the API key is sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX";
@@ -491,4 +492,21 @@ async fn an_old_memory_is_recalled_when_it_matches_the_question() {
         .await
         .unwrap();
     assert!(asked.contains("Widgets are blue"));
+}
+
+/// Regression: a missing answer about writing was taken for a denial.
+#[tokio::test]
+async fn deleting_a_memory_is_not_denied_without_an_answer() {
+    let world = World::over_the_graph();
+    let workspace = world.workspace("Docs").await;
+    world.join(&workspace, &bob(), Role::Editor).await;
+    let (persona, id) = (&world.persona, &workspace.id);
+    let theirs = persona.add_memory(&alice(), id, "one").await.unwrap().id;
+    let own = persona.add_memory(&bob(), id, "two").await.unwrap().id;
+    world.stop_answering(&[Permission::Write]);
+    let deleted = persona.delete_memory(&bob(), id, &theirs).await;
+    assert_fails!(deleted, UpstreamUnavailable);
+    persona.delete_memory(&bob(), id, &own).await.unwrap();
+    world.stop_answering(&[]);
+    persona.delete_memory(&bob(), id, &theirs).await.unwrap();
 }
