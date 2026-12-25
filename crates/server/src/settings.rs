@@ -64,6 +64,9 @@ pub struct Settings {
     pub digest: Schedule,
     pub reminders: Schedule,
 
+    /// Whether the workers keep the relationships in Pyloros in step with the rows.
+    pub access_sync: bool,
+
     pub api_host: String,
     pub api_port: u16,
     pub mcp_host: String,
@@ -146,6 +149,7 @@ impl Settings {
             scheduled_agents: schedule("enable_scheduler", "scheduler_interval_seconds", 60)?,
             digest: schedule("enable_digest", "digest_interval_seconds", 86_400)?,
             reminders: schedule("enable_reminders", "reminder_interval_seconds", 300)?,
+            access_sync: variables.flag(&prefixed("access_sync_enabled"), false)?,
             api_host: text("api_host", "0.0.0.0"),
             api_port: port("api_port", 8000)?,
             mcp_host: text("mcp_host", "0.0.0.0"),

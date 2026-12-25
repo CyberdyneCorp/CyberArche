@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use cyberarche_server::{
-    Container, Environment, Overrides, Settings, access_setup, api, mcp, serve, start_schedulers,
-    work,
+    Container, Environment, Overrides, Settings, access_setup, api, mcp, queue_all_access, serve,
+    start_access_relay, start_schedulers, work,
 };
 use std::io::{IsTerminal, stderr};
 use std::time::Duration;
@@ -19,7 +19,9 @@ commands:
   health <url>  fail unless the URL answers with success
   access setup [--check]
                 install the relationship model in the identity service, or only
-                check it and the permissions of the service client";
+                check it and the permissions of the service client
+  access sync   queue the access to everything, for the workers to bring the
+                relationships in the identity service in line with it";
 
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -43,6 +45,7 @@ async fn main() -> Result<()> {
         ["health", url] => health(url).await,
         ["access", "setup"] => set_up_access(Setup::Install).await,
         ["access", "setup", "--check"] => set_up_access(Setup::Check).await,
+        ["access", "sync"] => sync_access().await,
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(())
@@ -100,7 +103,9 @@ async fn run_workers() -> Result<()> {
     }
     let container = Container::build(&settings, Overrides::default()).await?;
     tracing::info!("worker started");
+    let relay = start_access_relay(&settings, &container);
     work(&container, stop_signal()?).await;
+    drop(relay);
     container.close().await;
     Ok(())
 }
@@ -124,6 +129,16 @@ async fn health(url: &str) -> Result<()> {
     let http = cyberarche_providers::client(HEALTH_TIMEOUT);
     let http = http.map_err(|error| anyhow::anyhow!("{error:#}"))?;
     http.get(url).send().await?.error_for_status()?;
+    Ok(())
+}
+
+async fn sync_access() -> Result<()> {
+    let settings = Settings::load()?;
+    let queued = queue_all_access(&settings).await?;
+    println!("queued {queued} objects that were not queued yet");
+    if !settings.access_sync {
+        println!("they wait until the workers run with CYBERARCHE_ACCESS_SYNC_ENABLED=true");
+    }
     Ok(())
 }
 

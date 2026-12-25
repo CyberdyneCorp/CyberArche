@@ -69,6 +69,9 @@ services:
       CYBERARCHE_GOOGLE_CLIENT_ID: ${CYBERARCHE_GOOGLE_CLIENT_ID:-}
       CYBERARCHE_GOOGLE_CLIENT_SECRET: ${CYBERARCHE_GOOGLE_CLIENT_SECRET:-}
       CYBERARCHE_GOOGLE_REDIRECT_URI: ${CYBERARCHE_GOOGLE_REDIRECT_URI:-}
+      # Keeps relationships in Pyloros in step with who has access (docs/deployment.md).
+      # Only the workers use it. It decides nothing yet.
+      CYBERARCHE_ACCESS_SYNC_ENABLED: ${CYBERARCHE_ACCESS_SYNC_ENABLED:-false}
       CYBERARCHE_CORS_ORIGINS: ${CYBERARCHE_CORS_ORIGINS:-["https://cyberarche.coolify.cyberdynecorp.ai"]}
     volumes:
       - blob_data:/data/blobs
