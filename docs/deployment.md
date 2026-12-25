@@ -99,10 +99,11 @@ addition to `directory:read`, granted by an administrator of the identity servic
 | `rebac:check` | asking who may do what |
 | `rebac:read` | reading the model and relationships back |
 
-The service asks for its token without naming scopes, so a new token has all of them
-and nothing else changes. The same token goes to the Python interpreter, and to RAG
-unless `CYBERARCHE_RAG_API_TOKEN` is set. With `rebac:manage` these services could
-change relationships too, so grant it only while you trust them with that.
+Only calls about relationships use a token with these scopes. The token that goes to the
+Python interpreter, to RAG without `CYBERARCHE_RAG_API_TOKEN`, and to the other parts of
+the identity service has the remaining scopes of the client, so those services cannot
+change relationships. Deploy a version that does this before granting `rebac:manage`:
+`0027` was released with one token for everything.
 
 **Settings.** Everything here uses `CYBERARCHE_AUTH_BASE_URL`, `CYBERARCHE_AUTH_CLIENT_ID`
 and `CYBERARCHE_AUTH_CLIENT_SECRET`. The model belongs to the client, so staging and

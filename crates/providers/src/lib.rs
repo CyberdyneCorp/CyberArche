@@ -16,7 +16,7 @@ mod webhook;
 
 pub use auth::{
     AuthConfig, ClientCredentials, CyberdyneDirectory, CyberdyneGateway, IamAuthorization,
-    JwksTokenVerifier, PylorosRelationships, RelationshipLimits, StaticToken,
+    JwksTokenVerifier, PylorosRelationships, RelationshipLimits, SharedCredentials, StaticToken,
 };
 pub use google::{GoogleClient, GoogleConfig, GoogleHosts};
 pub use http::{READ_TIMEOUT, client};
