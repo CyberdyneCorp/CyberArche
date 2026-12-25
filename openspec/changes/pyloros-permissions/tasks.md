@@ -42,7 +42,7 @@ section 5 nothing changes for users.
 - [ ] 4.6 Immediate check of live connections; tests for lost access, changed level, lost Redis message and no answer
 - [ ] 4.7 Allow `pyloros` as a setting; load test for opening, listing 200 documents and 100 live connections
 
-## 5. Pull request: switch (needs decision 4)
+## 5. Pull request: switch
 
 - [ ] 5.1 Record in the pull request that each condition of design D-8 is met, with numbers
 - [ ] 5.2 Try the way back in staging: switch, change grants, stop Pyloros, set `local`, check access

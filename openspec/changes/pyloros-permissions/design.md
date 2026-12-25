@@ -239,7 +239,7 @@ Falling back is a decision of an operator (D-9). After 5 failures in a row a
 process stops asking for 2 s, so that requests fail fast.
 
 Consequence: while Pyloros is down, documents cannot be opened. Signed-in sessions
-already depend on it for new tokens. This is a decision for the product owner.
+already depend on it for new tokens. The product owner accepted this on 2026-12-25.
 
 ### D-8: Backfill and comparison
 
@@ -321,7 +321,7 @@ compares both evaluators.
 ## Risks / Trade-offs
 
 - [Pyloros becomes a dependency of every document request] → fast failure, alert,
-  documented switch back; product owner decision.
+  documented switch back; accepted by the product owner on 2026-12-25.
 - [Two evaluators can drift apart] → both suites and the comparison run until the
   local rules are removed.
 - [Slower requests] → containers first, 5 s cache, measured in `compare` before
@@ -344,7 +344,3 @@ compares both evaluators.
 4. Deploy pull request 4. When D-8 is met, set `pyloros` first in staging, then in
    production, and watch refusals and 503 for a day.
 5. Way back at any point: D-9.
-
-## Open Questions
-
-- Decision 4: whether an outage of Pyloros may close documents, as designed.
