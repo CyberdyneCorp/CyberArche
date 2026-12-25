@@ -3,6 +3,7 @@
 //! Only for people of the organization that an item is in, which the caller has checked.
 //! Without an answer the level stays open, see `Level`.
 
+use super::failures::Failures;
 use super::level::Level;
 use crate::error::AppResult;
 use crate::ports::folders::FolderRepository;
@@ -32,6 +33,7 @@ pub(super) struct GraphRules {
     pub relationships: Arc<dyn Relationships>,
     pub memberships: Arc<dyn MembershipRepository>,
     pub folders: Arc<dyn FolderRepository>,
+    pub failures: Arc<Failures>,
 }
 
 /// Something in the graph, with what can give access to it.
@@ -104,7 +106,7 @@ impl GraphRules {
         if items.len() <= 1 {
             return Ok(self.levels_of_each(user, items, wanted).await);
         }
-        let mut inquiry = Inquiry::new(&self.relationships, user, wanted);
+        let mut inquiry = Inquiry::new(self, user, wanted);
         let rest = inquiry.ask_containers(items).await;
         if !rest.is_empty() {
             let granted = self.granted(user, &rest).await?;
@@ -121,7 +123,7 @@ impl GraphRules {
         items: &[Item],
         wanted: &[Permission],
     ) -> Vec<Level> {
-        let mut inquiry = Inquiry::new(&self.relationships, user, wanted);
+        let mut inquiry = Inquiry::new(self, user, wanted);
         let checks = items
             .iter()
             .flat_map(|item| wanted.iter().map(|it| item.check(*it)));
@@ -152,7 +154,7 @@ impl GraphRules {
 
 /// The questions for one decision or list, and what is known of the answers.
 struct Inquiry<'a> {
-    relationships: &'a Arc<dyn Relationships>,
+    rules: &'a GraphRules,
     user: &'a UserId,
     wanted: &'a [Permission],
     until: Instant,
@@ -162,13 +164,9 @@ struct Inquiry<'a> {
 }
 
 impl<'a> Inquiry<'a> {
-    fn new(
-        relationships: &'a Arc<dyn Relationships>,
-        user: &'a UserId,
-        wanted: &'a [Permission],
-    ) -> Self {
+    fn new(rules: &'a GraphRules, user: &'a UserId, wanted: &'a [Permission]) -> Self {
         Self {
-            relationships,
+            rules,
             user,
             wanted,
             until: Instant::now() + TIME_LIMIT,
@@ -234,7 +232,7 @@ impl<'a> Inquiry<'a> {
         &self,
         checks: Vec<Check>,
     ) -> impl Future<Output = RelationshipResult<Vec<(Check, Decision)>>> + use<> {
-        let (relationships, user) = (self.relationships.clone(), self.user.clone());
+        let (relationships, user) = (self.rules.relationships.clone(), self.user.clone());
         let until = self.until;
         async move {
             let answer = timeout_at(until, relationships.check_bulk(&user, &checks)).await;
@@ -249,7 +247,7 @@ impl<'a> Inquiry<'a> {
             Ok(answers) => self.answers.extend(answers),
             Err(error) => {
                 self.has_failed = true;
-                report(&error);
+                self.rules.failures.report(&error);
             }
         }
     }
@@ -299,15 +297,5 @@ impl<'a> Inquiry<'a> {
             strongest(|decision| decision == Decision::Allowed),
             strongest(|decision| decision != Decision::Denied),
         )
-    }
-}
-
-fn report(error: &RelationshipError) {
-    match error {
-        RelationshipError::Unavailable(reason) => {
-            tracing::warn!(reason, "no decision about access");
-        }
-        // Somebody has to act: the client, the model or the request is wrong.
-        _ => tracing::error!(reason = %error, "access cannot be decided"),
     }
 }

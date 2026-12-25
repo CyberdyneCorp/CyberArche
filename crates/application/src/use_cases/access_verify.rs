@@ -8,8 +8,8 @@ use crate::ports::repositories::WorkspaceRepository;
 use crate::use_cases::access_rows::canonical_user;
 use crate::use_cases::access_sync::objects_after;
 use cyberarche_domain::ids::{TenantId, UserId, WorkspaceId};
-use cyberarche_domain::relationships::{ObjectRef, ObjectType, Subject};
-use std::collections::{BTreeMap, BTreeSet};
+use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship, Subject};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::sleep;
@@ -19,6 +19,7 @@ use uuid::Uuid;
 const PAGE: usize = 20;
 /// Then something is wrong everywhere, and looking further tells no more.
 const MOST_SUSPECTS: usize = 1_000;
+const MOST_UNREAD: usize = 100;
 const SECOND_LOOK: Duration = Duration::from_secs(3);
 /// The relay usually needs a second for a change.
 const PATIENCE: usize = 10;
@@ -32,7 +33,8 @@ pub struct AccessVerify {
 pub struct Verification {
     pub people: usize,
     pub objects: usize,
-    /// Pairs of a person and an object in a workspace where they have any access.
+    /// Pairs of a person and an object in a workspace where they have any access, or in
+    /// something elsewhere that they have a role on.
     pub pairs: usize,
     /// Pairs with objects elsewhere in the organization, chosen at random.
     pub pairs_elsewhere: usize,
@@ -40,6 +42,8 @@ pub struct Verification {
     pub unanswered: Vec<(UserId, ObjectRef)>,
     /// They differ, but access to them is changing.
     pub unsettled: Vec<(UserId, ObjectRef)>,
+    /// Objects whose relationships could not be read, so people may have been missed.
+    pub unread: usize,
     /// User ids that the identity service cannot know. They are not compared.
     pub not_accounts: Vec<UserId>,
     /// Objects that are queued. If there are any, nothing was compared.
@@ -53,18 +57,56 @@ impl Verification {
     pub fn is_passed(&self) -> bool {
         let is_equal =
             self.differences.is_empty() && self.unanswered.is_empty() && self.unsettled.is_empty();
-        is_equal && self.queued == 0 && !self.is_cut_short
+        is_equal && self.unread == 0 && self.queued == 0 && !self.is_cut_short
     }
 }
 
-struct Space {
+struct Place {
+    workspace: WorkspaceId,
     tenant: TenantId,
-    objects: Vec<ObjectRef>,
-    /// Those with any access in it.
-    people: BTreeSet<UserId>,
 }
 
-type Spaces = BTreeMap<WorkspaceId, Space>;
+/// All objects, and who may have access to them by the rows or by the graph.
+#[derive(Default)]
+struct Everything {
+    places: BTreeMap<ObjectRef, Place>,
+    /// What each person has a role on.
+    roles: BTreeMap<UserId, BTreeSet<ObjectRef>>,
+    /// What is directly in an object.
+    contents: HashMap<ObjectRef, BTreeSet<ObjectRef>>,
+}
+
+impl Everything {
+    fn add(&mut self, relationships: BTreeSet<Relationship>) {
+        for Relationship { object, subject } in relationships {
+            match subject {
+                Subject::User(_, user) => self.roles.entry(user).or_default().insert(object),
+                Subject::Parent(parent) => self.contents.entry(parent).or_default().insert(object),
+            };
+        }
+    }
+
+    /// The objects in the workspaces where the person has a role on anything, and all that
+    /// is in something they have a role on. An item can be in a folder of another
+    /// workspace (`db/reports/misplaced_items.sql`).
+    fn of(&self, user: &UserId) -> HashSet<&ObjectRef> {
+        let mut next: Vec<_> = self.roles.get(user).into_iter().flatten().collect();
+        let places = next.iter().filter_map(|object| self.places.get(*object));
+        let workspaces: HashSet<_> = places.map(|place| &place.workspace).collect();
+        let mut reached = HashSet::new();
+        while let Some(object) = next.pop() {
+            if reached.insert(object) {
+                next.extend(self.contents.get(object).into_iter().flatten());
+            }
+        }
+        let is_theirs = |object: &ObjectRef, place: &Place| {
+            workspaces.contains(&place.workspace) || reached.contains(object)
+        };
+        let theirs = self.places.iter();
+        let theirs = theirs.filter(|(object, place)| is_theirs(object, place));
+        theirs.map(|(object, _)| object).collect()
+    }
+}
 
 /// Objects that a person may differ on, by person and organization.
 type Suspects = BTreeMap<(UserId, TenantId), Vec<ObjectRef>>;
@@ -78,17 +120,17 @@ impl AccessVerify {
         if result.queued > 0 {
             return Ok(result);
         }
-        let spaces = self.spaces().await?;
-        let people: BTreeSet<_> = spaces.values().flat_map(|space| &space.people).collect();
-        result.objects = spaces.values().map(|space| space.objects.len()).sum();
+        let mut everything = self.stored().await?;
+        result.unread = self.add_graph(&mut everything).await;
+        result.objects = everything.places.len();
         let mut suspects = Suspects::new();
-        for user in people {
+        for user in everything.roles.keys() {
             if canonical_user(user).is_none() {
                 result.not_accounts.push(user.clone());
                 continue;
             }
             result.people += 1;
-            self.compare(user, &spaces, &mut suspects, &mut result)
+            self.compare(user, &everything, &mut suspects, &mut result)
                 .await?;
             if result.is_cut_short {
                 break;
@@ -117,43 +159,71 @@ impl AccessVerify {
         Ok(queued)
     }
 
-    async fn spaces(&self) -> AppResult<Spaces> {
-        let mut spaces = Spaces::new();
+    async fn stored(&self) -> AppResult<Everything> {
+        let mut everything = Everything::default();
         for kind in ObjectType::ALL {
             let mut page = objects_after(self.both.changes(), kind, None).await?;
             while let Some(last) = page.last().cloned() {
                 for object in page {
-                    self.add(&mut spaces, object).await?;
+                    // Something that was deleted is in no workspace and left out.
+                    if let Some(place) = self.place(&object).await? {
+                        everything.add(self.both.rows().relationships(&object).await?);
+                        everything.places.insert(object, place);
+                    }
                 }
                 page = objects_after(self.both.changes(), kind, Some(&last.id)).await?;
             }
         }
-        Ok(spaces)
+        Ok(everything)
     }
 
-    /// Something that was deleted is in no workspace and left out.
-    async fn add(&self, spaces: &mut Spaces, object: ObjectRef) -> AppResult<()> {
-        let Some((workspace, tenant)) = self.place(&object).await? else {
-            return Ok(());
-        };
-        let all = self.both.rows().relationships(&object).await?;
-        let people = all.into_iter().filter_map(|known| match known.subject {
-            Subject::User(_, user) => Some(user),
-            Subject::Parent(_) => None,
-        });
-        let space = spaces.entry(workspace).or_insert_with(|| Space {
-            tenant,
-            objects: Vec::new(),
-            people: BTreeSet::new(),
-        });
-        space.people.extend(people);
-        space.objects.push(object);
-        Ok(())
+    /// Adds what the graph has on these objects, which may be more than the rows call for.
+    /// Returns how many could not be read.
+    async fn add_graph(&self, everything: &mut Everything) -> usize {
+        let all = everything.places.keys().cloned().collect();
+        let unread = self.read_graph(all, everything).await;
+        if unread.is_empty() {
+            return 0;
+        }
+        sleep(SECOND_LOOK).await;
+        self.read_graph(unread, everything).await.len()
     }
 
-    async fn place(&self, object: &ObjectRef) -> AppResult<Option<(WorkspaceId, TenantId)>> {
+    /// Reads the objects and what the graph says they are in, which may have no row left.
+    /// Returns those that could not be read. After many no other is tried.
+    async fn read_graph(
+        &self,
+        objects: Vec<ObjectRef>,
+        everything: &mut Everything,
+    ) -> Vec<ObjectRef> {
+        let mut seen: HashSet<_> = objects.iter().cloned().collect();
+        let mut next = objects;
+        let mut unread = Vec::new();
+        while let Some(object) = next.pop() {
+            if unread.len() >= MOST_UNREAD {
+                unread.push(object);
+                continue;
+            }
+            match self.both.relationships().of_object(&object).await {
+                Ok(relationships) => {
+                    let parents = relationships.iter().filter_map(Relationship::parent_object);
+                    next.extend(parents.filter(|it| seen.insert((*it).clone())).cloned());
+                    everything.add(relationships);
+                }
+                Err(error) => {
+                    if unread.is_empty() {
+                        tracing::warn!(reason = %error, "relationships cannot be read");
+                    }
+                    unread.push(object);
+                }
+            }
+        }
+        unread
+    }
+
+    async fn place(&self, object: &ObjectRef) -> AppResult<Option<Place>> {
         let (rows, id) = (self.both.rows(), object.id.as_str());
-        Ok(match object.kind {
+        let place = match object.kind {
             ObjectType::Workspace => {
                 let found = self.workspaces.get_any_tenant(&id.into()).await?;
                 found.map(|it| (it.id, it.tenant_id))
@@ -170,29 +240,29 @@ impl AccessVerify {
                 let found = rows.documents.get_any_tenant(&id.into()).await?;
                 found.map(|it| (it.workspace_id, it.tenant_id))
             }
-        })
+        };
+        Ok(place.map(|(workspace, tenant)| Place { workspace, tenant }))
     }
 
-    /// Compares one person on everything in the workspaces where they have access, and on
-    /// as many objects elsewhere in those organizations.
+    /// Compares one person on everything that is theirs, and on as many objects elsewhere in
+    /// those organizations.
     async fn compare(
         &self,
         user: &UserId,
-        spaces: &Spaces,
+        everything: &Everything,
         suspects: &mut Suspects,
         result: &mut Verification,
     ) -> AppResult<()> {
-        let is_theirs = |space: &&Space| space.people.contains(user);
-        let theirs: Vec<_> = spaces.values().filter(is_theirs).collect();
-        let tenants: BTreeSet<_> = theirs.iter().map(|space| &space.tenant).collect();
+        let theirs = everything.of(user);
+        let tenant_of = |object: &&ObjectRef| everything.places.get(*object).map(|it| &it.tenant);
+        let tenants: BTreeSet<_> = theirs.iter().filter_map(tenant_of).collect();
         for tenant in tenants {
-            let of_tenant = |space: &&Space| space.tenant == *tenant;
             let caller = CallerContext::new(user.clone(), tenant.clone());
-            let inside = theirs.iter().copied().filter(of_tenant);
-            let inside: Vec<_> = inside.flat_map(|space| &space.objects).collect();
-            let elsewhere = spaces.values().filter(of_tenant);
-            let elsewhere = elsewhere.filter(|space| !is_theirs(space));
-            let mut elsewhere: Vec<_> = elsewhere.flat_map(|space| &space.objects).collect();
+            let of_tenant = everything.places.iter();
+            let of_tenant = of_tenant.filter(|(_, place)| place.tenant == *tenant);
+            let of_tenant = of_tenant.map(|(object, _)| object);
+            let (inside, mut elsewhere): (Vec<_>, Vec<_>) =
+                of_tenant.partition(|object| theirs.contains(object));
             elsewhere.sort_by_cached_key(|_| Uuid::new_v4());
             elsewhere.truncate(inside.len());
             let found = suspects.entry((user.clone(), tenant.clone())).or_default();

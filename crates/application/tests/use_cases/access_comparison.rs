@@ -7,8 +7,9 @@ use chrono::{DateTime, Utc};
 use cyberarche_application::authz::{AccessComparison, AccessControl, BothRules, ComparisonReport};
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::{
-    FixedClock, MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryMemberships,
-    MemoryRelationships, MemoryShareLinks, MemoryTeamspaces, MemoryWorkspaces, SequentialIds,
+    FixedClock, MemoryAccessChanges, MemoryComments, MemoryDocuments, MemoryFolders,
+    MemoryMemberships, MemoryNotifications, MemoryPreferences, MemoryRelationships,
+    MemoryShareLinks, MemoryTeamspaces, MemoryWorkspaces, SequentialIds,
 };
 use cyberarche_application::ports::relationships::{
     Check, Decision, RelationshipBatch, RelationshipError, RelationshipResult, Relationships,
@@ -18,6 +19,9 @@ use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::access_model;
 use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState};
 use cyberarche_application::use_cases::access_verify::{AccessVerify, Verification};
+use cyberarche_application::use_cases::notifications::NotificationDispatcher;
+use cyberarche_application::use_cases::org_directory::OrgDirectoryUseCases;
+use cyberarche_application::use_cases::sharing::SharingUseCases;
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::UserId;
@@ -26,16 +30,43 @@ use cyberarche_domain::relationship_model::RelationshipModel;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
 use cyberarche_domain::workspaces::Workspace;
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
+use tracing::{Event, Level, Subscriber};
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::{Layer, registry};
 
 const AT: DateTime<Utc> = DateTime::UNIX_EPOCH;
 const ANA: &str = "00000000-0000-4000-8000-00000000000a";
 const BO: &str = "00000000-0000-4000-8000-00000000000b";
+/// Has no role in any row.
+const CY: &str = "00000000-0000-4000-8000-00000000000c";
+
+thread_local! {
+    /// The levels of what the evaluators logged in this thread, which is that of one test.
+    static LOGGED: RefCell<Vec<Level>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Set for all threads. A subscriber of one thread alone misses events that another
+/// thread, running a test without one, was the first to report.
+struct Logged;
+
+impl<S: Subscriber> Layer<S> for Logged {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let metadata = event.metadata();
+        if metadata
+            .target()
+            .starts_with("cyberarche_application::authz")
+        {
+            LOGGED.with_borrow_mut(|logged| logged.push(*metadata.level()));
+        }
+    }
+}
 
 /// The graph, which can be slow or fail to decide.
 #[derive(Default)]
@@ -43,6 +74,9 @@ struct Service {
     graph: MemoryRelationships,
     delay_ms: AtomicU64,
     is_down: AtomicBool,
+    is_refused: AtomicBool,
+    /// So many objects are not read before it works again.
+    unread: AtomicUsize,
     calls: AtomicUsize,
 }
 
@@ -62,10 +96,18 @@ impl Relationships for Service {
         if self.is_down.load(Ordering::SeqCst) {
             return Err(RelationshipError::Unavailable("down".into()));
         }
+        if self.is_refused.load(Ordering::SeqCst) {
+            return Err(RelationshipError::NotPermitted("no rebac:check".into()));
+        }
         self.graph.check_bulk(user, checks).await
     }
 
     async fn of_object(&self, object: &ObjectRef) -> RelationshipResult<BTreeSet<Relationship>> {
+        let unread = self.unread.load(Ordering::SeqCst);
+        if unread > 0 {
+            self.unread.store(unread - 1, Ordering::SeqCst);
+            return Err(RelationshipError::Unavailable("down".into()));
+        }
         self.graph.of_object(object).await
     }
 
@@ -269,6 +311,15 @@ impl Setup {
     async fn lose(&self, object: ObjectRef, role: Role, user: &str) {
         let batch = RelationshipBatch {
             deletes: vec![Relationship::role(object, role, &user.into())],
+            ..RelationshipBatch::default()
+        };
+        self.service.write(&batch).await.unwrap();
+    }
+
+    /// Puts a relationship into the graph that no row calls for.
+    async fn slip_in(&self, relationship: Relationship) {
+        let batch = RelationshipBatch {
+            writes: vec![relationship],
             ..RelationshipBatch::default()
         };
         self.service.write(&batch).await.unwrap();
@@ -514,11 +565,8 @@ async fn verifying_finds_what_the_graph_lacks_and_what_it_has_too_much() {
     let team = on(ObjectType::Teamspace, "t");
     setup.lose(team.clone(), Role::Editor, BO).await;
     let far = on(ObjectType::Document, "far");
-    let batch = RelationshipBatch {
-        writes: vec![Relationship::role(far.clone(), Role::Viewer, &ANA.into())],
-        ..RelationshipBatch::default()
-    };
-    setup.service.write(&batch).await.unwrap();
+    let role = Relationship::role(far.clone(), Role::Viewer, &ANA.into());
+    setup.slip_in(role).await;
     let result = setup.verify().await;
     assert!(!result.is_passed());
     // The teamspace, the folder and the documents of bo.
@@ -562,4 +610,145 @@ async fn verifying_names_the_people_that_cannot_have_an_account() {
     assert_eq!(result.not_accounts, ["old-user".into()]);
     assert!(result.is_passed());
     assert_eq!(result.people, 2);
+}
+
+/// Regression: people were taken only from the rows, so somebody whose removal did not
+/// reach the graph was not compared.
+#[tokio::test(start_paused = true)]
+async fn verifying_finds_people_whom_only_the_graph_knows() {
+    let setup = Setup::new(0).await;
+    let workspace = on(ObjectType::Workspace, "w-1");
+    let role = Relationship::role(workspace.clone(), Role::Owner, &CY.into());
+    setup.slip_in(role).await;
+    let result = setup.verify().await;
+    assert_eq!(result.people, 3);
+    // Everything in "w-1".
+    assert_eq!(result.differences.len(), 13);
+    let (user, extra) = &result.differences[0];
+    assert_eq!((user.as_str(), &extra.object), (CY, &workspace));
+    assert_eq!((extra.local, extra.graph), (None, Some(Role::Owner)));
+}
+
+/// The folder has no row, so nothing but the document leads to it.
+#[tokio::test(start_paused = true)]
+async fn verifying_follows_the_graph_to_what_has_no_row() {
+    let setup = Setup::new(0).await;
+    let (gone, document) = (
+        on(ObjectType::Folder, "gone"),
+        on(ObjectType::Document, "far"),
+    );
+    let role = Relationship::role(gone.clone(), Role::Editor, &CY.into());
+    setup.slip_in(role).await;
+    let place = Relationship::parent(document.clone(), gone);
+    setup.slip_in(place).await;
+    let result = setup.verify().await;
+    let [(user, extra)] = &result.differences[..] else {
+        panic!("{result:?}");
+    };
+    assert_eq!((user.as_str(), &extra.object), (CY, &document));
+    assert_eq!((extra.local, extra.graph), (None, Some(Role::Editor)));
+}
+
+/// Regression: an item in a folder of another workspace was compared only by chance for
+/// the people who have access through the folder.
+#[tokio::test(start_paused = true)]
+async fn verifying_compares_items_that_are_in_a_folder_of_another_workspace() {
+    let setup = Setup::new(0).await;
+    setup.grant_folder(Role::Editor).await;
+    let misplaced = Document {
+        folder_id: Some("f".into()),
+        ..document("misplaced", "w-2")
+    };
+    let others = (0..300).map(|number| document(&format!("other-{number}"), "w-2"));
+    for document in others.chain([misplaced]) {
+        setup.rows.documents.add(&document).await.unwrap();
+    }
+    deliver_changes(&setup.relay).await;
+    assert!(setup.verify().await.is_passed());
+
+    let misplaced = on(ObjectType::Document, "misplaced");
+    let batch = RelationshipBatch {
+        deletes: vec![Relationship::parent(
+            misplaced.clone(),
+            on(ObjectType::Folder, "f"),
+        )],
+        ..RelationshipBatch::default()
+    };
+    setup.service.write(&batch).await.unwrap();
+    let result = setup.verify().await;
+    let [(user, lacking)] = &result.differences[..] else {
+        panic!("{result:?}");
+    };
+    assert_eq!((user.as_str(), &lacking.object), (ANA, &misplaced));
+    assert_eq!((lacking.local, lacking.graph), (Some(Role::Editor), None));
+}
+
+#[tokio::test(start_paused = true)]
+async fn verifying_does_not_pass_when_relationships_cannot_be_read() {
+    let setup = Setup::new(0).await;
+    setup.service.unread.store(usize::MAX, Ordering::SeqCst);
+    let result = setup.verify().await;
+    assert_eq!((result.unread, result.differences.len()), (15, 0));
+    assert!(!result.is_passed());
+
+    // Each is tried again.
+    setup.service.unread.store(3, Ordering::SeqCst);
+    let result = setup.verify().await;
+    assert!(result.is_passed(), "{result:?}");
+}
+
+/// Regression: every decision that the graph failed to make had a line of its own.
+#[tokio::test(start_paused = true)]
+async fn failures_that_last_are_logged_once_a_minute() {
+    // Another test may have set it.
+    let _ = tracing::subscriber::set_global_default(registry().with(Logged));
+    let setup = Setup::new(100).await;
+    for (failure, level) in [
+        (&setup.service.is_refused, Level::ERROR),
+        (&setup.service.is_down, Level::WARN),
+    ] {
+        LOGGED.take();
+        failure.store(true, Ordering::SeqCst);
+        for _ in 0..50 {
+            setup.role(&changing(ANA)).await;
+        }
+        sleep(Duration::from_secs(30)).await;
+        assert_eq!(LOGGED.take(), [level]);
+        setup.role(&changing(ANA)).await;
+        assert_eq!(setup.report().await.no_answer, 51);
+        assert!(LOGGED.take().is_empty());
+        setup.role(&changing(ANA)).await;
+        assert_eq!(setup.report().await.no_answer, 1);
+        assert_eq!(LOGGED.take(), [level]);
+    }
+}
+
+/// Regression: the check whether a mentioned person may see the document was compared only
+/// by chance.
+#[tokio::test(start_paused = true)]
+async fn the_checks_of_mentioned_people_are_compared() {
+    let setup = Setup::new(0).await;
+    let sharing = SharingUseCases {
+        documents: setup.rows.documents.clone(),
+        memberships: setup.rows.memberships.clone(),
+        share_links: Arc::new(MemoryShareLinks::default()),
+        comments: Arc::new(MemoryComments::default()),
+        access: setup.access.clone(),
+        clock: setup.relay.clock.clone(),
+        ids: setup.relay.ids.clone(),
+        notifications: Arc::new(NotificationDispatcher {
+            notifications: Arc::new(MemoryNotifications::default()),
+            preferences: Arc::new(MemoryPreferences::default()),
+            channels: Vec::new(),
+        }),
+        org_directory: OrgDirectoryUseCases { directory: None },
+    };
+    let workspace = on(ObjectType::Workspace, "w-1");
+    setup.lose(workspace, Role::Viewer, ANA).await;
+    let body = format!("@[{ANA}] look");
+    let (bo, document) = (changing(BO), "d-0".into());
+    let comment = sharing.add_comment(&bo, &document, "block", &body);
+    comment.await.unwrap();
+    let report = setup.report().await;
+    assert_eq!((report.equal, report.different), (1, 1));
 }

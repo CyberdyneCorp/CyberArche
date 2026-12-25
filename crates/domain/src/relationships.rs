@@ -156,6 +156,14 @@ impl Relationship {
         }
     }
 
+    /// What the object is in, if this tells it.
+    pub fn parent_object(&self) -> Option<&ObjectRef> {
+        match &self.subject {
+            Subject::Parent(parent) => Some(parent),
+            Subject::User(..) => None,
+        }
+    }
+
     /// The name of the relation in the model.
     pub fn relation(&self) -> &'static str {
         match &self.subject {

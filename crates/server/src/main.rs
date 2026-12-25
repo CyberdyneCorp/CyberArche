@@ -178,6 +178,12 @@ async fn verify() -> Result<()> {
             );
         }
     }
+    if found.unread > 0 {
+        println!(
+            "no answer: the relationships of {} objects could not be read",
+            found.unread
+        );
+    }
     if found.is_cut_short {
         println!("ended early, because of too many problems");
     }

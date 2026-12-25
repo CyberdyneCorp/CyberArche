@@ -7,6 +7,7 @@
 
 mod both;
 mod comparison;
+mod failures;
 mod graph;
 mod level;
 mod rows;
@@ -93,6 +94,7 @@ impl AccessControl {
             relationships,
             memberships: self.local.memberships.clone(),
             folders: self.local.folders.clone(),
+            failures: Arc::default(),
         };
         Self {
             graph: Some(graph),

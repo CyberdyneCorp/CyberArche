@@ -105,6 +105,7 @@ impl BothRules {
                 relationships,
                 memberships: rows.memberships.clone(),
                 folders: rows.folders.clone(),
+                failures: Arc::default(),
             },
             rows,
             changes,
@@ -117,6 +118,10 @@ impl BothRules {
 
     pub(crate) fn changes(&self) -> &dyn AccessChanges {
         &*self.changes
+    }
+
+    pub(crate) fn relationships(&self) -> &dyn Relationships {
+        &*self.graph.relationships
     }
 
     pub(super) fn graph(&self) -> &GraphRules {

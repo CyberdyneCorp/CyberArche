@@ -257,7 +257,10 @@ impl SharingUseCases {
         for user in mentioned.into_iter().filter(|user| *user != caller.user_id) {
             // Mentions are for people of the document's organization, also in the
             // comment of someone from elsewhere.
-            let mentioned = CallerContext::new(user.clone(), document.tenant_id.clone());
+            let mentioned = CallerContext {
+                is_changing: caller.is_changing,
+                ..CallerContext::new(user.clone(), document.tenant_id.clone())
+            };
             let level = self.access.document_level(&mentioned, document).await?;
             if !level.reaches(Role::Viewer)? {
                 continue;
