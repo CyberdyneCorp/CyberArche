@@ -19,6 +19,8 @@ pub mod placement;
 pub mod push;
 pub mod pydatetime;
 pub mod pyvalue;
+pub mod relationship_model;
+pub mod relationships;
 pub mod rollup;
 pub mod scheduled_agents;
 pub mod sharing;

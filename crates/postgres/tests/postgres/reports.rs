@@ -89,8 +89,8 @@ async fn items_that_do_not_fit_their_folder_are_reported() {
     assert_eq!(found().await, expected);
     // It runs before migration 0025 too, when items had no owner_id.
     db.sql(
-        "ALTER TABLE documents DROP COLUMN owner_id;
-         ALTER TABLE folders DROP COLUMN owner_id;",
+        "ALTER TABLE documents DROP COLUMN owner_id CASCADE;
+         ALTER TABLE folders DROP COLUMN owner_id CASCADE;",
     )
     .await;
     assert_eq!(found().await, expected);

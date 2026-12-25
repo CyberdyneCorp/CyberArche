@@ -1,6 +1,8 @@
 //! Repository tests against a real PostgreSQL, named by `TEST_DATABASE_URL`.
 #![allow(clippy::unwrap_used)]
 
+mod access_changes;
+mod access_relay;
 mod agent_records;
 mod empty_database;
 mod migrations;

@@ -92,6 +92,7 @@ the throughput gain depends on the number of cores. See
 crates/                   # backend: domain, application, adapters, server
 apps/cyberarche/web/      # SvelteKit frontend
 db/migrations/            # SQL migrations (built into the binary)
+deploy/pyloros/           # relationship model for the identity service (built in too)
 scripts/                  # architecture check, performance charts
 docs/                     # deployment, performance, integration testing, design brief
 openspec/                 # living specs (specs/) and change history (changes/archive/)
@@ -111,6 +112,8 @@ cargo clippy --workspace --all-targets -- -D warnings   # includes complexity <=
 python3 scripts/check_layers.py    # architecture contracts
 cargo run -- migrate               # apply migrations (needs CYBERARCHE_DATABASE_URL)
 cargo run -- api                   # also: mcp, workers
+cargo run -- access setup --check  # is the identity service ready for relationships?
+cargo run -- access sync           # queue all access for the workers to write there
 ```
 
 `crates/http/openapi.json` describes the HTTP API and is served at

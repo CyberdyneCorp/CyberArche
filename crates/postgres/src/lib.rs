@@ -3,6 +3,7 @@
 //! Every query names its tenant; row-level security in the schema stands behind
 //! that as a second defence.
 
+mod access_changes;
 mod agent_memory;
 mod agent_runs;
 mod annotations;
@@ -41,6 +42,7 @@ macro_rules! repositories {
 }
 
 repositories!(
+    PostgresAccessChanges,
     PostgresAgentMemories,
     PostgresAgentRuns,
     PostgresAgentSkills,

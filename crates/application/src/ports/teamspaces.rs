@@ -7,6 +7,8 @@ use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
 pub trait TeamspaceRepository: Send + Sync {
     async fn add(&self, teamspace: &Teamspace) -> AppResult<()>;
     async fn get(&self, tenant: &TenantId, id: &TeamspaceId) -> AppResult<Option<Teamspace>>;
+    /// Ignores the tenant. Only for keeping relationships in step with the rows.
+    async fn get_any_tenant(&self, id: &TeamspaceId) -> AppResult<Option<Teamspace>>;
     async fn list_for_workspace(
         &self,
         tenant: &TenantId,

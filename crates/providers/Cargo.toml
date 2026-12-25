@@ -36,3 +36,4 @@ tracing.workspace = true
 axum.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+uuid.workspace = true

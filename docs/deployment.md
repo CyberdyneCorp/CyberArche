@@ -84,6 +84,111 @@ defaults and **cannot be overridden from Coolify** until a mapping is added:
 - `CYBERARCHE_AUTH_AUDIENCE` / `_AUTH_TENANT_CLAIM` — token validation tuning
   (defaults: none / `org_id`).
 
+## Relationships in Pyloros
+
+Preparation for deciding access through relationships in the identity service
+(`openspec/changes/pyloros-permissions`). Access is decided by CyberArche's own rules.
+The workers can already keep the relationships up to date, which is off by default.
+
+**Permissions of the client.** The `cyberarche-backend` client needs these scopes in
+addition to `directory:read`, granted by an administrator of the identity service:
+
+| Scope | For |
+| --- | --- |
+| `rebac:manage` | installing the model, writing relationships |
+| `rebac:check` | asking who may do what |
+| `rebac:read` | reading the model and relationships back |
+
+The service asks for its token without naming scopes, so a new token has all of them
+and nothing else changes. The same token goes to the Python interpreter, and to RAG
+unless `CYBERARCHE_RAG_API_TOKEN` is set. With `rebac:manage` these services could
+change relationships too, so grant it only while you trust them with that.
+
+**Settings.** Everything here uses `CYBERARCHE_AUTH_BASE_URL`, `CYBERARCHE_AUTH_CLIENT_ID`
+and `CYBERARCHE_AUTH_CLIENT_SECRET`. The model belongs to the client, so staging and
+production need different clients. `CYBERARCHE_ACCESS_SYNC_ENABLED` (default `false`)
+makes the workers write relationships.
+
+**Installing the model.** The model is `deploy/pyloros/rebac-model.json` and is built
+into the binary. In a container of the version that is deployed:
+
+```bash
+docker exec <api container> cyberarche access setup --check   # changes nothing
+docker exec <api container> cyberarche access setup           # installs, then checks
+```
+
+Both end with status 1 and one line for each problem: a missing scope, a missing or
+different model, or an identity service without relationships. Installing can be
+repeated. Nothing installs the model by itself.
+
+**Changing the model.** The order matters, because Pyloros refuses a model that stored
+relationships do not fit, but does not notice when a permission goes that running code
+still asks for:
+
+1. Adding: install the model with the new types, relations and permissions, then deploy
+   the code that asks for them, then write relationships that use them.
+2. Removing: stop writing the relationships and delete them, then deploy code that no
+   longer asks for the permissions, then install the smaller model.
+
+A command has the model of its own version. To install one before its code runs, start
+the new image once with the settings of the api and the command `cyberarche access setup`.
+Until the new version runs, `--check` of the old one reports the additions as different.
+
+### Keeping the relationships up to date
+
+Since migration `0027`, triggers on `workspace_memberships`, `teamspace_memberships`,
+`folder_grants`, `document_grants`, `teamspaces`, `folders` and `documents` note in
+`access_changes` which object had its access changed. They are the only triggers in the
+database, and they run whether the relay is on or not. The table has at most one row for
+each object.
+
+To turn it on, with the permissions and the model above in place:
+
+1. Set `CYBERARCHE_ACCESS_SYNC_ENABLED=true` and restart the workers. They log `access
+   relay started`, or an error if the client credentials are missing. The other jobs run
+   either way.
+2. Queue what was there before the migration:
+
+   ```bash
+   docker exec <api container> cyberarche access sync
+   ```
+
+   It prints how many objects it added, and can be repeated or interrupted. The relay
+   works through them behind current changes, comparing each with Pyloros.
+
+To turn it off, set the variable to `false` and restart the workers. Changes stay queued.
+Run `access sync` again after turning it back on. It is safe to stop the workers at any
+moment; an object that was being delivered goes on after at most 30 seconds.
+
+**What to watch.** The backend has no endpoint for metrics. While something is queued or
+refused the workers log a line each minute with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `changes` | objects with a change of access that is not delivered |
+| `looked_at_again` | objects from `access sync` or the daily comparison |
+| `oldest_seconds` | how long the oldest of `changes` has waited |
+| `attempts` | the most attempts that one object had |
+| `refused` | relationships left out in the last minute, because Pyloros has no such account |
+
+Set an alert on these messages, which have the level `ERROR`:
+
+- `changes of access are not delivered in time`: something waits for more than 5 minutes.
+  This is expected right after turning it on, for changes made since the migration.
+- `access cannot be delivered`: Pyloros refuses an object or the client. The reason is in
+  the line and in `access_changes.last_error`. After a refusal of the client all
+  deliveries pause for 5 minutes. `access setup --check` names what is missing.
+
+Without an answer from Pyloros an object is tried again after 1 second, doubling up to 5
+minutes. `access is not delivered: the identity service has no such account` names an
+object, a user id and a role; nobody can sign in with that id, so usually nothing needs to
+be done. The daily comparison tries it again.
+
+**Daily comparison.** At 03:00 UTC one worker process reads the relationships of every
+object from Pyloros and queues those that differ from the rows, each with a warning
+`relationships differ from the stored access`. If it fails it starts again after an hour.
+A process that is not running at that time skips the day.
+
 ## Enabling the Google Workspace connector (optional)
 
 Disabled by default (the Integrations tab shows "not enabled"). To turn it on,
@@ -248,6 +353,31 @@ folder is shared with later.
 Going back needs no step. Older versions ignore the table, so people lose the shared
 folders until the new version is back, when the grants apply again.
 
+## Migration `0027`: queue of access changes
+
+It adds the tables `access_changes` and `access_delivered`, two functions and the
+triggers described under "Keeping the relationships up to date". It changes no rows. The
+triggers need a short lock on seven tables, so it waits for running transactions.
+
+Going back needs no step. Older versions do not know the tables, and the triggers keep
+noting their changes, so nothing is missing when the new version returns. Only the relay
+stops, so Pyloros keeps the relationships of that moment until then. No version decides
+access by them so far.
+
+If the triggers themselves cause trouble, remove them, with any version running:
+
+```sql
+BEGIN;
+DROP FUNCTION queue_access_of_row(), queue_access_changes(TEXT, TEXT[]) CASCADE;
+DROP TABLE access_changes, access_delivered;
+DELETE FROM schema_migrations WHERE name = '0027_access_changes.sql';
+COMMIT;
+```
+
+Set `CYBERARCHE_ACCESS_SYNC_ENABLED=false` before that. The next start of a version with
+the migration applies it again. Then run `access sync`, since changes made in between were
+not noted.
+
 ## Going back past migration `0023`
 
 Migration `0023` allows the role `annotator`. Versions from before it answer with
@@ -306,8 +436,8 @@ follows from the code and has not been tested. Sharing changes, though:
   that access, and the Python version cannot list or remove grants. They show up
   in the list of grants after the return to the Rust backend.
 
-Migrations `0023` and `0025` need the steps of the sections above first, and `0024`
-and `0026` none. This follows from the code and has not been tested either.
+Migrations `0023` and `0025` need the steps of the sections above first, and `0024`,
+`0026` and `0027` none. This follows from the code and has not been tested either.
 
 This holds until a migration changes or removes something the Python code uses, or
 a stored format changes.

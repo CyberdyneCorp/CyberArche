@@ -1,5 +1,6 @@
 //! Interfaces the use cases need from the outside world.
 
+pub mod access_changes;
 pub mod agent;
 pub mod agent_memory;
 pub mod annotations;
@@ -20,6 +21,7 @@ pub mod meetings;
 pub mod notifications;
 pub mod queue;
 pub mod rag;
+pub mod relationships;
 pub mod repositories;
 pub mod scheduled_agents;
 pub mod sharing;

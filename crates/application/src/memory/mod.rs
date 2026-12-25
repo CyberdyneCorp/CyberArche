@@ -1,6 +1,7 @@
 //! In-memory adapters: the reference behaviour for every port, used by tests and
 //! by the `memory` backend.
 
+mod access_changes;
 mod agent;
 mod annotations;
 mod collections;
@@ -12,12 +13,14 @@ mod identity;
 mod knowledge;
 mod llm;
 mod notifications;
+mod relationships;
 mod services;
 mod sharing;
 mod spaces;
 mod table;
 mod telemetry;
 
+pub use access_changes::MemoryAccessChanges;
 pub use agent::{
     MemoryAgentMemories, MemoryAgentRuns, MemoryAgentSkills, MemoryCustomInstructions,
     MemoryScheduledAgents,
@@ -34,6 +37,7 @@ pub use identity::{MemoryDirectory, StaticTokens};
 pub use knowledge::{MemoryIngestions, MemoryQueue, MemoryRag};
 pub use llm::ScriptedLlm;
 pub use notifications::{MemoryNotifications, MemoryPreferences, MemoryPushSubscriptions};
+pub use relationships::MemoryRelationships;
 pub use services::{ScriptedCode, ScriptedImages, ScriptedMeetings, ScriptedWebMedia};
 pub use sharing::{MemoryComments, MemoryShareLinks};
 pub use spaces::{MemoryFavorites, MemoryFolders, MemoryTeamspaces};

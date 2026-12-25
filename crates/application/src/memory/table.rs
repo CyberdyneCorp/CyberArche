@@ -21,6 +21,10 @@ impl<K: Hash + Eq + Clone, V: Clone> Table<K, V> {
         self.0.lock().get(key).cloned()
     }
 
+    pub(super) fn keys(&self) -> Vec<K> {
+        self.0.lock().keys().cloned().collect()
+    }
+
     pub(super) fn remove(&self, key: &K) -> Option<V> {
         self.0.lock().shift_remove(key)
     }

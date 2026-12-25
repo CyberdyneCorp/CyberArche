@@ -18,12 +18,17 @@ where
 {
     loop {
         tokio::time::sleep(interval).await;
-        let caught = AssertUnwindSafe(tick()).catch_unwind().await;
-        report(
-            name,
-            caught.unwrap_or_else(|_| Err(anyhow!("panicked").into())),
-        );
+        run_once(name, tick()).await;
     }
+}
+
+/// Returns whether the work was done.
+pub(crate) async fn run_once(name: &str, work: impl Future<Output = AppResult<usize>>) -> bool {
+    let caught = AssertUnwindSafe(work).catch_unwind().await;
+    let outcome = caught.unwrap_or_else(|_| Err(anyhow!("panicked").into()));
+    let is_done = outcome.is_ok();
+    report(name, outcome);
+    is_done
 }
 
 fn report(name: &str, outcome: AppResult<usize>) {

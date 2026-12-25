@@ -299,6 +299,9 @@ async fn teamspace_repository_contract() {
             Some(teamspace("ts-1"))
         );
         assert_eq!(repository.get(&globex(), &id).await.unwrap(), None);
+        let any = async |id: &str| repository.get_any_tenant(&id.into()).await.unwrap();
+        assert_eq!(any("ts-1").await, Some(teamspace("ts-1")));
+        assert_eq!(any("missing").await, None);
         let listed = repository
             .list_for_workspace(&acme(), &ws_1())
             .await
@@ -1016,6 +1019,9 @@ async fn folder_repository_contract() {
         let found = repository.get(&acme(), &id).await.unwrap();
         assert_eq!(found, Some(folder("f-root", "Root")));
         assert_eq!(repository.get(&globex(), &id).await.unwrap(), None);
+        let any = async |id: &str| repository.get_any_tenant(&id.into()).await.unwrap();
+        assert_eq!(any("f-root").await, Some(folder("f-root", "Root")));
+        assert_eq!(any("missing").await, None);
         let listed = repository
             .list_for_workspace(&acme(), &ws_1())
             .await

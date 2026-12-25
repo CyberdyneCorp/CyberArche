@@ -31,6 +31,10 @@ impl MemoryFolders {
         }
     }
 
+    pub(super) fn ids(&self) -> Vec<FolderId> {
+        self.folders.keys()
+    }
+
     fn by_name(&self, matches: impl Fn(&Folder) -> bool) -> Vec<Folder> {
         let mut folders = self.folders.select(matches);
         folders.sort_by(|a, b| a.name.cmp(&b.name));
@@ -57,6 +61,10 @@ impl FolderRepository for MemoryFolders {
             .folders
             .get(id)
             .filter(|folder| folder.tenant_id == *tenant))
+    }
+
+    async fn get_any_tenant(&self, id: &FolderId) -> AppResult<Option<Folder>> {
+        Ok(self.folders.get(id))
     }
 
     async fn list_for_workspace(
@@ -170,6 +178,12 @@ pub struct MemoryTeamspaces {
     members: Table<(TeamspaceId, UserId), TeamspaceMembership>,
 }
 
+impl MemoryTeamspaces {
+    pub(super) fn ids(&self) -> Vec<TeamspaceId> {
+        self.teamspaces.keys()
+    }
+}
+
 #[async_trait]
 impl TeamspaceRepository for MemoryTeamspaces {
     async fn add(&self, teamspace: &Teamspace) -> AppResult<()> {
@@ -182,6 +196,10 @@ impl TeamspaceRepository for MemoryTeamspaces {
             .teamspaces
             .get(id)
             .filter(|teamspace| teamspace.tenant_id == *tenant))
+    }
+
+    async fn get_any_tenant(&self, id: &TeamspaceId) -> AppResult<Option<Teamspace>> {
+        Ok(self.teamspaces.get(id))
     }
 
     async fn list_for_workspace(
