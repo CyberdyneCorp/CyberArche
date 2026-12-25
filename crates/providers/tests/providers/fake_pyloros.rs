@@ -76,6 +76,7 @@ fn failed(error: RelationshipError) -> Response {
             operation,
             index,
             reason,
+            ..
         } => {
             let operation = match operation {
                 Operation::Write => "writes",

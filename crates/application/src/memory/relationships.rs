@@ -14,6 +14,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 const MAX_STEPS: usize = 16;
 const CHECK_WORK: usize = 1_024;
 const CALL_WORK: usize = 16_384;
+const UNKNOWN_USER: &str = "Unknown relationship account";
 
 /// Answers as Pyloros does, limits included.
 #[derive(Debug, Default)]
@@ -47,9 +48,7 @@ impl MemoryRelationships {
             return Some("Relationship is not declared in the model");
         }
         match &new.subject {
-            Subject::User(_, user) if !self.has_account(user) => {
-                Some("Unknown relationship account")
-            }
+            Subject::User(_, user) if !self.has_account(user) => Some(UNKNOWN_USER),
             _ => None,
         }
     }
@@ -73,6 +72,7 @@ fn refused(index: usize, reason: &str) -> RelationshipError {
     RelationshipError::RefusedOperation {
         operation: Operation::Write,
         index,
+        is_unknown_user: reason == UNKNOWN_USER,
         reason: reason.to_owned(),
     }
 }

@@ -231,6 +231,29 @@ async fn a_refused_operation_is_named_only_when_it_is_known() {
     }
 }
 
+/// The relay leaves such a person out. Any other refused relationship it must keep.
+#[tokio::test]
+async fn a_refusal_for_an_unknown_user_is_told_apart() {
+    for (reason, expected) in [
+        ("Unknown relationship account", true),
+        ("Invalid user identifier", true),
+        ("Relationship is not declared in the model", false),
+        ("Invalid relationship identifier", false),
+    ] {
+        let answer = value!({"detail": reason, "operation": "writes", "index": 1});
+        let server = pyloros(move |_| json(422, answer.clone())).await;
+        let adapter = adapter(&server.url, RelationshipLimits::default());
+        let result = adapter.write(&batch(2)).await;
+        let Err(RelationshipError::RefusedOperation {
+            is_unknown_user, ..
+        }) = result
+        else {
+            panic!("{result:?} for {reason}");
+        };
+        assert_eq!(is_unknown_user, expected, "{reason}");
+    }
+}
+
 #[tokio::test]
 async fn overload_and_failures_are_no_answer() {
     for status in [429, 500, 502, 503, 504] {

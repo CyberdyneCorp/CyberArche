@@ -36,6 +36,8 @@ pub enum RelationshipError {
         operation: Operation,
         /// The position among the writes or among the deletes.
         index: usize,
+        /// Whether it names a user that the service does not know.
+        is_unknown_user: bool,
         reason: String,
     },
     /// The request itself is wrong. Repeating it does not help.

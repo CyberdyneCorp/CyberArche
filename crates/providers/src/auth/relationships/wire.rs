@@ -9,6 +9,9 @@ use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
+/// How Pyloros refuses a user without an account, and an id that no account can have.
+const UNKNOWN_USER: [&str; 2] = ["Unknown relationship account", "Invalid user identifier"];
+
 fn object(object: &ObjectRef) -> Value {
     json!({"type": object.kind.as_str(), "id": object.id})
 }
@@ -102,9 +105,10 @@ pub(super) fn read_refused(
     };
     let index = problem.get("index")?.as_u64()?.try_into().ok()?;
     let reason = reason(status, problem);
-    (index < count).then_some(RelationshipError::RefusedOperation {
+    (index < count).then(|| RelationshipError::RefusedOperation {
         operation,
         index,
+        is_unknown_user: UNKNOWN_USER.contains(&reason.as_str()),
         reason,
     })
 }

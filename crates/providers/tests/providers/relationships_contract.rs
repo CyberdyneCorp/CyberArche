@@ -320,14 +320,19 @@ async fn changes_can_be_repeated_and_read_back(graph: &Graph) {
     }
 }
 
-fn assert_refused(result: Result<(), RelationshipError>, position: usize) {
+/// That the second write is refused, and whether for its user.
+fn assert_refused(result: Result<(), RelationshipError>, for_user: bool) {
     let Err(RelationshipError::RefusedOperation {
-        operation, index, ..
+        operation,
+        index,
+        is_unknown_user,
+        ..
     }) = result
     else {
         panic!("{result:?}");
     };
-    assert_eq!((operation, index), (Operation::Write, position));
+    assert_eq!((operation, index), (Operation::Write, 1));
+    assert_eq!(is_unknown_user, for_user);
 }
 
 async fn a_batch_with_a_wrong_operation_changes_nothing(graph: &Graph) {
@@ -339,13 +344,13 @@ async fn a_batch_with_a_wrong_operation_changes_nothing(graph: &Graph) {
     let deletes = [kept.clone()];
 
     let without_account = [role(ana), role(&new_user())];
-    assert_refused(graph.try_change(&without_account, &deletes).await, 1);
+    assert_refused(graph.try_change(&without_account, &deletes).await, true);
     // A workspace is in nothing.
     let workspace = new(ObjectType::Workspace);
     let undeclared = [role(ana), Relationship::parent(workspace, document.clone())];
-    assert_refused(graph.try_change(&undeclared, &deletes).await, 1);
+    assert_refused(graph.try_change(&undeclared, &deletes).await, false);
     let contradiction = [role(ana), kept.clone()];
-    assert_refused(graph.try_change(&contradiction, &deletes).await, 1);
+    assert_refused(graph.try_change(&contradiction, &deletes).await, false);
 
     let stored = graph.relationships.of_object(&document).await.unwrap();
     assert_eq!(stored, [kept.clone()].into());
