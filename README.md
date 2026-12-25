@@ -113,6 +113,7 @@ python3 scripts/check_layers.py    # architecture contracts
 cargo run -- migrate               # apply migrations (needs CYBERARCHE_DATABASE_URL)
 cargo run -- api                   # also: mcp, workers
 cargo run -- access setup --check  # is the identity service ready for relationships?
+cargo run -- access sync           # queue all access for the workers to write there
 ```
 
 `crates/http/openapi.json` describes the HTTP API and is served at

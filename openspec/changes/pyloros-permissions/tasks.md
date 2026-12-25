@@ -15,13 +15,13 @@ section 5 nothing changes for users.
 
 ## 2. Pull request: synchronization
 
-- [ ] 2.1 Migration: `access_changes`, `access_delivered`, triggers
-- [ ] 2.2 Contract test for each table: insert, update, delete, cascade from folder, teamspace and workspace; saving a title queues nothing
-- [ ] 2.3 Relay in the background process with lease, difference, retry and handling of unknown accounts
-- [ ] 2.4 Tests that stop the relay after each step and check the final graph; two relays at once; a change during delivery; an object with more than 100 people
-- [ ] 2.5 `access sync` and the daily comparison
-- [ ] 2.6 Metrics and alert: age of the oldest queued change, attempts, refused relationships
-- [ ] 2.7 Without Pyloros configured, the relay does not run and `ACCESS_SYNC_ENABLED` is off
+- [x] 2.1 Migration: `access_changes`, `access_delivered`, triggers
+- [x] 2.2 Contract test for each table: insert, update, delete, cascade from folder, teamspace and workspace; saving a title queues nothing
+- [x] 2.3 Relay in the background process with lease, difference, retry and handling of unknown accounts
+- [x] 2.4 Tests that stop the relay after each step and check the final graph; two relays at once; a change during delivery; an object with more than 100 people
+- [x] 2.5 `access sync` and the daily comparison
+- [x] 2.6 Metrics and alert: age of the oldest queued change, attempts, refused relationships
+- [x] 2.7 Without Pyloros configured, the relay does not run and `ACCESS_SYNC_ENABLED` is off
 
 ## 3. Pull request: second evaluator and comparison
 

@@ -111,6 +111,7 @@ CREATE TABLE access_delivered (
     object_type   TEXT NOT NULL,
     object_id     TEXT NOT NULL,
     relationships JSONB NOT NULL,
+    is_confirmed  BOOLEAN NOT NULL,
     PRIMARY KEY (object_type, object_id)
 );
 ```
@@ -118,18 +119,23 @@ CREATE TABLE access_delivered (
 Triggers on the four grant and membership tables and on `teamspaces`, `folders`
 and `documents` add or bump the object's row, in the transaction of the change.
 On `documents` and `folders` only insert, delete and changes of folder, teamspace
-or owner count, so saving a title or trashing queues nothing.
+or owner count, so saving a title or trashing queues nothing. A folder that changes its
+teamspace also queues the documents in it that were or are in the same one, because
+their second `parent` depends on it.
 
 The relay handles one object at a time:
 
-1. Lease the object and note `version`.
-2. Read its rows and compute the relationships it should have (none if deleted).
+1. Lease the object for 30 s and note `version`.
+2. Read its rows and compute the relationships it should have (none if deleted). What
+   was there comes from `access_delivered`, or from Pyloros if there is no row.
 3. Store in `access_delivered` the union of what was there and what will be
    written, **before** sending, so a crash cannot leave a relationship nobody
-   remembers.
-4. Send the difference, removals first, in batches of up to 100.
-5. Store what was sent as delivered, and delete the queue row if `version` is
-   unchanged. Otherwise the object is handled again.
+   remembers. It is stored as not confirmed, since a crash can also leave some of it
+   unwritten.
+4. Send the difference, removals first, in batches of up to 100, renewing the lease
+   before each. After an attempt that was not confirmed, send everything it should have.
+5. Store what was sent as delivered and confirmed, and delete the queue row if `version`
+   is unchanged. Otherwise the object is handled again.
 
 Every attempt starts from the current rows, so order between changes does not
 matter and a repeated delivery is harmless.
@@ -145,7 +151,12 @@ the object".
 **Errors.** No connection, 5xx or 429: retry after 1 s, doubling up to 5 min. A 422
 naming one relationship: that person has no account; it is left out, logged with
 ids and tried again by the daily comparison. Any other 4xx: retry at the slowest
-pace and raise an alert, never drop.
+pace and raise an alert, never drop. If it concerns the client or the model and not one
+object, all deliveries pause for 5 min.
+
+**Metrics.** The backend has no endpoint for metrics. The relay logs the state of the
+queue each minute as fields of one line, as an error when a change waits for more than
+5 min.
 
 ### D-4: What a request does
 
@@ -220,12 +231,13 @@ already depend on it for new tokens. This is a decision for the product owner.
 
 **Backfill.** `cyberarche access sync` queues every object with
 `priority = 1`, after which the relay works through them behind normal changes.
+For these objects it forgets what was delivered, so that the relay asks Pyloros.
 It can be repeated or interrupted at any time. Priority 1 rows do not trigger D-4,
 since the mode is not `pyloros` yet; the switch check requires none left.
 
-**Daily comparison.** One process reads the relationships of each object from
-Pyloros, compares them with the rows and queues the ones that differ. It finds
-late writes of timed-out requests and manual changes.
+**Daily comparison.** At 03:00 UTC one process reads the relationships of each object
+from Pyloros, compares them with the rows and queues the ones that differ, as the
+backfill does. It finds late writes of timed-out requests and manual changes.
 
 **`compare` mode.** The local rules answer. For 10 % of checks (configurable), and
 every check that a change request makes, Pyloros is asked afterwards without
