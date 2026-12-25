@@ -102,6 +102,14 @@ hold, so Pyloros is not asked for them.
 
 The tenant of the item is read from CyberArche's row before any check.
 
+What is known of a role has a lower and an upper end. They differ when a check got no
+answer. A rule is met when the lower end meets it, denied when the upper end does not, and
+otherwise there is no answer. So a link that suffices works without Pyloros (D-7), and a
+role that is not known for certain is never taken for a lower one.
+
+Which list shows an item ("shared with me" or the tree) still follows from the rows, since
+the graph does not tell where access comes from. Whether it is shown at all does not.
+
 ### D-3: Changes are queued as "this object changed"
 
 ```sql
@@ -199,10 +207,13 @@ only when something is queued.
   its own. Of the rest, only private documents of the caller and documents with a
   grant to the caller are asked, which CyberArche knows from its rows. All others
   have no relationship that could give access.
+- A list of folders shows a role for each, so the five permissions are asked, in the same
+  way.
 - 25 items per call, at most 4 calls at once for a request, 32 for the process.
 - `lookup-resources` is not used in requests: it gives no answer for people with
   more than 10,000 objects.
-- Timeouts: 1 s for a call, 3 s for all checks of a request.
+- Timeouts: 1 s for a call, 3 s for all checks of one decision or list. After a failed
+  call the rest of them is not asked, since the answer is 503 anyway.
 
 A list of 200 documents in 10 folders of one teamspace costs one call.
 
@@ -314,9 +325,10 @@ belongs to that client, so staging and production need different clients.
 
 The port-contract suite runs against the in-memory evaluator and, when
 `PYLOROS_TEST_URL` is set, a real Pyloros. The whole use-case suite runs a second
-time over the graph evaluator fed by the relay, so every rule of the first change
-is tested on both. A property test creates random trees, grants and moves and
-compares both evaluators.
+time over the graph evaluator fed by the relay (`tests/use_cases_over_the_graph.rs`), so
+every rule of the first change is tested on both. A property test creates random trees,
+grants, links and moves in two organizations and compares both evaluators, also over a
+real Pyloros with `PYLOROS_TEST_URL`.
 
 ## Risks / Trade-offs
 
