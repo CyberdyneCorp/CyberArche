@@ -20,6 +20,7 @@ pub mod meetings;
 pub mod notifications;
 pub mod queue;
 pub mod rag;
+pub mod relationships;
 pub mod repositories;
 pub mod scheduled_agents;
 pub mod sharing;

@@ -1,6 +1,7 @@
 //! Use-case tests, one module per feature.
 #![allow(clippy::unwrap_used)]
 
+mod access_setup;
 mod agent;
 mod agent_persona;
 mod agent_skills;
