@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod access_changes;
+mod access_relay;
 mod agent_records;
 mod empty_database;
 mod migrations;

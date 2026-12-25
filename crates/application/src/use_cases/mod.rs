@@ -1,7 +1,9 @@
 //! Use cases, one module per capability.
 
 pub mod access_list;
+pub mod access_rows;
 pub mod access_setup;
+pub mod access_sync;
 pub mod agent;
 pub mod agent_persona;
 pub mod annotations;

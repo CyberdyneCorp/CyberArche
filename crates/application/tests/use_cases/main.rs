@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod access_setup;
+mod access_sync;
 mod agent;
 mod agent_persona;
 mod agent_skills;
