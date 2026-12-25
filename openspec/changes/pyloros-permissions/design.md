@@ -243,6 +243,7 @@ works for 5 s more on another process for reading and editing over HTTP.
 | Open live connection at its check | close with "try again" (1013); the client keeps its edits and reconnects |
 | Client credentials refused | the same, and an alert |
 | Access already sufficient through a link | allowed, since CyberArche knows it |
+| The answer tells the caller's role: `GET /documents/{id}`, a live connection | 503 or "try again", also with a link: the person may have more than the link gives |
 
 There is no automatic fallback to the local rules. It would be a second
 authority that takes over at an unplanned moment, and it would hide the failure.
@@ -279,13 +280,18 @@ answer, with the time taken.
   once it is delivered, so in this order a difference is not a change under way.
 - Requests leave a note for 4 workers and never wait. At most 10,000 objects wait; a
   decision that finds no room is counted and not compared.
-- A process logs at most 100 differences a minute, and its counts once a minute.
+- A process logs at most 100 differences a minute, and its counts once a minute. Why there
+  is no answer is logged once a minute for a refusal and once for a failure.
+- The checks of people whom a changing request mentions belong to that request.
 
 **Full comparison.** `cyberarche access verify` compares both answers for
 every pair of a person with any access and an object in their workspaces, plus as
-many random pairs in other workspaces of the organization. It asks about every object
-itself, so it also finds relationships that no row calls for. It exits 1 on any difference,
-and when something stays queued or gets no answer. User ids that are no UUID are listed and
+many random pairs elsewhere in the organization. The people are those of the rows and
+those that Pyloros has on the objects, so it also finds someone whose removal did not
+arrive. What is in a folder or teamspace that a person has a role on counts as theirs in
+any workspace. It asks about every object itself, so it also finds relationships that no
+row calls for. It exits 1 on any difference, and when something stays queued, gets no
+answer or cannot be read. User ids that are no UUID are listed and
 not compared.
 
 **Switching needs all of these**

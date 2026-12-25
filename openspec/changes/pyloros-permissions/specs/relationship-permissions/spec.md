@@ -83,12 +83,19 @@ SHALL use the lower of the graph's and the local rules' answer.
 
 ### Requirement: Unknown answers never decide access
 When Pyloros gives no answer, the system SHALL refuse the request with 503, unless
-the caller's share links already suffice. It SHALL NOT treat no answer as a denial,
+the caller's share links already suffice. An answer that tells the caller's role SHALL
+need all of it to be known. It SHALL NOT treat no answer as a denial,
 return a shortened list, remember it, or switch to the local rules by itself.
 
 #### Scenario: Pyloros is down
 - **WHEN** a user opens a document while Pyloros is unreachable
 - **THEN** the system SHALL answer 503
+
+#### Scenario: An owner who has also opened a view link
+- **GIVEN** an owner of a document who has opened a view link to it
+- **WHEN** Pyloros gives no answer while they have the document open
+- **THEN** the connection SHALL close with a code that makes the client try again
+- **AND** they SHALL NOT be told that they are a viewer
 
 #### Scenario: One item of a list has no answer
 - **WHEN** Pyloros marks one item of a list as unavailable
@@ -109,12 +116,23 @@ connection checks, sharing and moving SHALL NOT use remembered decisions.
 With `ACCESS_DECISIONS=compare` the local rules SHALL answer, and the system SHALL
 ask Pyloros as well and record differences, without changing or delaying a
 response. Records SHALL hold ids and roles and no titles, emails or content. An
-operator command SHALL compare both for all stored access.
+operator command SHALL compare both for all stored access and for the people whom only
+Pyloros has on a stored object.
 
 #### Scenario: The graph differs
 - **WHEN** Pyloros denies what the local rules allow and nothing is waiting
 - **THEN** the user SHALL get access as before
 - **AND** a difference SHALL be recorded
+
+#### Scenario: A removed person is left in the graph
+- **GIVEN** a person without any stored role who has a relationship in Pyloros on a workspace
+- **WHEN** the operator command runs
+- **THEN** it SHALL name the difference and exit with an error
+
+#### Scenario: An item in a folder of another workspace
+- **GIVEN** a document in a folder of another workspace, whose place Pyloros lacks
+- **WHEN** the operator command runs
+- **THEN** it SHALL name the difference for each person with a role on the folder
 
 #### Scenario: Pyloros is slow
 - **WHEN** Pyloros takes seconds to answer in `compare`

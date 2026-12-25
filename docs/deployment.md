@@ -228,17 +228,24 @@ since the line before. A list is one decision.
 | `single`, `single_within_50_ms` | answered decisions about one object, and how many of them were fast |
 | `slowest_ms` | the longest time for a decision |
 
+While Pyloros refuses to decide, a process logs the error `access cannot be decided` with
+the reason once a minute, and while it does not answer the warning `no decision about
+access`. `left_out` tells how many calls failed without a line since the one before.
+
 **Everything at once.** This compares both for every person on everything in the
-workspaces where they have any access, and on as many objects elsewhere in the
-organization, chosen at random. It changes nothing:
+workspaces where they have any access and in folders that are shared with them, and on as
+many objects elsewhere in the organization, chosen at random. It includes people who have a
+role only in Pyloros, for which it reads the relationships of every object. It changes
+nothing:
 
 ```bash
 docker exec <api container> cyberarche access verify
 ```
 
 It ends with status 1 and a line for each difference or missing answer, also while objects
-are queued for more than 10 seconds. On a local Pyloros it took 3 seconds for 1,000 pairs of
-a person and an object; it asks for 20 objects at a time.
+are queued for more than 10 seconds or relationships cannot be read. On a local Pyloros the
+comparison took 3 seconds for 1,000 pairs of a person and an object; it asks for 20 objects
+at a time. Before that it reads the relationships of one object after another.
 
 - `not compared, because the id is no UUID` names people whom Pyloros cannot know. This
   alone is no failure, but they will lose access when Pyloros decides.
