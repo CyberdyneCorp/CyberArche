@@ -1,7 +1,7 @@
 # Integration Testing
 
-The unit suite runs everything against in-memory fakes. Two extra layers
-verify the real adapters; both are opt-in via environment variables and
+The unit suite runs everything against in-memory fakes. Extra layers
+verify the real adapters; all are opt-in via environment variables and
 are skipped otherwise (locally and in CI).
 
 ## 1. PostgreSQL and Redis
@@ -69,6 +69,25 @@ What it verifies:
 - `delete_datasource` cascade
 - The full `KnowledgeUseCases` flow (provision → ingest → track → query →
   delete) over the live service, exactly as the API runs it
+
+## 4. Relationships in a real Pyloros
+
+`crates/providers/tests/providers/relationships_contract.rs` checks that the in-memory
+relationships and the adapter for Pyloros behave the same. Without further settings the
+adapter runs against a local server that speaks the interface of Pyloros.
+
+To run it against a real one, use a test installation and a client of its own with the
+scopes `rebac:manage`, `rebac:check` and `rebac:read`: the test replaces the model of
+that client. It writes relationships of new objects and deletes them again. Never use the
+client of a deployment.
+
+```bash
+PYLOROS_TEST_URL="http://127.0.0.1:8000" \
+PYLOROS_TEST_CLIENT_ID="<client id>" \
+PYLOROS_TEST_CLIENT_SECRET="<client secret>" \
+PYLOROS_TEST_USERS="<account uuid>,<another account uuid>" \
+  cargo test -p cyberarche-providers relationships_in_a_real_pyloros -- --nocapture
+```
 
 ## Browser test with two people
 

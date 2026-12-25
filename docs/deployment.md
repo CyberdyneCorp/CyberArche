@@ -84,6 +84,55 @@ defaults and **cannot be overridden from Coolify** until a mapping is added:
 - `CYBERARCHE_AUTH_AUDIENCE` / `_AUTH_TENANT_CLAIM` — token validation tuning
   (defaults: none / `org_id`).
 
+## Relationships in Pyloros
+
+Preparation for deciding access through relationships in the identity service
+(`openspec/changes/pyloros-permissions`). So far only the command below uses them. The
+api, mcp and workers do not, and access is decided by CyberArche's own rules.
+
+**Permissions of the client.** The `cyberarche-backend` client needs these scopes in
+addition to `directory:read`, granted by an administrator of the identity service:
+
+| Scope | For |
+| --- | --- |
+| `rebac:manage` | installing the model, writing relationships |
+| `rebac:check` | asking who may do what |
+| `rebac:read` | reading the model and relationships back |
+
+The service asks for its token without naming scopes, so a new token has all of them
+and nothing else changes. The same token goes to the Python interpreter, and to RAG
+unless `CYBERARCHE_RAG_API_TOKEN` is set. With `rebac:manage` these services could
+change relationships too, so grant it only while you trust them with that.
+
+**Settings.** There is no new one: the command uses `CYBERARCHE_AUTH_BASE_URL`,
+`CYBERARCHE_AUTH_CLIENT_ID` and `CYBERARCHE_AUTH_CLIENT_SECRET`. The model belongs to
+the client, so staging and production need different clients.
+
+**Installing the model.** The model is `deploy/pyloros/rebac-model.json` and is built
+into the binary. In a container of the version that is deployed:
+
+```bash
+docker exec <api container> cyberarche access setup --check   # changes nothing
+docker exec <api container> cyberarche access setup           # installs, then checks
+```
+
+Both end with status 1 and one line for each problem: a missing scope, a missing or
+different model, or an identity service without relationships. Installing can be
+repeated. Nothing installs the model by itself.
+
+**Changing the model.** The order matters, because Pyloros refuses a model that stored
+relationships do not fit, but does not notice when a permission goes that running code
+still asks for:
+
+1. Adding: install the model with the new types, relations and permissions, then deploy
+   the code that asks for them, then write relationships that use them.
+2. Removing: stop writing the relationships and delete them, then deploy code that no
+   longer asks for the permissions, then install the smaller model.
+
+A command has the model of its own version. To install one before its code runs, start
+the new image once with the settings of the api and the command `cyberarche access setup`.
+Until the new version runs, `--check` of the old one reports the additions as different.
+
 ## Enabling the Google Workspace connector (optional)
 
 Disabled by default (the Integrations tab shows "not enabled"). To turn it on,

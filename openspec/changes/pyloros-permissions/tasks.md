@@ -5,13 +5,13 @@ section 5 nothing changes for users.
 
 ## 1. Pull request: port, model and setup
 
-- [ ] 1.1 Relationship port: write batch, check, bulk check, read relationships, read and write model; typed results that tell "denied" from "no answer"
-- [ ] 1.2 `deploy/pyloros/rebac-model.json` and the function that turns rows into relationships, with a test for each row of the table in the design
-- [ ] 1.3 In-memory evaluator with the limits of Pyloros (16 relationships, 100 items)
-- [ ] 1.4 HTTP adapter with timeouts, limited concurrency and fast failure; tests against a fake server for 401, 403, 409, 422, 429, 5xx, timeout and partial answers
-- [ ] 1.5 Port-contract suite for both, and for a real Pyloros when `PYLOROS_TEST_URL` is set
-- [ ] 1.6 `access setup` and `access setup --check`
-- [ ] 1.7 Deployment docs: permissions of the client, settings, order of model changes
+- [x] 1.1 Relationship port: write batch, check, bulk check, read relationships, read and write model; typed results that tell "denied" from "no answer"
+- [x] 1.2 `deploy/pyloros/rebac-model.json` and the function that turns rows into relationships, with a test for each row of the table in the design
+- [x] 1.3 In-memory evaluator with the limits of Pyloros (16 relationships, 100 items)
+- [x] 1.4 HTTP adapter with timeouts, limited concurrency and fast failure; tests against a fake server for 401, 403, 409, 422, 429, 5xx, timeout and partial answers
+- [x] 1.5 Port-contract suite for both, and for a real Pyloros when `PYLOROS_TEST_URL` is set
+- [x] 1.6 `access setup` and `access setup --check`
+- [x] 1.7 Deployment docs: permissions of the client, settings, order of model changes
 
 ## 2. Pull request: synchronization
 
