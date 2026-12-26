@@ -41,7 +41,7 @@ section 5 nothing changes for users.
 - [x] 4.5 503 for no answer over HTTP and MCP; a list never answers partially
 - [x] 4.6 Immediate check of live connections; tests for lost access, changed level, lost Redis message and no answer
 - [x] 4.7 Allow `pyloros` as a setting
-- [ ] 4.8 Load test for opening, listing 200 documents and 100 live connections
+- [x] 4.8 Load test for opening, listing 200 documents and 100 live connections
 
 ## 5. Pull request: switch
 

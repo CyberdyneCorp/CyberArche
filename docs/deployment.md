@@ -284,6 +284,34 @@ access:
   access in it, besides every 20 seconds. Access given while Pyloros was slow or down shows
   in open documents at the regular check.
 
+**What it costs.** Measured on 2026-12-26 on one machine (24 cores, shared with other work,
+load average 9 to 12) with release builds of CyberArche and Pyloros, one API process, and
+PostgreSQL and Redis in local containers. Milliseconds, median / 95 %; the lists are of 12
+requests, so theirs is the slowest one:
+
+| | `local` | `pyloros`, first | `pyloros`, again within 5 s |
+| --- | --- | --- | --- |
+| Open a document (200) | 0.6 / 0.8 | 2.3 / 2.8 | 0.6 / 0.9 |
+| List a folder of 200 documents | 1.7 / 2.9 (first: 44) | 2.4 / 4.1 | 1.4 / 2.2 |
+| List 200 documents, each shared by itself | 3.1 / 3.5 | 13.0 / 14.7 | 4.4 / 5.3 |
+| 100 live connections opened at once | 85 / 91 | 85 / 100 | |
+| An edit over a live connection until it comes back | 0.9 / 1.2 | 3.3 / 4.5 | |
+
+With 100 live connections open, a removed person's 10 were closed after 525 ms at the
+latest, and 90 of a deleted folder after 994 ms. Opening a document meanwhile took 3.1 / 4.0.
+Nobody was disconnected by a change that did not concern them, or by the regular checks.
+
+A second run, with more other work on the machine, had single requests of 0.6 to 2.3 seconds
+in `pyloros`. In another, at a load average of about 20, calls to Pyloros took more than the
+second they may take, and live connections were refused with 1013 while 100 were opened at
+once. The web client tries again by itself.
+
+These numbers do **not** tell how production will behave: there every question also crosses
+the network between two servers, Pyloros serves other applications, its database and the one
+of CyberArche hold more, several people work at once, and the hardware differs. The
+condition of 95 % below 50 ms in design D-8 has to be measured from the production host with
+`compare`.
+
 To go back, set `local` and restart. Every change made meanwhile is in the rows.
 
 ## Enabling the Google Workspace connector (optional)
