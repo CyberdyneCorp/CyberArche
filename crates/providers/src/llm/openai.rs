@@ -1,4 +1,4 @@
-use super::{LlmConfig, read_arguments};
+use super::{LlmConfig, is_reasoning_model, read_arguments};
 use crate::http::{Api, send_json};
 use crate::json::{filled_text, objects, text};
 use anyhow::Context;
@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 
 const DEFAULT_BASE: &str = "https://api.openai.com/v1";
 
-/// OpenAI's chat API, also offered by local runtimes such as Ollama, vLLM and
-/// llama.cpp.
+/// OpenAI's older chat API, which local runtimes such as Ollama, vLLM and llama.cpp
+/// offer too.
 pub struct OpenAiCompatible {
     api: Api,
     config: LlmConfig,
@@ -53,15 +53,6 @@ impl Llm for OpenAiCompatible {
     }
 }
 
-/// GPT-5 and the o-series (o1, o3, o4 and so on). Other models refuse requests
-/// with a `reasoning_effort`.
-fn is_reasoning_model(model: &str) -> bool {
-    let model = model.to_lowercase();
-    let family = model.split('-').next().unwrap_or_default();
-    let is_o_series = matches!(family.as_bytes(), [b'o', b'1' | b'3'..=b'9']);
-    is_o_series || model.starts_with("gpt-5")
-}
-
 fn write_message(message: &LlmMessage) -> Value {
     match message {
         LlmMessage::System(content) => json!({"role": "system", "content": content}),
@@ -69,10 +60,12 @@ fn write_message(message: &LlmMessage) -> Value {
         LlmMessage::Assistant {
             content,
             tool_calls,
+            ..
         } if tool_calls.is_empty() => json!({"role": "assistant", "content": content}),
         LlmMessage::Assistant {
             content,
             tool_calls,
+            ..
         } => json!({
             "role": "assistant",
             "content": Some(content).filter(|content| !content.is_empty()),
@@ -118,5 +111,6 @@ fn read_response(answer: &Value) -> anyhow::Result<LlmResponse> {
         text: text(message, "content"),
         tool_calls: calls.collect::<anyhow::Result<_>>()?,
         model: text(answer, "model"),
+        original: Vec::new(),
     })
 }

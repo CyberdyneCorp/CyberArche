@@ -287,6 +287,26 @@ async fn only_the_last_ten_turns_are_sent() {
 }
 
 #[tokio::test]
+async fn the_model_gets_its_own_answer_back_with_the_tool_results() {
+    let world = World::default();
+    let (_, document) = world.shared_document("Doc").await;
+    let original = vec![json!({"type": "reasoning", "id": "rs_1"})];
+    let asks = LlmResponse {
+        original: original.clone(),
+        ..uses("rag_query", json!({"query": "q"}))
+    };
+    world.llm.script([asks, says("done")]);
+    ask(&world, &document, "find it").await;
+
+    let request = &world.llm.requests()[1];
+    let returned = request.messages.iter().find_map(|message| match message {
+        LlmMessage::Assistant { original, .. } => Some(original),
+        _ => None,
+    });
+    assert_eq!(returned, Some(&original));
+}
+
+#[tokio::test]
 async fn tool_loop_executes_rag_query_and_feeds_result_back() {
     let world = World::default();
     let (workspace, document) = world.shared_document("Doc").await;
@@ -339,7 +359,7 @@ async fn runs_are_audited_with_prompt_model_and_outcome() {
 async fn ask_maps_reasoning_toggle_to_effort() {
     let world = World::default();
     let (_, document) = world.shared_document("Doc").await;
-    for (reasoning, effort) in [(false, "minimal"), (true, "medium")] {
+    for (reasoning, effort) in [(false, "low"), (true, "medium")] {
         let mut question = question("hi");
         question.reasoning = reasoning;
         world

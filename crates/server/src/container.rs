@@ -35,8 +35,8 @@ use cyberarche_postgres::{self as postgres, Database};
 use cyberarche_providers::{
     Anthropic, CyberdyneDirectory, CyberdyneGateway, CyberdyneInterpreter, CyberdyneRag,
     Cyberflies, DaoBackend, GoogleClient, GoogleHosts, HttpMcpClient, IMAGE_TIMEOUT,
-    IamAuthorization, JwksTokenVerifier, OpenAiCompatible, OpenAiImages, READ_TIMEOUT,
-    SharedCredentials, StaticToken, VapidKey, WebPush, Webhook,
+    IamAuthorization, JwksTokenVerifier, OpenAiCompatible, OpenAiImages, OpenAiResponses,
+    READ_TIMEOUT, RESPONSES_TIMEOUT, SharedCredentials, StaticToken, VapidKey, WebPush, Webhook,
 };
 use std::sync::Arc;
 
@@ -293,6 +293,11 @@ fn llm(settings: &Settings, http: &Http) -> Result<Named<dyn Llm>> {
     if settings.llm_provider == "anthropic" {
         let llm = Anthropic::new(config, http.clone()).map_err(failure)?;
         return Ok((Arc::new(llm), "anthropic"));
+    }
+    if settings.llm_provider == "openai" && config.base_url.is_empty() {
+        let http = cyberarche_providers::client(RESPONSES_TIMEOUT).map_err(failure)?;
+        let llm = OpenAiResponses::new(config, http).map_err(failure)?;
+        return Ok((Arc::new(llm), "openai"));
     }
     let llm = OpenAiCompatible::new(config, http.clone()).map_err(failure)?;
     Ok((Arc::new(llm), "openai-compatible"))

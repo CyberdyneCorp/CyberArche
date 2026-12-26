@@ -150,11 +150,7 @@ impl AgentUseCases {
             options: &question.options,
             background: false,
         };
-        let effort = if question.reasoning {
-            "medium"
-        } else {
-            "minimal"
-        };
+        let effort = if question.reasoning { "medium" } else { "low" };
         let run = self
             .run(
                 &session,
@@ -194,7 +190,7 @@ impl AgentUseCases {
         };
         let limits = limits.starting_at(self.clock.now());
         let run = self
-            .run(&session, instruction, messages, "minimal", &limits)
+            .run(&session, instruction, messages, "low", &limits)
             .await?;
         Ok(BackgroundResult {
             edited: run.edited(),
