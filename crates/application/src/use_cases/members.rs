@@ -80,6 +80,7 @@ impl WorkspaceMemberUseCases {
         role: Role,
     ) -> AppResult<WorkspaceMembership> {
         self.access
+            .current()
             .require_workspace(caller, workspace, Role::Owner)
             .await?;
         let current = self.membership(workspace, user).await?;
@@ -95,6 +96,7 @@ impl WorkspaceMemberUseCases {
             ..current
         };
         self.memberships.add_workspace_member(&updated).await?;
+        self.access.changed(workspace, workspace).await;
         Ok(updated)
     }
 
@@ -105,6 +107,7 @@ impl WorkspaceMemberUseCases {
         user: &UserId,
     ) -> AppResult<()> {
         self.access
+            .current()
             .require_workspace(caller, workspace, Role::Owner)
             .await?;
         if self.membership(workspace, user).await?.role == Role::Owner {
@@ -112,7 +115,9 @@ impl WorkspaceMemberUseCases {
         }
         self.memberships
             .remove_workspace_member(workspace, user)
-            .await
+            .await?;
+        self.access.changed(workspace, workspace).await;
+        Ok(())
     }
 
     async fn membership(

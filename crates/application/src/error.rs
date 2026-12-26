@@ -54,6 +54,11 @@ impl AppError {
         DomainError::ValidationFailed(message.to_owned()).into()
     }
 
+    /// Whether another service that is needed for the answer did not give one.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(self.domain(), Some(DomainError::UpstreamUnavailable(_)))
+    }
+
     pub fn domain(&self) -> Option<&DomainError> {
         match self {
             Self::Domain(error) => Some(error),

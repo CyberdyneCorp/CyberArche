@@ -265,7 +265,7 @@ impl BothRules {
         let items: Vec<_> = decided.iter().map(|(item, _)| item.clone()).collect();
         let user = &caller.user_id;
         match way {
-            Way::List => self.graph.levels(user, &items, wanted).await,
+            Way::List => self.graph.levels(user, &items, wanted, None).await,
             Way::Each => Ok(self.graph.levels_of_each(user, &items, wanted).await),
         }
     }
@@ -299,7 +299,7 @@ impl BothRules {
         for id in ids {
             let id = (*id).into();
             let role = self.local.workspace_role(caller, &id).await?;
-            decided.push((Item::space(&id), role));
+            decided.push((Item::space(&id, &id), role));
         }
         Ok(decided)
     }
@@ -312,7 +312,7 @@ impl BothRules {
             if let Some(teamspace) = teamspace {
                 let workspace = &teamspace.workspace_id;
                 let role = self.local.teamspace_role(caller, workspace, &id).await?;
-                decided.push((Item::space(&id), role));
+                decided.push((Item::space(workspace, &id), role));
             }
         }
         Ok(decided)

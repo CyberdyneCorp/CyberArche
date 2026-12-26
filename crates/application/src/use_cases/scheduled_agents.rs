@@ -23,6 +23,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 const LEASE_SECONDS: i64 = 300;
+const NO_ANSWER_RETRY_SECONDS: i64 = 300;
 const MAX_PER_TICK: usize = 100;
 const DETAIL_CHARS: usize = 500;
 const LISTED_RUNS: usize = 20;
@@ -68,6 +69,10 @@ struct Report {
     outcome: String,
     detail: String,
     tools_used: Vec<String>,
+}
+
+fn owner(task: &ScheduledAgentTask) -> CallerContext {
+    CallerContext::new(task.owner_id.clone(), task.tenant_id.clone())
 }
 
 fn cut(text: &str) -> String {
@@ -204,11 +209,25 @@ impl ScheduledAgentUseCases {
         Ok(MAX_PER_TICK)
     }
 
-    /// Runs one task. A failure of the run itself is recorded, not returned.
+    /// Runs one task. A failure of the run itself is recorded, not returned. While nobody
+    /// can tell what the owner may do, the run waits instead of being used up.
     pub async fn execute_task(&self, task: &ScheduledAgentTask, trigger: &str) -> AppResult<()> {
         let started_at = self.clock.now();
-        let mut document_id = task.document_id.clone();
-        let report = match self.run_as_owner(task, &mut document_id).await {
+        let document = self.output_document(task).await;
+        if document.as_ref().is_err_and(AppError::is_unavailable) {
+            tracing::warn!(
+                task = task.id.as_str(),
+                "no answer about access; runs later"
+            );
+            let later = started_at + Duration::seconds(NO_ANSWER_RETRY_SECONDS);
+            return self.tasks.release(&task.id, Some(later)).await;
+        }
+        let document_id = document.as_ref().ok().cloned();
+        let report = match document {
+            Ok(document) => self.run_as_owner(task, &document).await,
+            Err(error) => Err(error),
+        };
+        let report = match report {
             Ok(report) => report,
             Err(AppError::Domain(DomainError::NotAuthorized(_))) => Report {
                 outcome: "denied".to_owned(),
@@ -241,27 +260,32 @@ impl ScheduledAgentUseCases {
         recorded
     }
 
-    /// `document_id` is set to the created document if the task names none.
-    async fn run_as_owner(
-        &self,
-        task: &ScheduledAgentTask,
-        document_id: &mut Option<DocumentId>,
-    ) -> AppResult<Report> {
-        let owner = CallerContext::new(task.owner_id.clone(), task.tenant_id.clone());
-        let id = match document_id {
-            Some(id) => id.clone(),
-            None => {
-                let new = CreateDocument {
-                    workspace_id: task.workspace_id.clone(),
-                    title: format!("{} — agent output", task.name),
-                    parent_id: None,
-                    teamspace_id: None,
-                    folder_id: None,
-                };
-                let id = self.documents.create(&owner, new).await?.id;
-                document_id.insert(id).clone()
-            }
+    /// The document for the output, a new one if the task names none. It is unavailable
+    /// while nobody can tell what the owner may do.
+    async fn output_document(&self, task: &ScheduledAgentTask) -> AppResult<DocumentId> {
+        let owner = owner(task);
+        let level = self.access.workspace_level(&owner, &task.workspace_id);
+        let answer = level.await.and_then(|level| level.reaches(Role::Editor));
+        if let Err(error) = answer
+            && error.is_unavailable()
+        {
+            return Err(error);
+        }
+        if let Some(id) = &task.document_id {
+            return Ok(id.clone());
+        }
+        let new = CreateDocument {
+            workspace_id: task.workspace_id.clone(),
+            title: format!("{} — agent output", task.name),
+            parent_id: None,
+            teamspace_id: None,
+            folder_id: None,
         };
+        Ok(self.documents.create(&owner, new).await?.id)
+    }
+
+    async fn run_as_owner(&self, task: &ScheduledAgentTask, id: &DocumentId) -> AppResult<Report> {
+        let owner = owner(task);
         let limits = BackgroundLimits {
             tool_rounds: usize::try_from(task.max_tool_rounds).unwrap_or(0),
             actions: Some(usize::try_from(task.max_actions).unwrap_or(0)),
@@ -269,14 +293,13 @@ impl ScheduledAgentUseCases {
         };
         let result = self
             .agent
-            .run_background(&owner, &id, &task.instruction, limits)
+            .run_background(&owner, id, &task.instruction, limits)
             .await?;
         if !result.edited && !result.text.trim().is_empty() {
             let answer = json!({"type": "paragraph", "data": {"text": result.text}});
-            self.agent.apply_blocks(&owner, &id, &[answer]).await?;
+            self.agent.apply_blocks(&owner, id, &[answer]).await?;
         }
-        self.notify_owner(task, &id, result.outcome.as_str())
-            .await?;
+        self.notify_owner(task, id, result.outcome.as_str()).await?;
         Ok(Report {
             outcome: result.outcome.as_str().to_owned(),
             detail: cut(&result.text),

@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::slice::from_ref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::time::{Instant, sleep};
 
 /// Longer than any single call takes. It starts again with every batch.
 const LEASE: Duration = Duration::seconds(30);
@@ -27,6 +28,8 @@ const FIRST_RETRY: Duration = Duration::seconds(1);
 const SLOWEST_RETRY: Duration = Duration::minutes(5);
 /// A change that waits longer needs a look by an operator.
 const LATE: Duration = Duration::minutes(5);
+/// Between two looks at an object that another relay delivers.
+const SHORT_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
 const PAGE: usize = 500;
 /// So many objects in a row that cannot be looked up do not end a comparison.
 const FAILURES_PASSED_OVER: u32 = 4;
@@ -168,11 +171,43 @@ impl AccessSync {
 
     pub async fn deliver_next(&self) -> AppResult<Step> {
         let now = self.clock.now();
-        if self.state.paused_until.lock().is_some_and(|end| now < end) {
+        if self.is_paused(now) {
             return Ok(Step::Idle);
         }
         let token = self.ids.new_id();
-        let Some(claim) = self.changes.claim(&token, now, now + LEASE).await? else {
+        let claim = self.changes.claim(&token, now, now + LEASE).await?;
+        self.attempt(claim).await
+    }
+
+    /// Tries once to deliver what is queued for one object, or waits for the relay that is
+    /// at it, until then at most. Returns whether nothing is queued any more.
+    pub async fn deliver_object(&self, object: &ObjectRef, until: Instant) -> AppResult<bool> {
+        while Instant::now() < until {
+            if self.changes.queued(from_ref(object)).await?.is_empty() {
+                return Ok(true);
+            }
+            let now = self.clock.now();
+            if self.is_paused(now) {
+                return Ok(false);
+            }
+            let (token, end) = (self.ids.new_id(), now + LEASE);
+            let claim = self.changes.claim_object(object, &token, now, end);
+            match self.attempt(claim.await?).await? {
+                Step::Delivered => {}
+                Step::Idle => sleep(SHORT_WAIT).await,
+                Step::Stopped | Step::Failed => return Ok(false),
+            }
+        }
+        // The last attempt may have succeeded after that time.
+        Ok(self.changes.queued(from_ref(object)).await?.is_empty())
+    }
+
+    fn is_paused(&self, now: DateTime<Utc>) -> bool {
+        self.state.paused_until.lock().is_some_and(|end| now < end)
+    }
+
+    async fn attempt(&self, claim: Option<Claim>) -> AppResult<Step> {
+        let Some(claim) = claim else {
             return Ok(Step::Idle);
         };
         match self.deliver(&claim).await {

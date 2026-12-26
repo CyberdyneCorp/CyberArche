@@ -57,6 +57,7 @@ impl TeamspaceUseCases {
                 granted_at: now,
             })
             .await?;
+        self.access.created(&teamspace.id).await;
         Ok(teamspace)
     }
 
@@ -93,7 +94,7 @@ impl TeamspaceUseCases {
         user_id: UserId,
         role: Role,
     ) -> AppResult<TeamspaceMembership> {
-        let teamspace_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let teamspace = self.owned(caller, id).await?;
         let members = self.teamspaces.members(id).await?;
         let current = members.iter().find(|member| member.user_id == user_id);
         let current = current.map(|member| member.role);
@@ -102,12 +103,15 @@ impl TeamspaceUseCases {
             .await?;
         let granted_at = self.clock.now();
         let membership = TeamspaceMembership {
-            teamspace_id,
+            teamspace_id: teamspace.id.clone(),
             user_id,
             role,
             granted_at,
         };
         self.teamspaces.add_member(&membership).await?;
+        self.access
+            .changed(&teamspace.workspace_id, &teamspace.id)
+            .await;
         Ok(membership)
     }
 
@@ -117,8 +121,10 @@ impl TeamspaceUseCases {
         id: &TeamspaceId,
         user: &UserId,
     ) -> AppResult<()> {
-        self.with_role(caller, id, Role::Owner).await?;
-        self.teamspaces.remove_member(id, user).await
+        let teamspace = self.owned(caller, id).await?;
+        self.teamspaces.remove_member(id, user).await?;
+        self.access.changed(&teamspace.workspace_id, id).await;
+        Ok(())
     }
 
     pub async fn members(
@@ -133,14 +139,21 @@ impl TeamspaceUseCases {
     /// Deletes a teamspace and its folders. Its documents go to the trash,
     /// detached, so they survive without pointing at something that is gone.
     pub async fn delete(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<()> {
-        let teamspace = self.with_role(caller, id, Role::Owner).await?;
+        let teamspace = self.owned(caller, id).await?;
         let tenant = &caller.tenant_id;
+        let folders = self.folders.list_for_teamspace(tenant, id).await?;
+        let reached = self
+            .access
+            .reached_with(&teamspace.workspace_id, id, &folders)
+            .await?;
         let now = self.clock.now();
         self.documents.trash_teamspace(&teamspace, now).await?;
-        for folder in self.folders.list_for_teamspace(tenant, id).await? {
+        for folder in &folders {
             self.folders.delete(tenant, &folder.id).await?;
         }
-        self.teamspaces.delete(tenant, id).await
+        self.teamspaces.delete(tenant, id).await?;
+        self.access.ended(id, reached).await;
+        Ok(())
     }
 
     pub async fn documents(
@@ -154,18 +167,32 @@ impl TeamspaceUseCases {
             .await
     }
 
+    /// For changing who has access.
+    async fn owned(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<Teamspace> {
+        let teamspace = self.stored(caller, id).await?;
+        self.access
+            .current()
+            .require_teamspace(caller, &teamspace, Role::Owner)
+            .await?;
+        Ok(teamspace)
+    }
+
     async fn with_role(
         &self,
         caller: &CallerContext,
         id: &TeamspaceId,
         role: Role,
     ) -> AppResult<Teamspace> {
-        let teamspace = self.teamspaces.get(&caller.tenant_id, id).await?;
-        let teamspace = teamspace.ok_or_else(|| AppError::not_found("teamspace not found"))?;
+        let teamspace = self.stored(caller, id).await?;
         self.access
             .require_teamspace(caller, &teamspace, role)
             .await?;
         Ok(teamspace)
+    }
+
+    async fn stored(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<Teamspace> {
+        let teamspace = self.teamspaces.get(&caller.tenant_id, id).await?;
+        teamspace.ok_or_else(|| AppError::not_found("teamspace not found"))
     }
 }
 

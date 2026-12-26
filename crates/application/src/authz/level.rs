@@ -33,6 +33,12 @@ impl Level {
         Self::between(self.known.max(Some(role)), self.possible)
     }
 
+    /// The lower of this and a role that is known. Where that is lower than all that this
+    /// can be, what is missing here does not matter.
+    pub fn at_most(self, role: Option<Role>) -> Self {
+        Self::between(self.known.min(role), self.possible.min(role))
+    }
+
     /// Fails unless all of it is known.
     pub fn role(self) -> AppResult<Option<Role>> {
         match self.known == self.possible {

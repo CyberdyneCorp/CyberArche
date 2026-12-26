@@ -13,7 +13,7 @@ use cyberarche_application::ports::identity::Claims;
 use cyberarche_domain::memberships::Role;
 use cyberarche_server::{
     AccessDecisions, Container, Environment, Overrides, Settings, access_setup,
-    start_access_comparison, start_access_relay,
+    start_access_decisions, start_access_relay,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -28,7 +28,11 @@ const ANA: &str = "00000000-0000-4000-8000-00000000000a";
 const BO: &str = "00000000-0000-4000-8000-00000000000b";
 const PATIENCE: Duration = Duration::from_secs(20);
 
-fn comparing<'a>(database: &'a str, pyloros: &'a str, percent: &'a str) -> [(&'a str, &'a str); 9] {
+pub fn comparing<'a>(
+    database: &'a str,
+    pyloros: &'a str,
+    percent: &'a str,
+) -> [(&'a str, &'a str); 9] {
     [
         ("backend", "postgres"),
         ("database_url", database),
@@ -58,7 +62,7 @@ fn ana() -> Overrides {
     }
 }
 
-async fn migrated() -> Option<EmptyDatabase> {
+pub async fn migrated() -> Option<EmptyDatabase> {
     let database = EmptyDatabase::create().await?;
     cyberarche_postgres::migrate(&database.url).await.unwrap();
     Some(database)
@@ -73,7 +77,7 @@ async fn start(
 ) -> (Service, JoinSet<()>) {
     let changes = comparing(&database.url, pyloros, percent);
     let service = Service::with(&changes, overrides).await;
-    let running = start_access_comparison(&service.settings, &service.container);
+    let running = start_access_decisions(&service.settings, &service.container);
     assert!(!running.is_empty());
     (service, running)
 }
@@ -143,13 +147,9 @@ fn the_settings_choose_who_decides() {
     assert_eq!(decisions("").unwrap(), AccessDecisions::Local);
     assert_eq!(decisions("local").unwrap(), AccessDecisions::Local);
     assert_eq!(decisions("compare").unwrap(), AccessDecisions::Compare);
-    for (value, message) in [
-        ("pyloros", "not possible yet"),
-        ("both", "local or compare"),
-    ] {
-        let error = decisions(value).unwrap_err().to_string();
-        assert!(error.contains(message), "{error}");
-    }
+    assert_eq!(decisions("pyloros").unwrap(), AccessDecisions::Pyloros);
+    let error = decisions("both").unwrap_err().to_string();
+    assert!(error.contains("local, compare or pyloros"), "{error}");
     let percent = |value| read("ACCESS_COMPARE_PERCENT", value);
     assert_eq!(percent("100").unwrap().access_compare_percent, 100);
     for value in ["101", "-1", "some"] {
@@ -158,24 +158,34 @@ fn the_settings_choose_who_decides() {
 }
 
 #[tokio::test]
-async fn comparing_needs_pyloros_and_a_database() {
+async fn relationships_need_pyloros_and_a_database() {
     let build = async |changes: &[(&str, &str)]| {
         let built = Container::build(&settings(changes), with_tokens()).await;
         built.err().map(|error| format!("{error:#}"))
     };
-    let compare = ("access_decisions", "compare");
-    let error = build(&[compare]).await.unwrap();
-    assert!(error.contains("postgres backend"), "{error}");
+    for decisions in ["compare", "pyloros"] {
+        let error = build(&[("access_decisions", decisions)]).await.unwrap();
+        let expected = format!("access_decisions={decisions} requires the postgres backend");
+        assert_eq!(error, expected);
+    }
     let Some(database) = migrated().await else {
         return;
     };
-    let mut changes = comparing(&database.url, DOWN, "10");
-    changes[5].1 = "";
-    let error = build(&changes).await.unwrap();
-    assert!(error.contains("access_decisions=compare"), "{error}");
-    assert!(error.contains("auth_client_secret"), "{error}");
-    changes[7].1 = "local";
-    assert_eq!(build(&changes).await, None);
+    for decisions in ["compare", "pyloros"] {
+        let mut changes = comparing(&database.url, DOWN, "10");
+        changes[7].1 = decisions;
+        changes[5].1 = "";
+        let error = build(&changes).await.unwrap();
+        let expected = format!("access_decisions={decisions} is not possible");
+        assert!(error.contains(&expected), "{error}");
+        assert!(error.contains("auth_client_secret"), "{error}");
+        // It starts without an answer, too.
+        changes[5].1 = "client-secret";
+        assert_eq!(build(&changes).await, None);
+        changes[5].1 = "";
+        changes[7].1 = "local";
+        assert_eq!(build(&changes).await, None);
+    }
 }
 
 /// Pyloros at its slowest: it accepts calls and answers after 5 seconds.

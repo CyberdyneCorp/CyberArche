@@ -16,6 +16,7 @@ use cyberarche_domain::placement::{
 use cyberarche_domain::teamspaces::Teamspace;
 use cyberarche_domain::workspaces::Workspace;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 #[derive(Debug, Default)]
 pub struct MemoryWorkspaces(Table<WorkspaceId, Workspace>);
@@ -59,6 +60,23 @@ pub struct MemoryDocuments(Table<DocumentId, Document>);
 impl MemoryDocuments {
     pub(super) fn ids(&self) -> Vec<DocumentId> {
         self.0.keys()
+    }
+
+    /// Of the documents directly in these folders or teamspaces, without the trash.
+    pub(super) fn workspaces_of(
+        &self,
+        folders: &[FolderId],
+        teamspaces: &[TeamspaceId],
+    ) -> HashSet<WorkspaceId> {
+        let found = self.0.select(|document| {
+            let folder = document.folder_id.as_ref();
+            let teamspace = document.teamspace_id.as_ref();
+            let is_inside = folder.is_some_and(|id| folders.contains(id))
+                || teamspace.is_some_and(|id| teamspaces.contains(id));
+            is_inside && !document.trashed
+        });
+        let workspaces = found.into_iter().map(|document| document.workspace_id);
+        workspaces.collect()
     }
 
     /// Puts the documents that move with a folder where it is now.

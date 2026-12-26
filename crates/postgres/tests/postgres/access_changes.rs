@@ -3,16 +3,20 @@
 
 use crate::support::*;
 use chrono::TimeDelta;
-use cyberarche_application::memory::MemoryAccessChanges;
+use cyberarche_application::memory::{
+    MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryTeamspaces, MemoryWorkspaces,
+};
 use cyberarche_application::ports::access_changes::{AccessChanges, Claim, Known};
 use cyberarche_application::ports::folders::FolderRepository;
 use cyberarche_application::ports::repositories::{DocumentRepository, MembershipRepository};
 use cyberarche_application::ports::teamspaces::TeamspaceRepository;
+use cyberarche_domain::documents::Document;
+use cyberarche_domain::folders::Folder;
 use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
-use cyberarche_domain::teamspaces::TeamspaceMembership;
+use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
 use cyberarche_postgres::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -538,6 +542,173 @@ async fn it_tells_which_of_some_objects_are_queued() {
 }
 
 #[tokio::test]
+async fn one_object_is_claimed_under_the_same_conditions() {
+    for queue in Queue::all().await {
+        queue.change("d").await;
+        queue.change("e").await;
+        let claim = async |id: &str, token: &str, minute: i64| {
+            let (now, until) = (minutes_later(minute), minutes_later(minute + 1));
+            let object = object(id);
+            let claim = queue.changes.claim_object(&object, token, now, until);
+            claim.await.unwrap()
+        };
+        assert_eq!(claim("nothing", "a", 0).await, None);
+        let first = claim("e", "a", 0).await.unwrap();
+        assert_eq!((&first.object, first.attempts), (&object("e"), 1));
+        // Leased, also for the relay.
+        assert_eq!(claim("e", "b", 0).await, None);
+        assert_eq!(queue.claim("b", 0).await.unwrap().object, object("d"));
+        assert_eq!(queue.claim("b", 0).await, None);
+        let second = claim("e", "b", 1).await.unwrap();
+        assert_eq!(second.attempts, 2);
+        assert!(!queue.finish(&first, &relationships()).await);
+        // Waiting for its next attempt.
+        let postponed = queue.changes.postpone(&second, minutes_later(5), "down");
+        postponed.await.unwrap();
+        assert_eq!(claim("e", "a", 4).await, None);
+        let third = claim("e", "a", 5).await.unwrap();
+        assert!(queue.finish(&third, &relationships()).await);
+        assert_eq!(claim("e", "a", 9).await, None);
+    }
+}
+
+/// "type id" for each.
+fn objects(names: &[&str]) -> Vec<ObjectRef> {
+    let parse = |name: &&str| {
+        let (kind, id) = name.split_once(' ').unwrap();
+        ObjectRef::new(ObjectType::parse(kind).unwrap(), id)
+    };
+    names.iter().map(parse).collect()
+}
+
+/// In "ws-1" the folder "top" with "sub", and in that "team", which belongs to "ts-1".
+fn nested_places() -> (Teamspace, [Folder; 3]) {
+    let folder = |id: &str, teamspace: Option<&str>, parent: Option<&str>| Folder {
+        id: id.into(),
+        workspace_id: "ws-1".into(),
+        tenant_id: "acme".into(),
+        name: "Folder".into(),
+        created_by: alice(),
+        created_at: now(),
+        teamspace_id: teamspace.map(Into::into),
+        parent_folder_id: parent.map(Into::into),
+        owner_id: alice(),
+    };
+    let folders = [
+        folder("top", None, None),
+        folder("sub", None, Some("top")),
+        folder("team", Some("ts-1"), Some("sub")),
+    ];
+    let teamspace = Teamspace {
+        id: "ts-1".into(),
+        workspace_id: "ws-1".into(),
+        tenant_id: "acme".into(),
+        name: "Team".into(),
+        icon: "T".into(),
+        created_by: alice(),
+        created_at: now(),
+    };
+    (teamspace, folders)
+}
+
+/// What a change of `changed` concerns, in both adapters.
+async fn assert_changing(changed: &[&str], expected: &[&str]) {
+    let asked = objects(&[
+        "workspace ws-1",
+        "workspace ws-2",
+        "teamspace ts-1",
+        "folder top",
+        "folder sub",
+        "folder team",
+        "folder gone",
+        "document loose",
+    ]);
+    let (changed, expected) = (objects(changed), objects(expected));
+    let expected: HashSet<_> = expected.into_iter().collect();
+    assert_eq!(changing_in_memory(&changed, &asked).await, expected);
+    if let Some(changing) = changing_in_postgres(&changed, &asked).await {
+        assert_eq!(changing, expected);
+    }
+}
+
+async fn changing_in_memory(changed: &[ObjectRef], asked: &[ObjectRef]) -> HashSet<ObjectRef> {
+    let (teamspace, folders) = nested_places();
+    let folder_rows = Arc::new(MemoryFolders::default());
+    let teamspaces = Arc::new(MemoryTeamspaces::default());
+    teamspaces.add(&teamspace).await.unwrap();
+    for folder in &folders {
+        folder_rows.add(folder).await.unwrap();
+    }
+    let memory = MemoryAccessChanges::of(
+        Arc::new(MemoryWorkspaces::default()),
+        teamspaces,
+        folder_rows,
+        Arc::new(MemoryDocuments::default()),
+    );
+    for object in changed {
+        memory.queue(object.clone(), now());
+    }
+    memory.changing(asked).await.unwrap()
+}
+
+async fn changing_in_postgres(
+    changed: &[ObjectRef],
+    asked: &[ObjectRef],
+) -> Option<HashSet<ObjectRef>> {
+    let (teamspace, folders) = nested_places();
+    let db = TestDatabase::create().await?;
+    db.sql(
+        "INSERT INTO workspaces (id, tenant_id, name, created_by, created_at)
+         VALUES ('ws-1', 'acme', 'WS', 'alice', now())",
+    )
+    .await;
+    PostgresTeamspaces(db.clone())
+        .add(&teamspace)
+        .await
+        .unwrap();
+    for folder in &folders {
+        PostgresFolders(db.clone()).add(folder).await.unwrap();
+    }
+    db.sql("DELETE FROM access_changes").await;
+    let changes = PostgresAccessChanges(db.clone());
+    for object in changed {
+        let (kind, id) = (object.kind.as_str(), &object.id);
+        db.sql(&format!(
+            "SELECT queue_access_changes('{kind}', ARRAY['{id}'])"
+        ))
+        .await;
+    }
+    Some(changes.changing(asked).await.unwrap())
+}
+
+#[tokio::test]
+async fn objects_to_look_at_again_are_not_changing() {
+    for queue in Queue::all().await {
+        let (changes, asked) = (&queue.changes, [object("d"), object("e")]);
+        assert!(changes.changing(&asked).await.unwrap().is_empty());
+        changes.queue_again(&asked).await.unwrap();
+        assert!(changes.changing(&asked).await.unwrap().is_empty());
+        queue.change("e").await;
+        let changing = changes.changing(&asked).await.unwrap();
+        assert_eq!(changing, [object("e")].into());
+        assert!(changes.changing(&[]).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_change_concerns_what_is_below_it() {
+    let below_workspace = ["workspace ws-1", "teamspace ts-1", "folder team"];
+    assert_changing(&["workspace ws-1"], &below_workspace).await;
+    assert_changing(&["teamspace ts-1"], &below_workspace[1..]).await;
+    let folders = ["folder top", "folder sub", "folder team"];
+    assert_changing(&["folder top"], &folders).await;
+    assert_changing(&["folder sub"], &folders[1..]).await;
+    assert_changing(&["document loose"], &["document loose"]).await;
+    // Its row is not there any more.
+    assert_changing(&["folder gone", "document other"], &["folder gone"]).await;
+}
+
+#[tokio::test]
 async fn one_process_at_a_time_has_the_turn_to_compare() {
     for queue in Queue::all().await {
         let turn = async || queue.changes.comparison_turn().await.unwrap();
@@ -619,4 +790,88 @@ async fn relays_do_not_wait_for_each_other() {
     let objects = claims.map(|claim| claim.unwrap().unwrap().object.id);
     let objects: BTreeSet<_> = objects.into_iter().collect();
     assert_eq!(objects.len(), 4);
+}
+
+/// Adds the places of `nested_places`, and to them items of other workspaces, as they are
+/// from before places were checked: in the folder "sub" the folder "stray" of "ws-2" with a
+/// document of "ws-3", and in the teamspace a document of "ws-4". One in the trash does not
+/// count.
+async fn add_strays(
+    teamspaces: &dyn TeamspaceRepository,
+    folders: &dyn FolderRepository,
+    documents: &dyn DocumentRepository,
+) {
+    let (teamspace, places) = nested_places();
+    teamspaces.add(&teamspace).await.unwrap();
+    let stray = Folder {
+        id: "stray".into(),
+        workspace_id: "ws-2".into(),
+        ..places[1].clone()
+    };
+    let stray = Folder {
+        parent_folder_id: Some("sub".into()),
+        ..stray
+    };
+    for folder in places.iter().chain([&stray]) {
+        folders.add(folder).await.unwrap();
+    }
+    for (id, workspace, folder, teamspace, trashed) in [
+        ("in-stray", "ws-3", Some("stray"), None, false),
+        ("in-team", "ws-4", None, Some("ts-1"), false),
+        ("gone", "ws-5", Some("top"), None, true),
+    ] {
+        let document = Document {
+            workspace_id: workspace.into(),
+            folder_id: folder.map(Into::into),
+            teamspace_id: teamspace.map(Into::into),
+            trashed,
+            ..document(id)
+        };
+        documents.add(&document).await.unwrap();
+    }
+}
+
+/// Every workspace in which a change of access may matter has to be told.
+#[tokio::test]
+async fn the_workspaces_of_what_is_inside_are_found() {
+    let (teamspaces, documents) = (Arc::default(), Arc::<MemoryDocuments>::default());
+    let folders = Arc::new(MemoryFolders::of(documents.clone()));
+    let (teamspaces, workspaces): (Arc<MemoryTeamspaces>, _) = (teamspaces, Arc::default());
+    add_strays(&*teamspaces, &*folders, &*documents).await;
+    let memory = MemoryAccessChanges::of(workspaces, teamspaces, folders, documents);
+    let mut adapters: Vec<Box<dyn AccessChanges>> = vec![Box::new(memory)];
+    // It is dropped with this.
+    let db = TestDatabase::create().await;
+    if let Some(db) = &db {
+        db.sql(
+            "INSERT INTO workspaces (id, tenant_id, name, created_by, created_at)
+             SELECT 'ws-' || n, 'acme', 'WS', 'alice', now() FROM generate_series(1, 5) AS n",
+        )
+        .await;
+        let rows = || (**db).clone();
+        let (teamspaces, folders) = (PostgresTeamspaces(rows()), PostgresFolders(rows()));
+        add_strays(&teamspaces, &folders, &PostgresDocuments(rows())).await;
+        adapters.push(Box::new(PostgresAccessChanges(rows())));
+    }
+    for changes in &adapters {
+        for (object, expected) in [
+            // What a folder is given does not depend on its teamspace.
+            ("folder top", &["ws-1", "ws-2", "ws-3"][..]),
+            ("folder stray", &["ws-2", "ws-3"]),
+            ("folder gone", &[]),
+            // Its own folder "team", and not what is in that.
+            ("teamspace ts-1", &["ws-1", "ws-4"]),
+            ("workspace ws-1", &["ws-1", "ws-4"]),
+            ("workspace ws-2", &[]),
+            ("document in-stray", &[]),
+        ] {
+            let mut found = changes
+                .workspaces_inside(&objects(&[object])[0])
+                .await
+                .unwrap();
+            found.sort();
+            let found: Vec<_> = found.iter().map(|id| id.as_str()).collect();
+            assert_eq!(found, expected, "{object}");
+        }
+    }
 }

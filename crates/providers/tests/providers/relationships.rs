@@ -16,12 +16,13 @@ use cyberarche_providers::{
 };
 use serde_json::{Value, json as value};
 use std::fmt::Debug;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TOKEN_PATH: &str = "/api/v1/auth/oauth2/token";
 const REBAC: &str = "/api/v1/clients/me/rebac";
+const USER: &str = "0b9d1f0a-6d0c-4c39-9f0b-0d2f3a4b5c6d";
 const SCOPES: &str = "rebac:check rebac:manage rebac:read";
 
 fn adapter(url: &str, limits: RelationshipLimits) -> PylorosRelationships {
@@ -83,7 +84,7 @@ fn batch(writes: usize) -> RelationshipBatch {
 }
 
 async fn ask(adapter: &PylorosRelationships, count: usize) -> RelationshipResult<Vec<Decision>> {
-    adapter.check_bulk(&"u".into(), &checks(count)).await
+    adapter.check_bulk(&USER.into(), &checks(count)).await
 }
 
 fn assert_unavailable<T: Debug>(result: &RelationshipResult<T>) {
@@ -129,7 +130,7 @@ async fn requests_have_the_shapes_and_the_token_that_pyloros_expects() {
         panic!("{} requests", requests.len());
     };
     assert_eq!(token.form()["client_id"], "client");
-    let expected = value!({"user_id": "u", "checks": [
+    let expected = value!({"user_id": USER, "checks": [
         {"object": {"type": "document", "id": "d"}, "permission": "read"},
     ]});
     assert_eq!((check.method.as_str(), check.json()), ("POST", expected));
@@ -394,6 +395,73 @@ async fn only_so_many_checks_run_at_once_and_they_share_one_token() {
     }
     assert_eq!(running.1.load(Ordering::SeqCst), 2);
     assert_eq!(tokens.load(Ordering::SeqCst), 1);
+}
+
+/// A Pyloros that allows everything and gives out the tokens `token-1`, `token-2` and so on,
+/// which end after `lifetime` seconds. It takes the time in the lock for each.
+async fn slow_tokens(lifetime: u64) -> (String, Arc<AtomicUsize>, Arc<Mutex<Duration>>) {
+    let tokens = Arc::new(AtomicUsize::new(0));
+    let delay = Arc::new(Mutex::new(Duration::ZERO));
+    let state = (tokens.clone(), delay.clone());
+    let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+        let (tokens, delay) = state.clone();
+        async move {
+            if request.uri().path() != TOKEN_PATH {
+                return json(200, value!({"results": [{"allowed": true}]}));
+            }
+            let token = format!("token-{}", tokens.fetch_add(1, Ordering::SeqCst) + 1);
+            let delay = *delay.lock().unwrap();
+            tokio::time::sleep(delay).await;
+            json(200, value!({"access_token": token, "expires_in": lifetime}))
+        }
+    });
+    (crate::support::serve(app).await, tokens, delay)
+}
+
+/// Regression: each check dropped the request for a token when its time was up, and the
+/// next one started again. So nothing was decided as long as tokens took that long.
+#[tokio::test]
+async fn a_token_that_takes_longer_than_a_check_arrives_all_the_same() {
+    let (url, tokens, delay) = slow_tokens(300).await;
+    *delay.lock().unwrap() = Duration::from_millis(500);
+    let limits = RelationshipLimits {
+        check_timeout: Duration::from_millis(200),
+        failures_in_a_row: 100,
+        ..RelationshipLimits::default()
+    };
+    let adapter = adapter(&url, limits);
+    assert_unavailable(&ask(&adapter, 1).await);
+    let started = Instant::now();
+    while ask(&adapter, 1).await.is_err() {
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+    assert_eq!(tokens.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_token_is_replaced_while_it_still_works() {
+    // So short that it is due at once.
+    let (url, tokens, delay) = slow_tokens(20).await;
+    let limits = RelationshipLimits {
+        check_timeout: Duration::from_secs(5),
+        ..RelationshipLimits::default()
+    };
+    let adapter = adapter(&url, limits.clone());
+    ask(&adapter, 1).await.unwrap();
+    // The next attempt has to wait a little, however many calls there are.
+    for _ in 0..5 {
+        ask(&adapter, 1).await.unwrap();
+    }
+    assert_eq!(tokens.load(Ordering::SeqCst), 1);
+
+    *delay.lock().unwrap() = Duration::from_secs(60);
+    tokio::time::sleep(limits.pause).await;
+    let started = Instant::now();
+    for _ in 0..5 {
+        ask(&adapter, 1).await.unwrap();
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(tokens.load(Ordering::SeqCst), 2);
 }
 
 /// Accepts only tokens after the first.

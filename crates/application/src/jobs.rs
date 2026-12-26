@@ -18,6 +18,13 @@ use std::time::Duration;
 const POLL_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_BACKOFF: Duration = Duration::from_secs(2);
 
+/// Between two attempts of a job without an answer.
+const NO_ANSWER_PAUSE: Duration = Duration::from_secs(5);
+/// A day at least.
+const MAX_ATTEMPTS: u64 = 24 * 60 * 60 / 5;
+/// The field of a payload with the attempts so far.
+const ATTEMPTS: &str = "attempts";
+
 #[async_trait]
 pub trait JobHandler: Send + Sync {
     async fn run(&self, payload: &Value) -> AppResult<()>;
@@ -68,9 +75,32 @@ impl JobRunner {
             );
             return;
         };
-        if let Err(error) = handler.run(&job.payload).await {
+        let Err(error) = handler.run(&job.payload).await else {
+            return;
+        };
+        let attempts = job.payload[ATTEMPTS].as_u64().unwrap_or(0) + 1;
+        if error.is_unavailable() && attempts < MAX_ATTEMPTS {
+            return self.run_later(job, attempts).await;
+        }
+        tracing::error!(job = job.id, kind = job.kind, %error, "job failed");
+    }
+
+    /// The caller was told that the job is accepted, so it must outlast a time without
+    /// answers about access.
+    async fn run_later(&self, job: &QueuedJob, attempts: u64) {
+        tracing::warn!(
+            job = job.id,
+            kind = job.kind,
+            attempts,
+            "no answer; the job runs later"
+        );
+        let mut payload = job.payload.clone();
+        payload[ATTEMPTS] = attempts.into();
+        // Queued before the pause: a worker that stops meanwhile does not lose it.
+        if let Err(error) = self.queue.enqueue(&job.kind, payload).await {
             tracing::error!(job = job.id, kind = job.kind, %error, "job failed");
         }
+        tokio::time::sleep(NO_ANSWER_PAUSE).await;
     }
 }
 

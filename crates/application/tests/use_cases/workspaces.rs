@@ -1,4 +1,5 @@
 use crate::world::*;
+use cyberarche_application::authz::AccessControl;
 use cyberarche_application::memory::*;
 use cyberarche_application::ports::rag::Rag;
 use cyberarche_application::ports::repositories::MembershipRepository;
@@ -71,9 +72,17 @@ async fn get_is_tenant_isolated() {
 }
 
 fn with_rag(rag: Option<Arc<MemoryRag>>, memberships: Arc<MemoryMemberships>) -> WorkspaceUseCases {
+    let access = AccessControl::new(
+        memberships.clone(),
+        Arc::new(MemoryTeamspaces::default()),
+        Arc::new(MemoryShareLinks::default()),
+        Arc::new(MemoryFolders::default()),
+        Arc::new(FixedClock::default()),
+    );
     WorkspaceUseCases {
         workspaces: Arc::new(MemoryWorkspaces::default()),
         memberships,
+        access,
         clock: Arc::new(FixedClock::default()),
         ids: Arc::new(SequentialIds::default()),
         rag: rag.map(|rag| rag as Arc<dyn Rag>),

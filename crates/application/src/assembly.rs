@@ -38,6 +38,7 @@ use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::ports::templates::TemplateRepository;
 use crate::ports::web_media::WebMedia;
+use crate::use_cases::access_delivery::AccessDelivery;
 use crate::use_cases::access_list::AccessListUseCases;
 use crate::use_cases::agent::AgentUseCases;
 use crate::use_cases::agent_persona::AgentPersonaUseCases;
@@ -177,6 +178,9 @@ pub struct Services {
     pub web_media: Option<Arc<dyn WebMedia>>,
     pub google: Option<Arc<dyn GoogleWorkspace>>,
     pub channels: Vec<Arc<dyn NotificationChannel>>,
+    /// The relationship graph that decides about access in place of the local rules, and
+    /// what brings changes to it and to the other processes.
+    pub access_graph: Option<AccessDelivery>,
     /// Compares what the local rules decide with the relationship graph.
     pub access_comparison: Option<Arc<AccessComparison>>,
     /// The least time between two digests to one user.
@@ -246,11 +250,17 @@ impl Core {
             Some(comparison) => access.compared_by(comparison.clone()),
             None => access,
         };
+        let access = match &services.access_graph {
+            Some(graph) => access
+                .decided_by(graph.sync.relationships.clone(), graph.sync.changes.clone())
+                .delivered_by(graph.clone()),
+            None => access,
+        };
         let placement = Placement {
             documents: rows.documents.clone(),
             folders: rows.folders.clone(),
             teamspaces: rows.teamspaces.clone(),
-            access: access.clone(),
+            access: access.current(),
         };
         let (clock, ids) = (&services.clock, &services.ids);
         let google = |google: &Arc<dyn GoogleWorkspace>| {
@@ -380,6 +390,7 @@ impl UseCases {
             workspaces: WorkspaceUseCases {
                 workspaces: rows.workspaces.clone(),
                 memberships: rows.memberships.clone(),
+                access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
                 rag: Some(services.rag.clone()),

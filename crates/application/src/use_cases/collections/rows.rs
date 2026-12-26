@@ -27,12 +27,9 @@ impl CollectionUseCases {
             teamspace_id: None,
             folder_id: None,
         };
-        let row = Document {
-            collection_id: Some(collection.id),
-            ..self.documents.create(caller, new).await?
-        };
-        self.document_rows.update(&row).await?;
-        Ok(row)
+        self.documents
+            .create_row(caller, new, Some(collection.id))
+            .await
     }
 
     /// Sets several properties of a row; nothing is stored if one is invalid.

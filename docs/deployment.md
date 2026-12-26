@@ -113,7 +113,7 @@ makes the workers write relationships.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `CYBERARCHE_ACCESS_DECISIONS` | `local` | `local`, or `compare`. `pyloros` is refused at start until a later version. |
+| `CYBERARCHE_ACCESS_DECISIONS` | `local` | `local`, `compare` or `pyloros`. Keep `local` or `compare`: see "Letting Pyloros decide". |
 | `CYBERARCHE_ACCESS_COMPARE_PERCENT` | `10` | How many of 100 checks are compared, from 0 to 100, besides those of requests for changes. |
 
 **Installing the model.** The model is `deploy/pyloros/rebac-model.json` and is built
@@ -248,12 +248,78 @@ comparison took 3 seconds for 1,000 pairs of a person and an object; it asks for
 at a time. Before that it reads the relationships of one object after another.
 
 - `not compared, because the id is no UUID` names people whom Pyloros cannot know. This
-  alone is no failure, but they will lose access when Pyloros decides.
+  alone is no failure, but they will lose access when Pyloros decides. In `compare` they
+  are logged as a difference wherever the rows give them a role.
 - A person whose account was deleted in Pyloros shows up as different wherever the rows
   still give them a role. Remove those roles.
 - `access sync` repairs relationships that were changed by hand.
 
 To stop comparing, set `local` and restart.
+
+### Letting Pyloros decide
+
+`CYBERARCHE_ACCESS_DECISIONS=pyloros` exists but is not to be used yet. It may only be set
+once every condition under "Switching needs all of these" in design D-8 of the OpenSpec
+change `pyloros-permissions` is met and recorded. The deployment configuration keeps
+`local`.
+
+With it Pyloros decides instead of the stored rows, which stay the record of who was given
+access:
+
+- It needs `CYBERARCHE_ACCESS_SYNC_ENABLED=true` for the workers, and the same start
+  conditions as `compare`. A missing model or scope is logged as the error `relationships
+  are not ready`, and every request about a document then fails.
+- While Pyloros gives no answer, documents are unavailable: 503 over HTTP, an error of the
+  tool over MCP, close code 1013 for live connections. There is no automatic return to the
+  local rules. Access can be neither given nor removed during that time.
+- A request that changes access waits up to 2 seconds for its delivery and succeeds either
+  way. `a change of access is left to the relay` is logged when that did not work. Until
+  the relay delivers it, removed access has ended and new access does not work yet.
+- Creating a document is the exception: when Pyloros does not take it within 2 seconds, the
+  request answers 503 and the document is removed again. `a new document is left over` is
+  logged if that fails.
+- Service tokens are fetched in the background and replaced 30 seconds before they end. If
+  that takes longer than a second, only checks of a process without a token are affected,
+  until it arrives.
+- Scheduled agents wait 5 minutes for the next attempt, and uploaded files are processed
+  later.
+- Each API and MCP process remembers decisions for 5 seconds. A change of access is told to
+  the other processes over Redis (`cyberarche:access_changed`, with ids of workspaces only),
+  so removed access ends there at once, and within 5 seconds if the message is lost. Without
+  a connection to Redis nothing is remembered, and Pyloros is asked for each decision.
+- Open documents of a workspace are checked again within about a second after a change of
+  access in it, besides every 20 seconds. Access given while Pyloros was slow or down shows
+  in open documents at the regular check.
+
+**What it costs.** Measured on 2026-12-26 on one machine (24 cores, shared with other work,
+load average 9 to 12) with release builds of CyberArche and Pyloros, one API process, and
+PostgreSQL and Redis in local containers. Milliseconds, median / 95 %; the lists are of 12
+requests, so theirs is the slowest one:
+
+| | `local` | `pyloros`, first | `pyloros`, again within 5 s |
+| --- | --- | --- | --- |
+| Open a document (200) | 0.6 / 0.8 | 2.3 / 2.8 | 0.6 / 0.9 |
+| List a folder of 200 documents | 1.7 / 2.9 (first: 44) | 2.4 / 4.1 | 1.4 / 2.2 |
+| List 200 documents, each shared by itself | 3.1 / 3.5 | 13.0 / 14.7 | 4.4 / 5.3 |
+| 100 live connections opened at once | 85 / 91 | 85 / 100 | |
+| An edit over a live connection until it comes back | 0.9 / 1.2 | 3.3 / 4.5 | |
+
+With 100 live connections open, a removed person's 10 were closed after 525 ms at the
+latest, and 90 of a deleted folder after 994 ms. Opening a document meanwhile took 3.1 / 4.0.
+Nobody was disconnected by a change that did not concern them, or by the regular checks.
+
+A second run, with more other work on the machine, had single requests of 0.6 to 2.3 seconds
+in `pyloros`. In another, at a load average of about 20, calls to Pyloros took more than the
+second they may take, and live connections were refused with 1013 while 100 were opened at
+once. The web client tries again by itself.
+
+These numbers do **not** tell how production will behave: there every question also crosses
+the network between two servers, Pyloros serves other applications, its database and the one
+of CyberArche hold more, several people work at once, and the hardware differs. The
+condition of 95 % below 50 ms in design D-8 has to be measured from the production host with
+`compare`.
+
+To go back, set `local` and restart. Every change made meanwhile is in the rows.
 
 ## Enabling the Google Workspace connector (optional)
 

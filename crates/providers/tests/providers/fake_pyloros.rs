@@ -10,6 +10,7 @@ use cyberarche_application::memory::MemoryRelationships;
 use cyberarche_application::ports::relationships::{
     Check, Decision, Operation, RelationshipBatch, RelationshipError, Relationships,
 };
+use cyberarche_application::use_cases::access_rows::canonical_user;
 use cyberarche_domain::ids::UserId;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Permission, Relationship};
 use reqwest::Url;
@@ -20,11 +21,21 @@ use std::sync::Arc;
 const TOKEN: &str = "Bearer graph-token";
 
 pub async fn start(accounts: &[UserId]) -> String {
-    let graph = MemoryRelationships::with_accounts(accounts.iter().cloned());
-    serve(Router::new().fallback(answer).with_state(Arc::new(graph))).await
+    let fake = Fake {
+        graph: MemoryRelationships::with_accounts(accounts.iter().cloned()),
+        accounts: accounts.to_vec(),
+    };
+    serve(Router::new().fallback(answer).with_state(Arc::new(fake))).await
 }
 
-async fn answer(State(graph): State<Arc<MemoryRelationships>>, request: Request) -> Response {
+struct Fake {
+    graph: MemoryRelationships,
+    /// Their ids are taken for UUIDs, whatever they are.
+    accounts: Vec<UserId>,
+}
+
+async fn answer(State(fake): State<Arc<Fake>>, request: Request) -> Response {
+    let graph = &fake.graph;
     let (parts, body) = request.into_parts();
     let path = parts.uri.path().to_owned();
     if path == "/api/v1/auth/oauth2/token" {
@@ -40,7 +51,7 @@ async fn answer(State(graph): State<Arc<MemoryRelationships>>, request: Request)
     let body: Value = serde_json::from_slice(&body).unwrap_or_default();
     let path = path.strip_prefix("/api/v1/clients/me/rebac/");
     match (parts.method.as_str(), path.unwrap_or_default()) {
-        ("GET", "model") => read_model(&graph).await,
+        ("GET", "model") => read_model(graph).await,
         ("PUT", "model") => {
             let model = serde_json::from_value(body).unwrap();
             let conflict = "Stored relationships conflict with the proposed model";
@@ -51,9 +62,9 @@ async fn answer(State(graph): State<Arc<MemoryRelationships>>, request: Request)
                 written => done(written),
             }
         }
-        ("GET", "relationships") => list(&graph, parts.uri.query().unwrap()).await,
-        ("POST", "relationships/batch") => write(&graph, &body).await,
-        ("POST", "check/bulk") => check(&graph, &body).await,
+        ("GET", "relationships") => list(graph, parts.uri.query().unwrap()).await,
+        ("POST", "relationships/batch") => write(graph, &body).await,
+        ("POST", "check/bulk") => check(&fake, &body).await,
         _ => problem(404, "Not Found", value!({})),
     }
 }
@@ -144,7 +155,7 @@ async fn write(graph: &MemoryRelationships, body: &Value) -> Response {
     done(graph.write(&batch).await)
 }
 
-async fn check(graph: &MemoryRelationships, body: &Value) -> Response {
+async fn check(fake: &Fake, body: &Value) -> Response {
     assert_eq!(body.as_object().unwrap().len(), 2);
     let checks: Vec<Check> = array(&body["checks"])
         .iter()
@@ -165,7 +176,10 @@ async fn check(graph: &MemoryRelationships, body: &Value) -> Response {
         })
         .collect();
     let user = body["user_id"].as_str().unwrap().into();
-    let decisions = match graph.check_bulk(&user, &checks).await {
+    if !fake.accounts.contains(&user) && canonical_user(&user).is_none() {
+        return problem(422, "user_id: UUID parsing failed", value!({}));
+    }
+    let decisions = match fake.graph.check_bulk(&user, &checks).await {
         Ok(decisions) => decisions,
         Err(error) => return failed(error),
     };

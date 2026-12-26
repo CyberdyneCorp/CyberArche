@@ -32,7 +32,7 @@ impl FolderSharingUseCases {
         user_id: UserId,
         role: Role,
     ) -> AppResult<FolderGrant> {
-        let folder_id = self.owned(caller, id).await?.id;
+        let folder = self.owned(caller, id).await?;
         if user_id == caller.user_id && role != Role::Owner {
             return Err(AppError::validation(
                 "you cannot lower your own role; another owner can",
@@ -44,13 +44,14 @@ impl FolderSharingUseCases {
             .require_colleague(caller, &user_id, current, role)
             .await?;
         let grant = FolderGrant {
-            folder_id,
+            folder_id: folder.id.clone(),
             user_id,
             role,
             granted_by: caller.user_id.clone(),
             granted_at: self.clock.now(),
         };
         self.folders.add_grant(&grant).await?;
+        self.access.changed(&folder.workspace_id, &folder.id).await;
         Ok(grant)
     }
 
@@ -70,12 +71,12 @@ impl FolderSharingUseCases {
         id: &FolderId,
         user: &UserId,
     ) -> AppResult<()> {
-        self.owned(caller, id).await?;
-        if self.folders.remove_grant(id, user).await? {
-            Ok(())
-        } else {
-            Err(AppError::not_found("grant not found"))
+        let folder = self.owned(caller, id).await?;
+        if !self.folders.remove_grant(id, user).await? {
+            return Err(AppError::not_found("grant not found"));
         }
+        self.access.changed(&folder.workspace_id, &folder.id).await;
+        Ok(())
     }
 
     /// The folders that the caller reaches only through a grant, with their role, the

@@ -4,8 +4,11 @@ use crate::container::{Container, failure, in_postgres};
 use crate::settings::{AccessDecisions, Backend, Settings};
 use anyhow::{Context, Result, bail};
 use cyberarche_application::assembly::Repositories;
-use cyberarche_application::authz::{AccessComparison, BothRules};
+use cyberarche_application::authz::{AccessComparison, AccessNews, BothRules};
+use cyberarche_application::ports::bus::PeerBus;
 use cyberarche_application::ports::relationships::Relationships;
+use cyberarche_application::ports::telemetry::{Clock, IdGenerator};
+use cyberarche_application::use_cases::access_delivery::AccessDelivery;
 use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::AccessSetup;
 use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState, queue_everything};
@@ -61,13 +64,40 @@ pub(crate) fn access_comparison(
     if settings.access_decisions != AccessDecisions::Compare {
         return Ok(None);
     }
-    // In memory nothing notes the changes of access, so no relationships could follow.
-    if settings.backend != Backend::Postgres {
-        bail!("access_decisions=compare requires the postgres backend");
-    }
+    require_postgres(settings, "compare")?;
     let both = both_rules(settings, rows).context("access_decisions=compare is not possible")?;
     let comparison = AccessComparison::new(both, settings.access_compare_percent);
     Ok(Some(Arc::new(comparison)))
+}
+
+/// The graph that decides in place of the local rules, if `access_decisions` says so.
+/// Checks and deliveries share its adapter, so that both stop asking when it is down.
+pub(crate) fn access_graph(
+    settings: &Settings,
+    rows: &Repositories,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdGenerator>,
+    bus: Arc<dyn PeerBus>,
+) -> Result<Option<AccessDelivery>> {
+    if settings.access_decisions != AccessDecisions::Pyloros {
+        return Ok(None);
+    }
+    require_postgres(settings, "pyloros")?;
+    let news = AccessNews::new(ids.new_id(), bus);
+    let sync = sync(settings, rows, clock, ids);
+    let sync = sync.context("access_decisions=pyloros is not possible")?;
+    Ok(Some(AccessDelivery {
+        sync: Arc::new(sync),
+        news: Arc::new(news),
+    }))
+}
+
+/// In memory nothing notes the changes of access, so no relationships could follow.
+fn require_postgres(settings: &Settings, decisions: &str) -> Result<()> {
+    if settings.backend != Backend::Postgres {
+        bail!("access_decisions={decisions} requires the postgres backend");
+    }
+    Ok(())
 }
 
 /// Compares both evaluators for all stored access. It changes nothing.
@@ -92,13 +122,23 @@ async fn connect(settings: &Settings) -> Result<Database> {
 }
 
 pub fn access_sync(settings: &Settings, container: &Container) -> Result<AccessSync> {
-    let rows = &container.repositories;
+    let services = &container.services;
+    let (clock, ids) = (services.clock.clone(), services.ids.clone());
+    sync(settings, &container.repositories, clock, ids)
+}
+
+fn sync(
+    settings: &Settings,
+    rows: &Repositories,
+    clock: Arc<dyn Clock>,
+    ids: Arc<dyn IdGenerator>,
+) -> Result<AccessSync> {
     Ok(AccessSync {
         changes: rows.access_changes.clone(),
         rows: access_rows(rows),
         relationships: relationships(settings)?,
-        clock: container.services.clock.clone(),
-        ids: container.services.ids.clone(),
+        clock,
+        ids,
         state: SyncState::default(),
     })
 }

@@ -1,5 +1,6 @@
 //! Use cases, one module per capability.
 
+pub mod access_delivery;
 pub mod access_list;
 pub mod access_rows;
 pub mod access_setup;

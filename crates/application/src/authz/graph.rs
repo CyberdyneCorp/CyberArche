@@ -3,6 +3,7 @@
 //! Only for people of the organization that an item is in, which the caller has checked.
 //! Without an answer the level stays open, see `Level`.
 
+use super::cache::{Beginning, DecisionCache};
 use super::failures::Failures;
 use super::level::Level;
 use crate::error::AppResult;
@@ -13,7 +14,7 @@ use crate::ports::relationships::{
 use crate::ports::repositories::MembershipRepository;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
-use cyberarche_domain::ids::{FolderId, TeamspaceId, UserId};
+use cyberarche_domain::ids::{FolderId, TeamspaceId, UserId, WorkspaceId};
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Permission};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -40,6 +41,7 @@ pub(super) struct GraphRules {
 #[derive(Debug, Clone)]
 pub(super) struct Item {
     pub object: ObjectRef,
+    workspace: WorkspaceId,
     teamspace: Option<TeamspaceId>,
     /// The folder it is in.
     folder: Option<FolderId>,
@@ -48,9 +50,10 @@ pub(super) struct Item {
 
 impl Item {
     /// A workspace or teamspace. What contains it is not looked at.
-    pub fn space(space: impl Into<ObjectRef>) -> Self {
+    pub fn space(workspace: &WorkspaceId, space: impl Into<ObjectRef>) -> Self {
         Self {
             object: space.into(),
+            workspace: workspace.clone(),
             teamspace: None,
             folder: None,
             private_owner: None,
@@ -62,6 +65,7 @@ impl From<&Document> for Item {
     fn from(document: &Document) -> Self {
         Self {
             object: (&document.id).into(),
+            workspace: document.workspace_id.clone(),
             teamspace: document.teamspace_id.clone(),
             folder: document.folder_id.clone(),
             private_owner: document.private_owner().cloned(),
@@ -73,6 +77,7 @@ impl From<&Folder> for Item {
     fn from(folder: &Folder) -> Self {
         Self {
             object: (&folder.id).into(),
+            workspace: folder.workspace_id.clone(),
             teamspace: folder.teamspace_id.clone(),
             folder: folder.parent_folder_id.clone(),
             private_owner: folder.private_owner().cloned(),
@@ -89,10 +94,30 @@ impl Item {
         teamspace.into_iter().chain(folder)
     }
 
+    /// It and what it is in.
+    pub fn with_containers(&self) -> impl Iterator<Item = ObjectRef> {
+        let folder = self.folder.as_ref().map(Into::into);
+        let teamspace = self.teamspace.as_ref().map(Into::into);
+        [Some(self.object.clone()), folder, teamspace]
+            .into_iter()
+            .flatten()
+    }
+
     fn check(&self, permission: Permission) -> Check {
         Check::on(self.object.clone(), permission)
     }
 }
+
+/// Lets a decision use what is remembered, and be remembered. A change that is queued when
+/// it begins must not matter to any of its items.
+#[derive(Clone, Copy)]
+pub(super) struct Memory<'a> {
+    pub cache: &'a DecisionCache,
+    pub began: Beginning,
+}
+
+/// A check, with the workspace of the item that it is made for.
+type Question<'a> = (&'a WorkspaceId, Check);
 
 impl GraphRules {
     /// The level on each item, in their order, as far as the wanted permissions tell it.
@@ -102,11 +127,13 @@ impl GraphRules {
         user: &UserId,
         items: &[Item],
         wanted: &[Permission],
+        memory: Option<Memory<'_>>,
     ) -> AppResult<Vec<Level>> {
-        if items.len() <= 1 {
-            return Ok(self.levels_of_each(user, items, wanted).await);
-        }
         let mut inquiry = Inquiry::new(self, user, wanted);
+        inquiry.memory = memory;
+        if items.len() <= 1 {
+            return Ok(inquiry.levels_of_each(items).await);
+        }
         let rest = inquiry.ask_containers(items).await;
         if !rest.is_empty() {
             let granted = self.granted(user, &rest).await?;
@@ -124,12 +151,7 @@ impl GraphRules {
         wanted: &[Permission],
     ) -> Vec<Level> {
         let mut inquiry = Inquiry::new(self, user, wanted);
-        let checks = items
-            .iter()
-            .flat_map(|item| wanted.iter().map(|it| item.check(*it)));
-        inquiry.ask(checks.collect()).await;
-        let answer = |item: &Item| inquiry.level(|it| inquiry.answer(&item.check(it)));
-        items.iter().map(answer).collect()
+        inquiry.levels_of_each(items).await
     }
 
     /// The ids of what the user has a grant on by the stored rows, at least those among
@@ -157,6 +179,7 @@ struct Inquiry<'a> {
     rules: &'a GraphRules,
     user: &'a UserId,
     wanted: &'a [Permission],
+    memory: Option<Memory<'a>>,
     until: Instant,
     answers: HashMap<Check, Decision>,
     /// Another call would do no better now.
@@ -169,19 +192,32 @@ impl<'a> Inquiry<'a> {
             rules,
             user,
             wanted,
+            memory: None,
             until: Instant::now() + TIME_LIMIT,
             answers: HashMap::new(),
             has_failed: false,
         }
     }
 
+    async fn levels_of_each(&mut self, items: &[Item]) -> Vec<Level> {
+        let wanted = self.wanted.iter();
+        let checks = items.iter().flat_map(|item| {
+            let checks = wanted.clone().map(|it| item.check(*it));
+            checks.map(|check| (&item.workspace, check))
+        });
+        self.ask(checks.collect()).await;
+        let answer = |item: &Item| self.level(|it| self.answer(&item.check(it)));
+        items.iter().map(answer).collect()
+    }
+
     /// Asks what the containers of the items give. Returns the items that they do not
     /// give everything wanted.
     async fn ask_containers<'i>(&mut self, items: &'i [Item]) -> Vec<&'i Item> {
         let wanted = self.wanted;
-        let checks = items
-            .iter()
-            .flat_map(|item| wanted.iter().flat_map(|it| item.containers(*it)));
+        let checks = items.iter().flat_map(|item| {
+            let checks = wanted.iter().flat_map(|it| item.containers(*it));
+            checks.map(|check| (&item.workspace, check))
+        });
         self.ask(checks.collect()).await;
         let is_settled = |item: &Item| wanted.iter().all(|it| self.is_contained(item, *it));
         items.iter().filter(|item| !is_settled(item)).collect()
@@ -193,26 +229,45 @@ impl<'a> Inquiry<'a> {
         let is_related = |item: &&&Item| {
             item.private_owner.as_ref() == Some(self.user) || granted.contains(&item.object.id)
         };
-        let missing = |item: &&Item| {
+        let mut checks = Vec::new();
+        for item in items.iter().filter(is_related) {
             let missing = self.wanted.iter().copied();
             let missing = missing.filter(|it| !self.is_contained(item, *it));
-            missing.map(|it| item.check(it)).collect::<Vec<_>>()
-        };
-        let checks: Vec<_> = items.iter().filter(is_related).flat_map(missing).collect();
+            checks.extend(missing.map(|it| (&item.workspace, item.check(it))));
+        }
         self.ask(checks).await;
     }
 
-    /// Asks everything not asked before, in several calls if needed. What gets no answer
-    /// is remembered as such.
-    async fn ask(&mut self, checks: Vec<Check>) {
+    /// Asks everything not asked before that is not remembered either. What gets no answer
+    /// is noted as such.
+    async fn ask(&mut self, questions: Vec<Question<'_>>) {
         let mut new = Vec::new();
-        for check in checks {
-            if !self.answers.contains_key(&check) {
-                self.answers.insert(check.clone(), Decision::NoAnswer);
-                new.push(check);
+        for (workspace, check) in questions {
+            if self.answers.contains_key(&check) {
+                continue;
+            }
+            let remembered = self
+                .memory
+                .and_then(|memory| memory.cache.find(workspace, self.user, &check));
+            let answer = remembered.unwrap_or(Decision::NoAnswer);
+            self.answers.insert(check.clone(), answer);
+            if remembered.is_none() {
+                new.push((workspace, check));
             }
         }
-        let mut calls = new.chunks(CHECKS_PER_CALL);
+        let checks: Vec<_> = new.iter().map(|(_, check)| check.clone()).collect();
+        self.ask_service(&checks).await;
+        if let Some(memory) = self.memory {
+            let answers = new
+                .iter()
+                .map(|(workspace, check)| (*workspace, check, self.answer(check)));
+            memory.cache.keep(memory.began, self.user, answers);
+        }
+    }
+
+    /// Asks the service, in several calls if needed.
+    async fn ask_service(&mut self, checks: &[Check]) {
+        let mut calls = checks.chunks(CHECKS_PER_CALL);
         let mut running = JoinSet::new();
         loop {
             while !self.has_failed && running.len() < CALLS_AT_ONCE {

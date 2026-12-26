@@ -780,6 +780,46 @@ describe('ArcheProvider teardown', () => {
 		provider.destroy();
 	});
 
+	it('keeps edits over a 1013, when access cannot be checked, and sends them later', () => {
+		vi.useFakeTimers();
+		const tokens = { getAccessToken: () => LIVE, tryRefresh: vi.fn(async () => true) };
+		const provider = new ArcheProvider('doc-1', tokens);
+		const denied = vi.fn();
+		const ended = vi.fn();
+		provider.onDenied = denied;
+		provider.onAccessEnded = ended;
+		const text = provider.doc.getText('t');
+		const [first] = FakeSocket.instances;
+		first.open();
+		first.access('editor');
+		first.state(new Y.Doc());
+		text.insert(0, 'in flight'); // sent, but it never comes back
+		first.serverClose(1013);
+		text.insert(9, ', then offline');
+		expect(provider.status).toBe('offline');
+
+		// Refused again right after the handshake, while the outage lasts.
+		for (const delay of [1500, 3000, 6000]) {
+			vi.advanceTimersByTime(delay);
+			const next = FakeSocket.instances.at(-1)!;
+			next.open();
+			next.serverClose(1013);
+		}
+		expect(FakeSocket.instances).toHaveLength(4);
+		expect(denied).not.toHaveBeenCalled();
+		expect(ended).not.toHaveBeenCalled();
+		expect(tokens.tryRefresh).not.toHaveBeenCalled();
+
+		vi.advanceTimersByTime(12_000);
+		const last = FakeSocket.instances[4];
+		last.open();
+		last.access('editor');
+		const server = new Y.Doc();
+		Y.applyUpdate(server, last.updates[0].slice(1));
+		expect(server.getText('t').toString()).toBe('in flight, then offline');
+		provider.destroy();
+	});
+
 	it('destroy closes the socket and detaches from the doc', () => {
 		const tokens = { getAccessToken: () => LIVE, tryRefresh: vi.fn(async () => true) };
 		const provider = new ArcheProvider('doc-1', tokens);

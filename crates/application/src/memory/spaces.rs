@@ -13,6 +13,7 @@ use cyberarche_domain::placement::{FolderMove, check_new_folder, deleted_with};
 use cyberarche_domain::teamspaces::{Teamspace, TeamspaceMembership};
 use indexmap::IndexMap;
 use std::cmp::Reverse;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 #[derive(Debug, Default)]
@@ -33,6 +34,30 @@ impl MemoryFolders {
 
     pub(super) fn ids(&self) -> Vec<FolderId> {
         self.folders.keys()
+    }
+
+    /// The folder and all inside it.
+    pub(super) fn tree(&self, root: &FolderId) -> Vec<FolderId> {
+        let tree = self
+            .folders
+            .tree(root, |folder| folder.parent_folder_id.as_ref());
+        tree.into_iter().map(|folder| folder.id).collect()
+    }
+
+    /// Of these folders and of those directly in these teamspaces.
+    pub(super) fn workspaces_of(
+        &self,
+        folders: &[FolderId],
+        teamspaces: &[TeamspaceId],
+    ) -> HashSet<WorkspaceId> {
+        let found = self.folders.select(|folder| {
+            let teamspace = folder.teamspace_id.as_ref();
+            folders.contains(&folder.id) || teamspace.is_some_and(|id| teamspaces.contains(id))
+        });
+        found
+            .into_iter()
+            .map(|folder| folder.workspace_id)
+            .collect()
     }
 
     fn by_name(&self, matches: impl Fn(&Folder) -> bool) -> Vec<Folder> {
@@ -181,6 +206,13 @@ pub struct MemoryTeamspaces {
 impl MemoryTeamspaces {
     pub(super) fn ids(&self) -> Vec<TeamspaceId> {
         self.teamspaces.keys()
+    }
+
+    pub(super) fn ids_in(&self, workspace: &WorkspaceId) -> Vec<TeamspaceId> {
+        let inside = self
+            .teamspaces
+            .select(|teamspace| teamspace.workspace_id == *workspace);
+        inside.into_iter().map(|teamspace| teamspace.id).collect()
     }
 }
 

@@ -437,6 +437,15 @@ async fn a_model_must_fit_what_is_stored(graph: &Graph) {
     graph.delete(&written).await;
 }
 
+/// Regression: such a question was refused, which counted as no answer.
+async fn nobody_has_an_id_that_is_no_uuid(graph: &Graph) {
+    let check = check(&new(ObjectType::Document), Permission::Read);
+    for id in ["Ana", "1"] {
+        let decision = graph.relationships.check(&id.into(), &check).await;
+        assert_eq!(decision, Ok(Decision::Denied), "{id}");
+    }
+}
+
 async fn check_contract(graph: &Graph) {
     the_model_reads_back_as_installed(graph).await;
     a_role_has_its_permissions_and_those_of_weaker_ones(graph).await;
@@ -448,6 +457,7 @@ async fn check_contract(graph: &Graph) {
     changes_can_be_repeated_and_read_back(graph).await;
     a_batch_with_a_wrong_operation_changes_nothing(graph).await;
     a_call_has_between_1_and_100_items(graph).await;
+    nobody_has_an_id_that_is_no_uuid(graph).await;
     a_model_must_fit_what_is_stored(graph).await;
 }
 

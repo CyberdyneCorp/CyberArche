@@ -2,11 +2,14 @@ use super::documents::{MemoryDocuments, MemoryWorkspaces};
 use super::spaces::{MemoryFolders, MemoryTeamspaces};
 use crate::error::AppResult;
 use crate::ports::access_changes::{AccessChanges, Claim, Known, Turn, Waiting};
+use crate::ports::folders::FolderRepository;
+use crate::ports::teamspaces::TeamspaceRepository;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use parking_lot::Mutex;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 /// The in-memory repositories have no triggers: what changes has to be queued with
@@ -55,6 +58,19 @@ impl Change {
     }
 }
 
+impl Change {
+    fn claim(&mut self, object: &ObjectRef, token: &str, until: DateTime<Utc>) -> Claim {
+        self.lease = Some((token.to_owned(), until));
+        self.attempts += 1;
+        Claim {
+            object: object.clone(),
+            version: self.version,
+            attempts: self.attempts,
+            token: token.to_owned(),
+        }
+    }
+}
+
 impl Tables {
     /// The change while the lease of `claim` lasts.
     fn leased(&mut self, claim: &Claim) -> Option<&mut Change> {
@@ -95,6 +111,34 @@ impl MemoryAccessChanges {
         change.or_insert_with(|| Change::new(true, at));
     }
 
+    /// The object and all that is above it, as `AccessChanges::changing` counts it.
+    async fn above(&self, object: &ObjectRef) -> AppResult<HashSet<ObjectRef>> {
+        let mut found = HashSet::new();
+        let mut next = vec![object.clone()];
+        while let Some(current) = next.pop() {
+            if !found.insert(current.clone()) {
+                continue;
+            }
+            let id = current.id.as_str();
+            match current.kind {
+                ObjectType::Folder => {
+                    let folder = self.folders.get_any_tenant(&id.into()).await?;
+                    let folder = folder.as_ref();
+                    let parent = folder.and_then(|folder| folder.parent_folder_id.as_ref());
+                    let teamspace = folder.and_then(|folder| folder.teamspace_id.as_ref());
+                    next.extend(parent.map(Into::into));
+                    next.extend(teamspace.map(Into::into));
+                }
+                ObjectType::Teamspace => {
+                    let teamspace = self.teamspaces.get_any_tenant(&id.into()).await?;
+                    next.extend(teamspace.map(|teamspace| (&teamspace.workspace_id).into()));
+                }
+                ObjectType::Workspace | ObjectType::Document => {}
+            }
+        }
+        Ok(found)
+    }
+
     fn stored(&self, kind: ObjectType) -> Vec<String> {
         fn texts<T: ToString>(ids: Vec<T>) -> Vec<String> {
             ids.iter().map(ToString::to_string).collect()
@@ -120,16 +164,20 @@ impl AccessChanges for MemoryAccessChanges {
         let due = tables.changes.iter_mut();
         let due = due.filter(|(_, change)| change.is_due(now));
         let next = due.min_by_key(|(_, change)| (!change.is_change, change.changed_at));
-        Ok(next.map(|(object, change)| {
-            change.lease = Some((token.to_owned(), until));
-            change.attempts += 1;
-            Claim {
-                object: object.clone(),
-                version: change.version,
-                attempts: change.attempts,
-                token: token.to_owned(),
-            }
-        }))
+        Ok(next.map(|(object, change)| change.claim(object, token, until)))
+    }
+
+    async fn claim_object(
+        &self,
+        object: &ObjectRef,
+        token: &str,
+        now: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> AppResult<Option<Claim>> {
+        let mut tables = self.tables.lock();
+        let change = tables.changes.get_mut(object);
+        let change = change.filter(|change| change.is_due(now));
+        Ok(change.map(|change| change.claim(object, token, until)))
     }
 
     async fn delivered(&self, object: &ObjectRef) -> AppResult<Option<Known>> {
@@ -229,6 +277,32 @@ impl AccessChanges for MemoryAccessChanges {
             .iter()
             .filter(|object| tables.changes.contains_key(object));
         Ok(queued.cloned().collect())
+    }
+
+    async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>> {
+        let mut changing = HashSet::new();
+        for object in objects {
+            let above = self.above(object).await?;
+            let tables = self.tables.lock();
+            let mut changes = above.iter().filter_map(|above| tables.changes.get(above));
+            if changes.any(|change| change.is_change) {
+                changing.insert(object.clone());
+            }
+        }
+        Ok(changing)
+    }
+
+    async fn workspaces_inside(&self, object: &ObjectRef) -> AppResult<Vec<WorkspaceId>> {
+        let id = object.id.as_str();
+        let (folders, spaces) = match object.kind {
+            ObjectType::Workspace => (Vec::new(), self.teamspaces.ids_in(&id.into())),
+            ObjectType::Teamspace => (Vec::new(), vec![id.into()]),
+            ObjectType::Folder => (self.folders.tree(&id.into()), Vec::new()),
+            ObjectType::Document => return Ok(Vec::new()),
+        };
+        let mut inside = self.folders.workspaces_of(&folders, &spaces);
+        inside.extend(self.documents.workspaces_of(&folders, &spaces));
+        Ok(inside.into_iter().collect())
     }
 
     async fn waiting(&self) -> AppResult<Waiting> {

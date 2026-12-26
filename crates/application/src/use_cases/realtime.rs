@@ -9,7 +9,7 @@ use crate::ports::crdt::{CrdtEngine, LoggedUpdate, UpdateLog};
 use crate::ports::repositories::{DocumentRepository, SnapshotRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
 use cyberarche_domain::documents::Document;
-use cyberarche_domain::ids::DocumentId;
+use cyberarche_domain::ids::{DocumentId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
 use cyberarche_domain::snapshots::Snapshot;
 use serde_json::{Map, Value};
@@ -39,6 +39,15 @@ pub const FRAME_CONTROL: u8 = 0x02;
 /// Belongs to no connection, so everyone gets the frame.
 const FROM_SERVICE: [u8; ORIGIN_BYTES] = [0; ORIGIN_BYTES];
 
+/// What someone gets who opens a document to work on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    pub workspace: WorkspaceId,
+    pub role: Role,
+    /// The current state of the document as one update.
+    pub state: Vec<u8>,
+}
+
 pub struct RealtimeUseCases {
     pub documents: Arc<dyn DocumentRepository>,
     pub update_log: Arc<dyn UpdateLog>,
@@ -58,14 +67,14 @@ fn as_slices(updates: &[LoggedUpdate]) -> Vec<&[u8]> {
 }
 
 impl RealtimeUseCases {
-    /// The caller's role and the current state of the document as one update.
-    pub async fn join(
-        &self,
-        caller: &CallerContext,
-        id: &DocumentId,
-    ) -> AppResult<(Role, Vec<u8>)> {
-        let role = self.check_access(caller, id).await?;
-        Ok((role, self.stored_state(id).await?))
+    /// This and everything over an open connection use no remembered decision.
+    pub async fn join(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Joined> {
+        let document = self.live(caller, id).await?;
+        Ok(Joined {
+            role: self.known_role(caller, &document).await?,
+            state: self.stored_state(id).await?,
+            workspace: document.workspace_id,
+        })
     }
 
     /// The caller's role now, for connections that stay open. Fails when they may no
@@ -73,8 +82,13 @@ impl RealtimeUseCases {
     /// would take a lower one for a change.
     pub async fn check_access(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Role> {
         let document = self.live(caller, id).await?;
+        self.known_role(caller, &document).await
+    }
+
+    async fn known_role(&self, caller: &CallerContext, document: &Document) -> AppResult<Role> {
         self.access
-            .require_known_role(caller, &document, Role::Viewer)
+            .current()
+            .require_known_role(caller, document, Role::Viewer)
             .await
     }
 
@@ -94,7 +108,11 @@ impl RealtimeUseCases {
         update: &[u8],
         origin: Option<&str>,
     ) -> AppResult<()> {
-        self.require(caller, id, Role::Editor).await?;
+        let document = self.live(caller, id).await?;
+        self.access
+            .current()
+            .require_document(caller, &document, Role::Editor)
+            .await?;
         // A stored update that cannot be read would make the document unusable.
         let readable = self.engine.merge(&[update]);
         readable.map_err(|_| AppError::validation("invalid document update"))?;

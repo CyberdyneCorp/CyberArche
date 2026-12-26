@@ -22,6 +22,7 @@ pub fn api(settings: &Settings, container: &Container) -> Result<Router> {
 }
 
 pub fn api_state(settings: &Settings, container: &Container) -> ApiState {
+    let access_graph = container.services.access_graph.as_ref();
     ApiState {
         cases: container.cases.clone(),
         tokens: container.tokens.clone(),
@@ -32,6 +33,7 @@ pub fn api_state(settings: &Settings, container: &Container) -> ApiState {
             rag_webhook_secret: settings.rag_webhook_secret.clone(),
             push_public_key: settings.push_vapid_public_key.clone(),
         }),
+        access_news: access_graph.map(|graph| graph.news.clone()),
         ping_interval: PING_INTERVAL,
     }
 }

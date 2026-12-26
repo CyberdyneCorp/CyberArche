@@ -7,6 +7,7 @@ use cyberarche_application::ports::storage::BlobStorage;
 use cyberarche_application::use_cases::knowledge::{INGEST_JOB, blob_key_for};
 use cyberarche_application::use_cases::workspaces::project_slug_for;
 use cyberarche_domain::memberships::Role;
+use cyberarche_domain::relationships::Permission;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -113,4 +114,51 @@ async fn delete_source_removes_stored_original() {
         .await
         .unwrap();
     assert!(world.blobs.get(&key).await.unwrap().is_none());
+}
+
+/// Regression: an accepted file was lost when nobody could tell whether its owner may
+/// add it.
+#[tokio::test(start_paused = true)]
+async fn a_job_without_an_answer_about_access_runs_later() {
+    let world = World::over_the_graph();
+    let workspace = world.workspace("WS").await;
+    let slug = project_slug_for(&workspace);
+    world
+        .knowledge
+        .enqueue_ingestion(&alice(), &workspace.id, file("a.txt", "a"), false)
+        .await
+        .unwrap();
+    let runner = runner(&world);
+    world.stop_answering(&Permission::ALL);
+    let started = tokio::time::Instant::now();
+    for _ in 0..3 {
+        assert!(runner.run_once(SOON).await.unwrap());
+    }
+    assert_eq!(started.elapsed(), Duration::from_secs(15));
+    assert_eq!(world.queue.pending(), 1);
+    world.stop_answering(&[]);
+    assert!(runner.run_once(SOON).await.unwrap());
+    assert_eq!(world.rag.files(&slug).unwrap(), ["a.txt"]);
+    assert_eq!(world.queue.pending(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_job_is_given_up_after_a_day_without_an_answer() {
+    let world = World::over_the_graph();
+    let workspace = world.workspace("WS").await;
+    world
+        .knowledge
+        .enqueue_ingestion(&alice(), &workspace.id, file("a.txt", "a"), false)
+        .await
+        .unwrap();
+    let job = world.queue.dequeue(SOON).await.unwrap().unwrap();
+    world.stop_answering(&Permission::ALL);
+    for (attempts, left) in [(17_278, 1), (17_279, 0)] {
+        let mut payload = job.payload.clone();
+        payload["attempts"] = json!(attempts);
+        world.queue.enqueue(INGEST_JOB, payload).await.unwrap();
+        assert!(runner(&world).run_once(SOON).await.unwrap());
+        assert_eq!(world.queue.pending(), left);
+        while world.queue.dequeue(SOON).await.unwrap().is_some() {}
+    }
 }
