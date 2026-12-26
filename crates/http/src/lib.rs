@@ -13,6 +13,7 @@ mod routes;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use cyberarche_application::UseCases;
+use cyberarche_application::authz::AccessNews;
 use cyberarche_application::ports::identity::{AuthGateway, TokenVerifier};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +32,9 @@ pub struct ApiState {
     pub auth_gateway: Option<Arc<dyn AuthGateway>>,
     pub peers: Arc<DocumentPeers>,
     pub settings: Arc<HttpSettings>,
+    /// Tells when open connections have to be checked at once. `None` when access is
+    /// decided without the relationship graph.
+    pub access_news: Option<Arc<AccessNews>>,
     /// `PING_INTERVAL`, except in tests.
     pub ping_interval: Duration,
 }

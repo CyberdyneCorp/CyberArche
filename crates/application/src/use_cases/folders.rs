@@ -58,6 +58,7 @@ impl FolderUseCases {
         .create()?
         .placed(&container);
         self.folders.create(&folder).await?;
+        self.access.created(&folder.id).await;
         Ok(folder)
     }
 
@@ -79,7 +80,9 @@ impl FolderUseCases {
             role: Some(role),
         };
         self.placement.require_leave(caller, item, &to).await?;
-        self.folders.relocate(&FolderMove { folder, to }).await
+        let moved = self.folders.relocate(&FolderMove { folder, to }).await?;
+        self.access.changed(&moved.workspace_id, &moved.id).await;
+        Ok(moved)
     }
 
     /// The folders that the caller can access, with their role: those of their
@@ -126,8 +129,11 @@ impl FolderUseCases {
             role: Some(role),
         };
         self.placement.require_removal(caller, item).await?;
+        let reached = self.access.reached(&root.workspace_id, &root.id).await?;
         let now = self.clock.now();
-        self.folders.delete_with_documents(&root, now).await
+        self.folders.delete_with_documents(&root, now).await?;
+        self.access.ended(&root.id, reached).await;
+        Ok(())
     }
 
     /// The folders directly inside one that the caller may view, with their role.

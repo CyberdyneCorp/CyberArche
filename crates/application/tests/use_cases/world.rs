@@ -112,20 +112,21 @@ fn followed_graph(
     documents: &Arc<MemoryDocuments>,
     memberships: &Arc<MemoryMemberships>,
     clock: &Arc<FixedClock>,
-) -> FollowedGraph {
+) -> (FollowedGraph, Arc<MemoryAccessChanges>) {
     let rows = AccessRows {
         memberships: memberships.clone(),
         teamspaces: teamspaces.clone(),
         folders: folders.clone(),
         documents: documents.clone(),
     };
-    let changes = MemoryAccessChanges::of(
+    let changes = Arc::new(MemoryAccessChanges::of(
         workspaces.clone(),
         teamspaces.clone(),
         folders.clone(),
         documents.clone(),
-    );
-    FollowedGraph::new(rows, changes, clock.clone())
+    ));
+    let graph = FollowedGraph::new(rows, changes.clone(), clock.clone());
+    (graph, changes)
 }
 
 pub struct World {
@@ -227,19 +228,21 @@ impl World {
             clock.clone(),
         );
         let graph = is_over_the_graph.then(|| {
-            Arc::new(followed_graph(
+            let (graph, changes) = followed_graph(
                 &workspaces,
                 &teamspaces,
                 &folders,
                 &documents,
                 &memberships,
                 &clock,
-            ))
+            );
+            (Arc::new(graph), changes)
         });
         let access = match &graph {
-            Some(graph) => access.decided_by(graph.clone()),
+            Some((graph, changes)) => access.decided_by(graph.clone(), changes.clone()),
             None => access,
         };
+        let graph = graph.map(|(graph, _)| graph);
         let snapshots = Arc::new(MemorySnapshots::default());
         let update_log = Arc::new(MemoryUpdateLog::new(clock.clone()));
         let llm = Arc::new(ScriptedLlm::default());
@@ -426,6 +429,7 @@ impl World {
             workspaces: WorkspaceUseCases {
                 workspaces: workspaces.clone(),
                 memberships: memberships.clone(),
+                access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
                 rag: Some(rag.clone()),

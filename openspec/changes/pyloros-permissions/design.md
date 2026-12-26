@@ -181,9 +181,28 @@ queue each minute as fields of one line, as an error when a change waits for mor
 
 ### D-4: What a request does
 
-After the change is committed, the request tries to deliver its own objects for up
+After the change is committed, the request tries to deliver its own object for up
 to 2 s and then answers with success either way. It does not undo: the row is the
-truth and the relay continues every second.
+truth and the relay continues every second. A new document is the exception, see below.
+
+- Each use case calls `AccessControl::changed` with the object right after it stored a
+  change, before anything else that needs access. The limit is per change, so an import of
+  many documents waits for each. What belongs to the change and needs no access is stored
+  before the wait, since a client that gives up ends the request.
+- A move among the siblings changes no access, so nothing is delivered or announced.
+- A failed attempt is not repeated in the request, except for a new object: nobody has
+  access to it yet, so its creator could not go on. If a relay has the object leased, the
+  request waits for it.
+- A new document that is not delivered in time is removed again, and the request ends with
+  503. Otherwise its creator would be refused (403) until the relay has delivered it:
+  imports, templates, meeting notes and agents would stop halfway, leave an empty document,
+  and leave another one when they are repeated. New workspaces, teamspaces and folders stay.
+- An attempt that takes longer goes on after the answer. Stopped halfway it would keep the
+  relay from the object until its lease ends.
+- What else a change queues, such as the documents of a teamspace that is deleted, is left
+  to the relay.
+- Checks and deliveries of a process share the count of failures (D-7), so a request does
+  not wait for a Pyloros that is known to be down.
 
 While any row of `access_changes` with `priority = 0` exists for an object or
 something above it, the answer is **the lower of Pyloros's and the local role**.
@@ -194,9 +213,12 @@ something above it, the answer is **the lower of Pyloros's and the local role**.
 
 A trigger that finds a backfill entry (`priority = 1`) sets it to 0.
 
-The local evaluation already reads the folders above the item, so the look-up in
-the queue joins one of its queries. In `pyloros` mode the other local queries run
-only when something is queued.
+The look-up is a query of its own for each decision, before Pyloros is asked. Afterwards
+would be too late: a change delivered in between would be neither in the queue nor in the
+answer. Only if any change is queued at all, a second query follows the folders above the
+items: PostgreSQL needs 17 ms to prepare it for a list of 200 documents. The
+local rules are read only for the items that a change concerns, and after Pyloros. Share
+links are added after lowering, since Pyloros does not know them.
 
 ### D-5: Asking efficiently
 
@@ -233,6 +255,24 @@ Not cached: live connection checks, sharing and moving, and everything while a
 change is queued (D-4). In the worst case, a lost Redis message, a removed grant
 works for 5 s more on another process for reading and editing over HTTP.
 
+- The cache and the messages exist only while `pyloros` decides.
+- The 5 s count from before the question, not from the answer, and entries belong to the
+  workspace of the object that was asked about.
+- A process applies its own change directly and not through Redis, so it knows of it even
+  if Redis is down. Publishing takes 1 s at most, and a failure is only logged.
+- A change of a folder or teamspace names the workspace of everything inside it, since old
+  items can be in a folder of another workspace. For a deletion this is looked up before,
+  for a teamspace also in the folders that are deleted with it.
+- The message is sent when the delivery is done, but after 250 ms at the latest: access that
+  is removed ends without the delivery (D-4). After a longer delivery it is sent once more,
+  since given access works only then. What the relay delivers later is not announced.
+- Revoking a share link is announced as well. Opening one is not, nor is putting a document
+  in the trash, which concerns no role. A new object is not either: nothing was decided
+  about it yet, and an import would have all connections checked for each document.
+- Sharing, moving, managing members and deleting containers ask anew for the right to do so.
+- Not named: the documents of another workspace below a moved document, and items in the
+  trash. For them the 5 s and the 20 s of D-10 apply.
+
 ### D-7: No answer
 
 | Situation | Result |
@@ -243,6 +283,15 @@ works for 5 s more on another process for reading and editing over HTTP.
 | Open live connection at its check | close with "try again" (1013); the client keeps its edits and reconnects |
 | Client credentials refused | the same, and an alert |
 | Access already sufficient through a link | allowed, since CyberArche knows it |
+| A change is queued and the local rules deny | denied: the lower of both is known |
+| MCP tool | an error result that says to try again |
+| Comment that mentions people | 503 before it is stored, so that repeating it leaves one comment |
+| Creating a document that Pyloros does not take within 2 s | 503, and the document is removed (D-4) |
+| A user id that is no UUID, as in a comment that mentions nobody | no access: Pyloros refuses the question, since no account can have the id |
+| Scheduled agent, before it starts or while its new document cannot be delivered | the run waits 5 minutes and is not used up |
+| Agent that is already running | its tool reports the error; a run that cannot go on is recorded as failed |
+| Job of a worker | queued again and tried every 5 s, for a day at least |
+| Reminders, digests, own notifications, list and names of workspaces | need no decision and go on |
 | The answer tells the caller's role: `GET /documents/{id}`, a live connection | 503 or "try again", also with a link: the person may have more than the link gives |
 
 There is no automatic fallback to the local rules. It would be a second
@@ -250,7 +299,13 @@ authority that takes over at an unplanned moment, and it would hide the failure.
 Falling back is a decision of an operator (D-9). After 5 failures in a row a
 process stops asking for 2 s, so that requests fail fast.
 
-Consequence: while Pyloros is down, documents cannot be opened. Signed-in sessions
+A check that has no service token waits for one within its own limit of 1 s. The token is
+fetched on its own for up to 10 s and kept, however many checks give up meanwhile. It is
+replaced from 30 s before it ends, during which the old one is still used.
+
+Consequence: while Pyloros is down, documents cannot be opened. Nobody can give or remove
+access either, since the right to do so is a decision itself. Only what is stored before
+the outage, or by the database itself, takes effect during it. Signed-in sessions
 already depend on it for new tokens. The product owner accepted this on 2026-12-25.
 
 ### D-8: Backfill and comparison
@@ -306,7 +361,9 @@ not compared.
 ### D-9: The setting and the way back
 
 `ACCESS_DECISIONS=local|compare|pyloros`, `local` by default. Without Pyloros
-configured, `compare` and `pyloros` stop the start with a clear message.
+configured, or with the backend in memory, `compare` and `pyloros` stop the start with a
+clear message. Pyloros being down does not. `pyloros` with `ACCESS_SYNC_ENABLED=false` is
+logged as an error, since changes that a request cannot deliver would then wait forever.
 
 To go back, set `local` and restart. The rows were never moved, so nothing has to
 be copied, and changes made meanwhile are there. The queue keeps running, so a
@@ -314,7 +371,8 @@ second attempt needs no backfill. To stop it too, set
 `ACCESS_SYNC_ENABLED=false`; the next activation starts with `access sync`.
 
 During a rolling restart both modes answer side by side. That is safe, since both
-follow the same rows and D-4 covers the delay.
+follow the same rows and D-4 covers the delay. A process with `local` announces no changes,
+so until it is gone the others notice them within the 5 s of D-6 and the 20 s of D-10.
 
 ### D-10: Live connections
 
@@ -323,6 +381,12 @@ The 20 s check of the running change stays. In addition each process listens to
 1 s. The checks bypass the cache. A connection that lost access closes with
 "forbidden"; one whose level changed gets the `access` message. If the message is
 lost, the 20 s check does it.
+
+- Changes that arrive before that extra check are covered by it.
+- Each edit that a client sends is such a check too, so it asks Pyloros. Its delay is
+  measured in `docs/deployment.md`.
+- The web client needs no change for 1013: it goes offline, keeps the document with the
+  edits that were not confirmed, connects again with growing pauses and then sends them.
 
 ### D-11: Setup
 

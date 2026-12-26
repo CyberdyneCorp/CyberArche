@@ -132,14 +132,14 @@ impl RandomRows {
         let documents = Arc::new(MemoryDocuments::default());
         let folders = Arc::new(MemoryFolders::of(documents.clone()));
         let links = Arc::new(MemoryShareLinks::default());
-        let changes = MemoryAccessChanges::of(
+        let changes = Arc::new(MemoryAccessChanges::of(
             workspaces.clone(),
             teamspaces.clone(),
             folders.clone(),
             documents.clone(),
-        );
+        ));
         let relay = AccessSync {
-            changes: Arc::new(changes),
+            changes: changes.clone(),
             rows: AccessRows {
                 memberships: memberships.clone(),
                 teamspaces: teamspaces.clone(),
@@ -170,7 +170,7 @@ impl RandomRows {
             documents,
             links,
             relay,
-            graph: local.clone().decided_by(relationships),
+            graph: local.clone().decided_by(relationships, changes),
             local,
             created: 0,
             done: vec![format!("seed {seed}")],

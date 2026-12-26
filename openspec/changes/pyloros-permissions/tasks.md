@@ -34,13 +34,14 @@ section 5 nothing changes for users.
 
 ## 4. Pull request: cache, queue rule and live connections
 
-- [ ] 4.1 Cache with expiry, drop by workspace, quiet period and counter
-- [ ] 4.2 `access_changed` on Redis after grants, memberships, moves, ownership changes and deletions
-- [ ] 4.3 Lower of both answers while a change is queued; test removal of access with Pyloros unreachable and with the relay stopped
-- [ ] 4.4 Delivery within the request, up to 2 s
-- [ ] 4.5 503 for no answer over HTTP and MCP; a list never answers partially
-- [ ] 4.6 Immediate check of live connections; tests for lost access, changed level, lost Redis message and no answer
-- [ ] 4.7 Allow `pyloros` as a setting; load test for opening, listing 200 documents and 100 live connections
+- [x] 4.1 Cache with expiry, drop by workspace, quiet period and counter
+- [x] 4.2 `access_changed` on Redis after grants, memberships, moves, ownership changes and deletions
+- [x] 4.3 Lower of both answers while a change is queued; test removal of access with Pyloros unreachable and with the relay stopped
+- [x] 4.4 Delivery within the request, up to 2 s
+- [x] 4.5 503 for no answer over HTTP and MCP; a list never answers partially
+- [x] 4.6 Immediate check of live connections; tests for lost access, changed level, lost Redis message and no answer
+- [x] 4.7 Allow `pyloros` as a setting
+- [x] 4.8 Load test for opening, listing 200 documents and 100 live connections
 
 ## 5. Pull request: switch
 

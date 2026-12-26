@@ -73,7 +73,8 @@ services:
       # Only the workers use it.
       CYBERARCHE_ACCESS_SYNC_ENABLED: ${CYBERARCHE_ACCESS_SYNC_ENABLED:-false}
       # `compare` also asks Pyloros about some decisions and logs the differences. The
-      # stored rows decide either way.
+      # stored rows decide either way. Do not set `pyloros` before the conditions in
+      # docs/deployment.md are met.
       CYBERARCHE_ACCESS_DECISIONS: ${CYBERARCHE_ACCESS_DECISIONS:-local}
       CYBERARCHE_ACCESS_COMPARE_PERCENT: ${CYBERARCHE_ACCESS_COMPARE_PERCENT:-10}
       CYBERARCHE_CORS_ORIGINS: ${CYBERARCHE_CORS_ORIGINS:-["https://cyberarche.coolify.cyberdynecorp.ai"]}

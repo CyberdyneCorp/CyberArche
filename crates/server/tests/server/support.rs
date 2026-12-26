@@ -419,6 +419,15 @@ impl Socket {
         }
     }
 
+    /// Skips everything before the end of the connection.
+    pub async fn close_code_after_all(&mut self) -> u16 {
+        loop {
+            if let Message::Close(Some(frame)) = self.next().await {
+                return frame.code.into();
+            }
+        }
+    }
+
     pub async fn send_update(&mut self, update: &[u8]) {
         let frame = [&[cyberarche_http::FRAME_UPDATE], update].concat();
         self.0.send(Message::Binary(frame.into())).await.unwrap();

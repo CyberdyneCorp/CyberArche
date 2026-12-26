@@ -2,6 +2,7 @@
 //! (relationship-permissions spec).
 
 mod breaker;
+mod renewal;
 mod wire;
 
 use super::AuthConfig;
@@ -14,15 +15,17 @@ use cyberarche_application::ports::relationships::{
     Check, Decision, RelationshipBatch, RelationshipError, RelationshipResult, Relationships,
     SCOPES,
 };
+use cyberarche_application::use_cases::access_rows::canonical_user;
 use cyberarche_domain::ids::UserId;
 use cyberarche_domain::relationship_model::RelationshipModel;
 use cyberarche_domain::relationships::{ObjectRef, Relationship};
+use renewal::Renewal;
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 const MODEL: &str = "api/v1/clients/me/rebac/model";
@@ -65,8 +68,7 @@ pub struct PylorosRelationships {
     limits: RelationshipLimits,
     checks: Semaphore,
     breaker: Breaker,
-    /// Held while asking for a token, so that many calls at once ask for one.
-    renewal: Mutex<()>,
+    renewal: Renewal,
 }
 
 /// An answer other than a failure of the service.
@@ -117,10 +119,10 @@ impl PylorosRelationships {
     ) -> AppResult<Self> {
         Ok(Self {
             api: config.api(http)?,
+            renewal: Renewal::new(credentials.clone(), &limits),
             credentials,
             checks: Semaphore::new(limits.concurrent_checks),
             breaker: Breaker::new(limits.failures_in_a_row, limits.pause),
-            renewal: Mutex::default(),
             limits,
         })
     }
@@ -133,8 +135,11 @@ impl PylorosRelationships {
         if let Some(token) = self.credentials.current() {
             return Ok(token);
         }
-        let _renewal = self.renewal.lock().await;
-        self.credentials.token().await.map_err(no_token)
+        if let Some(token) = self.credentials.still_accepted() {
+            self.renewal.begin_early();
+            return Ok(token);
+        }
+        self.renewal.token().await
     }
 
     async fn call(&self, limit: Duration, request: RequestBuilder) -> RelationshipResult<Reply> {
@@ -212,8 +217,12 @@ impl Relationships for PylorosRelationships {
         let _permit = free.map_err(|_| unavailable("too many checks at once"))?;
         let request = self.request(Method::POST, BULK_CHECK);
         let request = request.json(&wire::bulk_check(user, checks));
-        let answer = self.call(limit, request).await?.ok()?;
-        wire::read_decisions(&answer, checks.len()).ok_or_else(unusable)
+        let answer = self.call(limit, request).await?.ok();
+        if matches!(answer, Err(RelationshipError::Rejected(_))) && canonical_user(user).is_none() {
+            // The service refuses the question about an id that no account can have.
+            return Ok(vec![Decision::Denied; checks.len()]);
+        }
+        wire::read_decisions(&answer?, checks.len()).ok_or_else(unusable)
     }
 
     async fn of_object(&self, object: &ObjectRef) -> RelationshipResult<BTreeSet<Relationship>> {

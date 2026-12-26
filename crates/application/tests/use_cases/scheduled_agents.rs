@@ -329,3 +329,29 @@ async fn a_workspace_owner_is_not_denied_without_an_answer() {
     world.stop_answering(&[]);
     cases.list_runs(&alice(), id, &task).await.unwrap();
 }
+
+/// Regression: a run during an outage of the identity service was used up, and the next
+/// one was a day later.
+#[tokio::test]
+async fn a_run_waits_for_answers_about_access() {
+    let world = World::over_the_graph();
+    let workspace = world.workspace("WS").await;
+    let (cases, id) = (&world.scheduled_agents, &workspace.id);
+    let mut task = cases.create(&alice(), id, daily()).await.unwrap();
+    task.next_run_at = Some(world.clock.now());
+    world.scheduled_rows.update(&task).await.unwrap();
+    let tick = async || cases.run_due(world.clock.now()).await.unwrap();
+    let runs = async || cases.list_runs(&alice(), id, &task.id).await.unwrap();
+
+    world.stop_answering(&Permission::ALL);
+    tick().await;
+    assert_eq!(tick().await, 0);
+    world.stop_answering(&[]);
+    assert_eq!(runs().await, []);
+    world.clock.tick(299);
+    assert_eq!(tick().await, 0);
+    world.clock.tick(1);
+    world.llm.script([says("Fine.")]);
+    assert_eq!(tick().await, 1);
+    assert_eq!(runs().await[0].outcome, "succeeded");
+}

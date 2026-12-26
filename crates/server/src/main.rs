@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use cyberarche_server::{
     Container, Environment, Overrides, Settings, access_setup, api, mcp, queue_all_access, serve,
-    start_access_comparison, start_access_relay, start_schedulers, verify_access, work,
+    start_access_decisions, start_access_relay, start_schedulers, verify_access, work,
 };
 use std::io::{IsTerminal, stderr};
 use std::time::Duration;
@@ -81,9 +81,9 @@ async fn run_api() -> Result<()> {
     let app = api(&settings, &container)?;
     let listener = listen(&settings.api_host, settings.api_port).await?;
     let schedulers = start_schedulers(&settings, &container.cases);
-    let comparison = start_access_comparison(&settings, &container);
+    let decisions = start_access_decisions(&settings, &container);
     let served = serve(listener, app, stop_signal()?).await;
-    drop((schedulers, comparison));
+    drop((schedulers, decisions));
     container.close().await;
     served
 }
@@ -93,9 +93,9 @@ async fn run_mcp() -> Result<()> {
     let container = Container::build(&settings, Overrides::default()).await?;
     let app = mcp(&settings, &container);
     let listener = listen(&settings.mcp_host, settings.mcp_port).await?;
-    let comparison = start_access_comparison(&settings, &container);
+    let decisions = start_access_decisions(&settings, &container);
     let served = serve(listener, app, stop_signal()?).await;
-    drop(comparison);
+    drop(decisions);
     container.close().await;
     served
 }
@@ -109,9 +109,9 @@ async fn run_workers() -> Result<()> {
     let container = Container::build(&settings, Overrides::default()).await?;
     tracing::info!("worker started");
     let relay = start_access_relay(&settings, &container);
-    let comparison = start_access_comparison(&settings, &container);
+    let decisions = start_access_decisions(&settings, &container);
     work(&container, stop_signal()?).await;
-    drop((relay, comparison));
+    drop((relay, decisions));
     container.close().await;
     Ok(())
 }

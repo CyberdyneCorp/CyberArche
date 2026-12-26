@@ -6,32 +6,39 @@
 //! organization are always decided here.
 
 mod both;
+mod cache;
 mod comparison;
+mod enforced;
 mod failures;
 mod graph;
 mod level;
+mod news;
 mod rows;
 
 pub use both::{BothRules, Difference, Verdict};
 pub use comparison::{AccessComparison, ComparisonReport};
 pub(crate) use level::Level;
+pub use news::{AccessListener, AccessNews};
 pub(crate) use rows::{FoldersAbove, Located, SpaceRoles};
 
 use crate::error::AppResult;
 use crate::kernel::CallerContext;
+use crate::ports::access_changes::AccessChanges;
 use crate::ports::folders::FolderRepository;
 use crate::ports::relationships::Relationships;
 use crate::ports::repositories::MembershipRepository;
 use crate::ports::sharing::ShareLinkRepository;
 use crate::ports::teamspaces::TeamspaceRepository;
 use crate::ports::telemetry::Clock;
+use crate::use_cases::access_delivery::AccessDelivery;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
-use cyberarche_domain::relationships::Permission;
+use cyberarche_domain::relationships::{ObjectRef, Permission};
 use cyberarche_domain::sharing::SharePermission;
 use cyberarche_domain::teamspaces::Teamspace;
+use enforced::EnforcedGraph;
 use graph::{GraphRules, Item};
 use rows::LocalRules;
 use std::collections::{HashMap, HashSet};
@@ -42,12 +49,17 @@ use std::sync::Arc;
 pub struct AccessControl {
     local: LocalRules,
     /// Decides instead of the local rules when it is there.
-    graph: Option<GraphRules>,
+    graph: Option<EnforcedGraph>,
+    /// Brings changes of access to the graph that decides.
+    delivery: Option<Arc<AccessDelivery>>,
     /// Is told what the local rules decide.
     comparison: Option<Arc<AccessComparison>>,
     share_links: Arc<dyn ShareLinkRepository>,
     clock: Arc<dyn Clock>,
 }
+
+/// The workspaces in which a change of access matters to somebody.
+pub(crate) struct Reached(Vec<WorkspaceId>);
 
 /// Each id once, so that a query gets no more of them than it needs.
 pub(crate) fn distinct<T: Clone + Eq + Hash>(ids: impl Iterator<Item = T>) -> Vec<T> {
@@ -81,20 +93,31 @@ impl AccessControl {
                 folders,
             },
             graph: None,
+            delivery: None,
             comparison: None,
             share_links,
             clock,
         }
     }
 
-    /// The same with the relationship graph in place of the local rules. Everything
-    /// fails with `UpstreamUnavailable` when an answer that matters is missing.
-    pub fn decided_by(self, relationships: Arc<dyn Relationships>) -> Self {
-        let graph = GraphRules {
-            relationships,
-            memberships: self.local.memberships.clone(),
-            folders: self.local.folders.clone(),
-            failures: Arc::default(),
+    /// The same with the relationship graph in place of the local rules. While `changes`
+    /// has something for an item, the lower of both counts. Everything fails with
+    /// `UpstreamUnavailable` when an answer that matters is missing.
+    pub fn decided_by(
+        self,
+        relationships: Arc<dyn Relationships>,
+        changes: Arc<dyn AccessChanges>,
+    ) -> Self {
+        let graph = EnforcedGraph {
+            graph: GraphRules {
+                relationships,
+                memberships: self.local.memberships.clone(),
+                folders: self.local.folders.clone(),
+                failures: Arc::default(),
+            },
+            local: self.local.clone(),
+            changes,
+            cache: None,
         };
         Self {
             graph: Some(graph),
@@ -108,6 +131,96 @@ impl AccessControl {
         Self {
             comparison: Some(comparison),
             ..self
+        }
+    }
+
+    /// The same, with changes of access delivered to the graph and told to every process as
+    /// soon as they are stored, and with its decisions remembered for a moment.
+    pub fn delivered_by(self, delivery: AccessDelivery) -> Self {
+        let cache = Some(delivery.news.cache().clone());
+        Self {
+            graph: self.graph.map(|graph| EnforcedGraph { cache, ..graph }),
+            delivery: Some(Arc::new(delivery)),
+            ..self
+        }
+    }
+
+    /// The same without remembered decisions: for changing access or places, and for what
+    /// stays open afterwards.
+    pub fn current(&self) -> Self {
+        let mut current = self.clone();
+        if let Some(graph) = &mut current.graph {
+            graph.cache = None;
+        }
+        current
+    }
+
+    /// Every use case calls this once it has stored a change of who has access to
+    /// `object`: a membership, a grant, its place or its owner. The change is done then,
+    /// so this does not fail, whatever happens to its delivery.
+    pub(crate) async fn changed(&self, workspace: &WorkspaceId, object: impl Into<ObjectRef>) {
+        if self.delivery.is_none() {
+            return;
+        }
+        let object = object.into();
+        let reached = self.reached(workspace, object.clone()).await;
+        let reached = reached.unwrap_or_else(|error| {
+            tracing::warn!("a change of access is told to its own workspace only: {error:#}");
+            Reached(vec![workspace.clone()])
+        });
+        self.ended(object, reached).await;
+    }
+
+    /// As `changed` for a new object, about which nothing was decided so far. Returns
+    /// whether those who should have access to it have it already.
+    pub(crate) async fn created(&self, object: impl Into<ObjectRef>) -> bool {
+        match &self.delivery {
+            Some(delivery) => delivery.deliver_new(object.into()).await,
+            None => true,
+        }
+    }
+
+    /// As `changed` for an object that is gone. `reached` was looked up before.
+    pub(crate) async fn ended(&self, object: impl Into<ObjectRef>, reached: Reached) {
+        if let Some(delivery) = &self.delivery {
+            delivery.deliver(object.into(), reached.0).await;
+        }
+    }
+
+    /// Where the access to an object matters: in its workspace, and in those of items that
+    /// ended up in it from elsewhere, before places were checked.
+    pub(crate) async fn reached(
+        &self,
+        workspace: &WorkspaceId,
+        object: impl Into<ObjectRef>,
+    ) -> AppResult<Reached> {
+        let mut reached = HashSet::from([workspace.clone()]);
+        if let Some(graph) = &self.graph {
+            reached.extend(graph.changes.workspaces_inside(&object.into()).await?);
+        }
+        Ok(Reached(reached.into_iter().collect()))
+    }
+
+    /// As `reached` for an object that is deleted together with these folders, which have
+    /// roles of their own on what is inside them.
+    pub(crate) async fn reached_with(
+        &self,
+        workspace: &WorkspaceId,
+        object: impl Into<ObjectRef>,
+        folders: &[Folder],
+    ) -> AppResult<Reached> {
+        let mut reached = self.reached(workspace, object).await?;
+        for folder in folders {
+            let inside = self.reached(&folder.workspace_id, &folder.id).await?;
+            reached.0.extend(inside.0);
+        }
+        Ok(Reached(distinct(reached.0.into_iter())))
+    }
+
+    /// Tells every process that access changed in a way that the graph does not know of.
+    pub(crate) async fn link_ended(&self, workspace: &WorkspaceId) {
+        if let Some(delivery) = &self.delivery {
+            delivery.news.publish(std::slice::from_ref(workspace)).await;
         }
     }
 
@@ -147,24 +260,13 @@ impl AccessControl {
         caller: &CallerContext,
         workspace: &WorkspaceId,
     ) -> AppResult<Level> {
-        let space = Item::space(workspace);
         if let Some(graph) = &self.graph {
-            return Self::space_level(graph, caller, space).await;
+            return graph.workspace(caller, workspace).await;
         }
         let role = self.local.workspace_role(caller, workspace).await?;
+        let space = Item::space(workspace, workspace);
         self.note(caller, &Permission::ALL, || vec![(space, role)]);
         Ok(Level::exactly(role))
-    }
-
-    async fn space_level(
-        graph: &GraphRules,
-        caller: &CallerContext,
-        space: Item,
-    ) -> AppResult<Level> {
-        let space = [space];
-        let levels = graph.levels(&caller.user_id, &space, &Permission::ALL);
-        let level = levels.await?.into_iter().next();
-        Ok(level.unwrap_or(Level::exactly(None)))
     }
 
     /// The stronger of the caller's teamspace and workspace roles.
@@ -196,12 +298,12 @@ impl AccessControl {
         workspace: &WorkspaceId,
         teamspace: &TeamspaceId,
     ) -> AppResult<Level> {
-        let space = Item::space(teamspace);
         if let Some(graph) = &self.graph {
-            return Self::space_level(graph, caller, space).await;
+            return graph.teamspace(caller, workspace, teamspace).await;
         }
         let role = self.local.teamspace_role(caller, workspace, teamspace);
         let role = role.await?;
+        let space = Item::space(workspace, teamspace);
         self.note(caller, &Permission::ALL, || vec![(space, role)]);
         Ok(Level::exactly(role))
     }
@@ -231,9 +333,9 @@ impl AccessControl {
             });
             return Ok(roles);
         };
-        let own: Vec<Item> = folders.iter().filter(is_own).map(Into::into).collect();
-        let own = graph.levels(&caller.user_id, &own, &Permission::ALL);
-        let levels = with_foreign(folders.iter().map(|it| is_own(&it)), own.await?);
+        let own: Vec<_> = folders.iter().filter(is_own).collect();
+        let own = graph.folders(caller, &own).await?;
+        let levels = with_foreign(folders.iter().map(|it| is_own(&it)), own);
         levels.into_iter().map(Level::role).collect()
     }
 
@@ -392,8 +494,7 @@ impl AccessControl {
         wanted: &[Permission],
     ) -> AppResult<Vec<Level>> {
         if let Some(graph) = &self.graph {
-            let items: Vec<Item> = documents.iter().copied().map(Into::into).collect();
-            return graph.levels(&caller.user_id, &items, wanted).await;
+            return graph.documents(caller, documents, wanted).await;
         }
         let roles = self.local.document_roles(caller, documents).await?;
         self.note(caller, wanted, || {

@@ -11,6 +11,7 @@ mod support;
 #[path = "../../../providers/tests/providers/support.rs"]
 mod upstream;
 
+mod access_by_graph;
 mod access_comparison;
 mod access_queries;
 mod access_relay;

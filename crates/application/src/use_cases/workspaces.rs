@@ -1,5 +1,6 @@
 //! Workspaces (document-model spec).
 
+use crate::authz::AccessControl;
 use crate::error::{AppError, AppResult};
 use crate::kernel::CallerContext;
 use crate::ports::rag::Rag;
@@ -17,6 +18,7 @@ pub fn project_slug_for(workspace: &Workspace) -> String {
 pub struct WorkspaceUseCases {
     pub workspaces: Arc<dyn WorkspaceRepository>,
     pub memberships: Arc<dyn MembershipRepository>,
+    pub access: AccessControl,
     pub clock: Arc<dyn Clock>,
     pub ids: Arc<dyn IdGenerator>,
     pub rag: Option<Arc<dyn Rag>>,
@@ -43,6 +45,7 @@ impl WorkspaceUseCases {
                 granted_at: now,
             })
             .await?;
+        self.access.created(&workspace.id).await;
         Ok(workspace)
     }
 

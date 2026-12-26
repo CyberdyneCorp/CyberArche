@@ -9,6 +9,7 @@ use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::memberships::{DocumentGrant, Role};
+use cyberarche_domain::relationships::Permission;
 use cyberarche_domain::sharing::{Comment, ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_domain::teamspaces::TeamspaceMembership;
 use cyberarche_domain::workspaces::Workspace;
@@ -1011,4 +1012,30 @@ async fn roles_on_many_documents_keep_their_order() {
         let alone = access.document_role(&bob(), document).await.unwrap();
         assert_eq!(alone, role, "{}", document.title);
     }
+}
+
+/// Regression: without an answer about a mentioned person the comment was stored all the
+/// same, and again when the client repeated the request.
+#[tokio::test]
+async fn a_comment_that_fails_is_not_stored() {
+    let world = World::over_the_graph();
+    let workspace = world.workspace("WS").await;
+    let document = world.document(&workspace, "Doc").await;
+    let link = link(&world, &document, SharePermission::Comment).await;
+    world
+        .sharing
+        .open_share_link(&bob(), &link.id)
+        .await
+        .unwrap();
+    world.stop_answering(&Permission::ALL);
+    let add = async |body: &str| {
+        let sharing = &world.sharing;
+        sharing.add_comment(&bob(), &document.id, "b1", body).await
+    };
+    // The link is enough for the author, but nobody knows about Carol.
+    add("fine").await.unwrap();
+    assert_fails!(add("@[carol] look").await, UpstreamUnavailable);
+    world.stop_answering(&[]);
+    let comments = world.sharing.list_comments(&alice(), &document.id).await;
+    assert_eq!(comments.unwrap().len(), 1);
 }
