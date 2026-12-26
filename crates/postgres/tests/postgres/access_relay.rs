@@ -77,6 +77,17 @@ impl AccessChanges for Changes {
         self.crash.around(self.inner.claim(token, now, until)).await
     }
 
+    async fn claim_object(
+        &self,
+        object: &ObjectRef,
+        token: &str,
+        now: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> AppResult<Option<Claim>> {
+        let claim = self.inner.claim_object(object, token, now, until);
+        self.crash.around(claim).await
+    }
+
     async fn delivered(&self, object: &ObjectRef) -> AppResult<Option<Known>> {
         self.inner.delivered(object).await
     }
@@ -120,6 +131,10 @@ impl AccessChanges for Changes {
 
     async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>> {
         self.inner.queued(objects).await
+    }
+
+    async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>> {
+        self.inner.changing(objects).await
     }
 
     async fn waiting(&self) -> AppResult<Waiting> {

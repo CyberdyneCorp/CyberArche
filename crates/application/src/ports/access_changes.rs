@@ -5,7 +5,7 @@ use crate::error::AppResult;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// The right to deliver one object, until the lease ends or is lost to another relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +52,15 @@ pub trait AccessChanges: Send + Sync {
         until: DateTime<Utc>,
     ) -> AppResult<Option<Claim>>;
 
+    /// As `claim`, for this object only. `None` also when it is not queued.
+    async fn claim_object(
+        &self,
+        object: &ObjectRef,
+        token: &str,
+        now: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> AppResult<Option<Claim>>;
+
     /// `None` when only the graph can tell.
     async fn delivered(&self, object: &ObjectRef) -> AppResult<Option<Known>>;
 
@@ -92,6 +101,11 @@ pub trait AccessChanges: Send + Sync {
 
     /// Those of `objects` that are queued, in any order.
     async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>>;
+
+    /// Those of `objects` with a change of access that is not delivered yet, on themselves
+    /// or on something that gives access to them. What a document is in is not looked up;
+    /// ask about it as well.
+    async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>>;
 
     async fn waiting(&self) -> AppResult<Waiting>;
 

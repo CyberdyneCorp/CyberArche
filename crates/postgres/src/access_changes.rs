@@ -10,7 +10,7 @@ use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction, query};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// Lets one process at a time compare.
 const COMPARISON: i64 = 0x6163_6365_7373;
@@ -204,6 +204,26 @@ impl AccessChanges for PostgresAccessChanges {
         self.0.first(claim.bind(token).bind(now).bind(until)).await
     }
 
+    async fn claim_object(
+        &self,
+        object: &ObjectRef,
+        token: &str,
+        now: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> AppResult<Option<Claim>> {
+        let claim = query(
+            "UPDATE access_changes
+             SET lease_token = $3, lease_until = $5, attempts = attempts + 1
+             WHERE object_type = $1 AND object_id = $2
+               AND (lease_until IS NULL OR lease_until <= $4)
+               AND (retry_at IS NULL OR retry_at <= $4)
+             RETURNING object_type, object_id, version, lease_token,
+                 attempts::bigint AS attempts",
+        );
+        let claim = claim.bind(object.kind.as_str()).bind(object.id.as_str());
+        self.0.first(claim.bind(token).bind(now).bind(until)).await
+    }
+
     async fn delivered(&self, object: &ObjectRef) -> AppResult<Option<Known>> {
         let select = query(
             "SELECT relationships, is_confirmed FROM access_delivered
@@ -335,6 +355,35 @@ impl AccessChanges for PostgresAccessChanges {
         );
         let queued: Vec<Queued> = self.0.all(select.bind(kinds).bind(ids)).await?;
         Ok(queued.into_iter().map(|queued| queued.0).collect())
+    }
+
+    async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>> {
+        let (kinds, ids) = columns(objects);
+        // Without any change, which is the usual case, nothing is looked up.
+        let select = query(
+            "WITH RECURSIVE above (kind, id, above_kind, above_id) AS (
+                 SELECT kind, id, kind, id FROM unnest($1::text[], $2::text[]) AS o (kind, id)
+                 WHERE EXISTS (SELECT 1 FROM access_changes WHERE priority = 0)
+                 UNION
+                 SELECT above.kind, above.id, up.kind, up.id
+                 FROM above CROSS JOIN LATERAL (
+                     SELECT 'folder', f.parent_folder_id FROM folders f
+                     WHERE above_kind = 'folder' AND f.id = above_id
+                     UNION ALL
+                     SELECT 'teamspace', f.teamspace_id FROM folders f
+                     WHERE above_kind = 'folder' AND f.id = above_id
+                     UNION ALL
+                     SELECT 'workspace', t.workspace_id FROM teamspaces t
+                     WHERE above_kind = 'teamspace' AND t.id = above_id
+                 ) AS up (kind, id)
+                 WHERE up.id IS NOT NULL
+             )
+             SELECT DISTINCT kind AS object_type, id AS object_id
+             FROM above JOIN access_changes
+                 ON object_type = above_kind AND object_id = above_id AND priority = 0",
+        );
+        let changing: Vec<Queued> = self.0.all(select.bind(kinds).bind(ids)).await?;
+        Ok(changing.into_iter().map(|changing| changing.0).collect())
     }
 
     async fn waiting(&self) -> AppResult<Waiting> {
