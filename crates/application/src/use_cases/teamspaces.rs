@@ -140,11 +140,15 @@ impl TeamspaceUseCases {
     /// detached, so they survive without pointing at something that is gone.
     pub async fn delete(&self, caller: &CallerContext, id: &TeamspaceId) -> AppResult<()> {
         let teamspace = self.owned(caller, id).await?;
-        let reached = self.access.reached(&teamspace.workspace_id, id).await?;
         let tenant = &caller.tenant_id;
+        let folders = self.folders.list_for_teamspace(tenant, id).await?;
+        let reached = self
+            .access
+            .reached_with(&teamspace.workspace_id, id, &folders)
+            .await?;
         let now = self.clock.now();
         self.documents.trash_teamspace(&teamspace, now).await?;
-        for folder in self.folders.list_for_teamspace(tenant, id).await? {
+        for folder in &folders {
             self.folders.delete(tenant, &folder.id).await?;
         }
         self.teamspaces.delete(tenant, id).await?;

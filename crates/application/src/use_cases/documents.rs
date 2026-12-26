@@ -8,9 +8,10 @@ use crate::ports::repositories::{DocumentRepository, WorkspaceRepository};
 use crate::ports::teamspaces::TeamspaceRepository;
 use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::use_cases::placement::{Leaving, Placement, Target};
+use cyberarche_domain::DomainError;
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
-use cyberarche_domain::ids::{DocumentId, FolderId, TeamspaceId, WorkspaceId};
+use cyberarche_domain::ids::{CollectionId, DocumentId, FolderId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
 use cyberarche_domain::placement::{Container, DocumentMove};
 use std::collections::{HashMap, HashSet};
@@ -181,7 +182,19 @@ pub struct DocumentUseCases {
 impl DocumentUseCases {
     /// Creates a document as the last sibling. Who may write in the teamspace or
     /// folder may do so without a workspace role.
+    ///
+    /// Fails, and leaves nothing behind, when its creator could not open it yet.
     pub async fn create(&self, caller: &CallerContext, new: CreateDocument) -> AppResult<Document> {
+        self.create_row(caller, new, None).await
+    }
+
+    /// As `create`, as a row of the collection if there is one.
+    pub(crate) async fn create_row(
+        &self,
+        caller: &CallerContext,
+        new: CreateDocument,
+        collection_id: Option<CollectionId>,
+    ) -> AppResult<Document> {
         let container = self
             .placement
             .enter(caller, &new.workspace_id, &new.target(), Role::Editor)
@@ -201,12 +214,30 @@ impl DocumentUseCases {
             created_by: caller.user_id.clone(),
             created_at: self.clock.now(),
             teamspace_id: None,
-            collection_id: None,
+            collection_id,
         })?
         .placed(&container);
         self.documents.create(&document).await?;
-        self.access.created(&document.id).await;
+        if !self.access.created(&document.id).await {
+            self.withdraw(&document).await;
+            let message = "access to a new document cannot be given right now, try again";
+            return Err(DomainError::UpstreamUnavailable(message.to_owned()).into());
+        }
         Ok(document)
+    }
+
+    /// Removes a new document for good. Without that, a request that goes on with it would
+    /// be refused, and repeating the request would leave another one.
+    async fn withdraw(&self, document: &Document) {
+        let trashed = self.documents.set_trashed(document, true, self.clock.now());
+        let removed = match trashed.await {
+            Ok(trashed) => self.documents.purge(&trashed).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = removed {
+            let id = document.id.as_str();
+            tracing::error!(document = id, "a new document is left over: {error:#}");
+        }
     }
 
     pub async fn get(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
@@ -350,8 +381,12 @@ impl DocumentUseCases {
             position,
             at: self.clock.now(),
         };
+        let from = relocation.document.container();
         let moved = self.relocate(caller, role, relocation).await?;
-        self.renumber_siblings(caller, &moved).await?;
+        // Before the wait for the delivery, during which the client may give up.
+        let renumbered = self.renumber_siblings(caller, &moved).await;
+        self.announce_move(&from, &moved).await;
+        renumbered?;
         Ok(moved)
     }
 
@@ -418,7 +453,10 @@ impl DocumentUseCases {
             at: self.clock.now(),
             document,
         };
-        self.relocate(caller, role, relocation).await
+        let from = relocation.document.container();
+        let moved = self.relocate(caller, role, relocation).await?;
+        self.announce_move(&from, &moved).await;
+        Ok(moved)
     }
 
     pub async fn place_in_folder(
@@ -450,6 +488,13 @@ impl DocumentUseCases {
         self.place(caller, id, &Target::PrivateSpace).await
     }
 
+    /// To be called after `relocate`. Who has access follows from the container only.
+    async fn announce_move(&self, from: &Container, moved: &Document) {
+        if *from != moved.container() {
+            self.access.changed(&moved.workspace_id, &moved.id).await;
+        }
+    }
+
     async fn relocate(
         &self,
         caller: &CallerContext,
@@ -464,9 +509,7 @@ impl DocumentUseCases {
         self.placement
             .require_leave(caller, item, &relocation.to)
             .await?;
-        let moved = self.documents.relocate(&relocation).await?;
-        self.access.changed(&moved.workspace_id, &moved.id).await;
-        Ok(moved)
+        self.documents.relocate(&relocation).await
     }
 
     /// The caller's own documents outside any teamspace and folder, without those below

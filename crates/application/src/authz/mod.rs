@@ -171,9 +171,13 @@ impl AccessControl {
         self.ended(object, reached).await;
     }
 
-    /// As `changed` for a new object, about which nothing was decided so far.
-    pub(crate) async fn created(&self, object: impl Into<ObjectRef>) {
-        self.ended(object, Reached(Vec::new())).await;
+    /// As `changed` for a new object, about which nothing was decided so far. Returns
+    /// whether those who should have access to it have it already.
+    pub(crate) async fn created(&self, object: impl Into<ObjectRef>) -> bool {
+        match &self.delivery {
+            Some(delivery) => delivery.deliver_new(object.into()).await,
+            None => true,
+        }
     }
 
     /// As `changed` for an object that is gone. `reached` was looked up before.
@@ -195,6 +199,22 @@ impl AccessControl {
             reached.extend(graph.changes.workspaces_inside(&object.into()).await?);
         }
         Ok(Reached(reached.into_iter().collect()))
+    }
+
+    /// As `reached` for an object that is deleted together with these folders, which have
+    /// roles of their own on what is inside them.
+    pub(crate) async fn reached_with(
+        &self,
+        workspace: &WorkspaceId,
+        object: impl Into<ObjectRef>,
+        folders: &[Folder],
+    ) -> AppResult<Reached> {
+        let mut reached = self.reached(workspace, object).await?;
+        for folder in folders {
+            let inside = self.reached(&folder.workspace_id, &folder.id).await?;
+            reached.0.extend(inside.0);
+        }
+        Ok(Reached(distinct(reached.0.into_iter())))
     }
 
     /// Tells every process that access changed in a way that the graph does not know of.

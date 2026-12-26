@@ -4,13 +4,14 @@
 use crate::access_comparison::{comparing, migrated};
 use crate::empty_database::{EmptyDatabase, run_sql};
 use crate::pyloros::fake_pyloros;
-use crate::support::{Client, Mcp, Service, edit, id, ids, with_tokens};
+use crate::support::{Client, Mcp, Service, edit, id, ids, pluck, with_tokens};
 use crate::upstream::{json as reply, serve};
 use crate::ws_relay::{attentive, connect};
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
+use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::MemoryBus;
 use cyberarche_application::ports::bus::PeerBus;
 use cyberarche_domain::memberships::Role;
@@ -22,11 +23,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 const WORKING: u8 = 0;
 /// Answers about access, but takes no changes.
 const READ_ONLY: u8 = 1;
 const DOWN: u8 = 2;
+/// Takes changes without ever answering.
+const SILENT: u8 = 3;
+/// Refuses one change and works again.
+const HICCUP: u8 = 4;
 
 /// Stands in front of the fake Pyloros and can be made to fail.
 struct Front {
@@ -44,6 +50,13 @@ async fn forward(State(front): State<Arc<Front>>, request: Request) -> Response 
         front.questions.fetch_add(1, Ordering::SeqCst);
     }
     let state = front.state.load(Ordering::SeqCst);
+    if state == SILENT && is_change {
+        std::future::pending::<()>().await;
+    }
+    if state == HICCUP && is_change {
+        front.state.store(WORKING, Ordering::SeqCst);
+        return reply(503, json!({}));
+    }
     if state == DOWN || (state == READ_ONLY && is_change) {
         return reply(503, json!({}));
     }
@@ -639,6 +652,198 @@ async fn a_change_reaches_the_other_workspaces_that_it_matters_in() {
         assert_eq!(open.close_code_after_all().await, code);
         assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
     }
+}
+
+/// Regression: only the workspaces of what is in the teamspace itself were told, not those
+/// of what is in its folders.
+#[tokio::test]
+async fn a_deleted_teamspace_reaches_what_was_in_its_folders() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let (service, _running) = setup.another(Arc::<MemoryBus>::default()).await;
+    let alice = service.alice();
+    let workspace = alice.workspace("WS").await;
+    let other = alice.workspace("Other").await;
+    let teamspace = alice.teamspace(&workspace).await;
+    let folders = format!("/workspaces/{}/folders", id(&workspace));
+    let folder = json!({"name": "F", "teamspace_id": id(&teamspace)});
+    let folder = alice.create(&folders, folder).await;
+    let document = alice.document(&other, "D").await;
+    let (d, f) = (id(&document), id(&folder));
+    let misplace = format!("UPDATE documents SET folder_id = '{f}' WHERE id = '{d}'");
+    run_sql(&setup.database.url, misplace).await;
+    setup.relay().await;
+    let grants = format!("/folders/{f}/grants");
+    alice.create(&grants, person("bob", "viewer")).await;
+    let bob = service.user("bob");
+    assert_eq!(seen(&bob, d).await.0, 200);
+    let mut open = connect(&service.url, &document, "bob").await;
+
+    let path = format!("/teamspaces/{}", id(&teamspace));
+    assert_eq!(alice.delete(&path).await.status, 204);
+    let changed = Instant::now();
+    assert_eq!(open.close_code_after_all().await, 4403);
+    assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
+    setup.relay().await;
+    assert_eq!(seen(&bob, d).await.0, 403);
+}
+
+fn titles(documents: &Value) -> Vec<&str> {
+    pluck(documents, "title")
+}
+
+/// Regression: the creator was refused before the new document was delivered, so an import
+/// ended halfway and left an empty document, and another one each time it was repeated.
+#[tokio::test]
+async fn an_import_is_complete_or_leaves_nothing() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let ws = id(&workspace);
+    let (import, list) = (
+        format!("/workspaces/{ws}/import"),
+        format!("/workspaces/{ws}/private"),
+    );
+    let send = || alice.upload(&import, "notes.md", b"# Hello\n\nText", "text/markdown");
+
+    setup.turn(HICCUP);
+    let imported = send().await;
+    let text = String::from_utf8_lossy(&imported.body);
+    assert!((200..300).contains(&imported.status), "{text}");
+    assert_eq!(titles(&alice.read(&list).await), ["Hello"]);
+
+    for state in [READ_ONLY, SILENT] {
+        setup.turn(state);
+        assert_eq!(send().await.status, 503);
+        setup.turn(WORKING);
+        setup.relay().await;
+        assert_eq!(titles(&alice.read(&list).await), ["Hello"]);
+        let trash = alice.read(&format!("/workspaces/{ws}/trash")).await;
+        assert_eq!(titles(&trash), [""; 0]);
+    }
+}
+
+/// Regression: the run was recorded as denied and used up, with an empty document left.
+#[tokio::test]
+async fn a_scheduled_agent_waits_when_its_document_cannot_be_delivered() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let tasks = format!("/workspaces/{}/agent/tasks", id(&workspace));
+    let task = json!({"name": "Weekly", "instruction": "digest", "schedule_cron": "0 9 * * 1"});
+    let task = alice.create(&tasks, task).await;
+    let rows = &setup.service.container.repositories.scheduled_agents;
+    let stored = async || {
+        let found = rows.get(&"acme".into(), &id(&task).into()).await;
+        found.unwrap().unwrap()
+    };
+    setup.turn(READ_ONLY);
+    let cases = &setup.service.container.cases.scheduled_agents;
+    let task_row = stored().await;
+    cases.execute_task(&task_row, "schedule").await.unwrap();
+    setup.turn(WORKING);
+    let runs = format!("{tasks}/{}/runs", id(&task));
+    assert_eq!(alice.read(&runs).await, json!([]));
+    let waits = stored().await.next_run_at.unwrap() - chrono::Utc::now();
+    assert!((280..=300).contains(&waits.num_seconds()), "{waits}");
+    let list = format!("/workspaces/{}/private", id(&workspace));
+    assert_eq!(alice.read(&list).await, json!([]));
+}
+
+/// Regression: a mention of somebody whose id is no UUID was refused with every repetition.
+#[tokio::test]
+async fn a_mention_of_nobody_does_not_hold_up_a_comment() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let document = alice.document(&workspace, "D").await;
+    let comments = format!("/documents/{}/comments", id(&document));
+    let comment = json!({"block_id": "b", "body": "please check @[Ana] and @[1]"});
+    alice.create(&comments, comment).await;
+}
+
+/// Regression: a client that gave up while a change was delivered left the rest undone.
+#[tokio::test]
+async fn what_is_stored_is_complete_before_the_wait_for_its_delivery() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let ws = id(&workspace);
+    let teamspace = alice.teamspace(&workspace).await;
+    let parent = alice.team_document(&teamspace, "Parent").await;
+    for title in ["A", "B"] {
+        let child = json!({"workspace_id": ws, "title": title, "parent_id": id(&parent)});
+        alice.create("/documents", child).await;
+    }
+    let moved = alice.document(&workspace, "Moved").await;
+    let collections = format!("/workspaces/{ws}/collections");
+    let collection = alice.create(&collections, json!({"name": "Tasks"})).await;
+    let caller = CallerContext::new("alice", "acme");
+    let cases = &setup.service.container.cases;
+    let gives_up = Duration::from_millis(500);
+
+    setup.turn(SILENT);
+    let collection = id(&collection).into();
+    let added = cases.collections.add_row(&caller, &collection, "Row");
+    assert!(timeout(gives_up, added).await.is_err());
+    let (id_of_moved, parent) = (id(&moved).into(), Some(id(&parent).into()));
+    let documents = &cases.documents;
+    let moving = documents.move_to(&caller, &id_of_moved, parent.clone(), 0);
+    assert!(timeout(gives_up, moving).await.is_err());
+
+    setup.turn(WORKING);
+    let rows = cases.collections.list_rows(&caller, &collection).await;
+    let rows: Vec<_> = rows.unwrap().into_iter().map(|(_, title)| title).collect();
+    assert_eq!(rows, ["Row"]);
+    let stored = &setup.service.container.repositories.documents;
+    let children = stored
+        .children(&caller.tenant_id, &ws.into(), parent.as_ref())
+        .await
+        .unwrap();
+    let children: Vec<_> = children
+        .iter()
+        .map(|child| (child.title.as_str(), child.position))
+        .collect();
+    assert_eq!(children, [("Moved", 0), ("A", 1), ("B", 2)]);
+}
+
+/// Regression: sorting made every process forget its decisions about the workspace and
+/// check all of its open connections.
+#[tokio::test]
+async fn only_a_move_to_another_place_is_news() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let teamspace = alice.teamspace(&workspace).await;
+    let first = alice.document(&workspace, "A").await;
+    alice.document(&workspace, "B").await;
+    let graph = setup.service.container.services.access_graph.as_ref();
+    let news = &graph.unwrap().news;
+    let path = format!("/documents/{}", id(&first));
+    let is_news = async |path: String, body: Value| {
+        let mut listener = news.listen();
+        alice.post(&path, body).await.expect(200);
+        let ws = id(&workspace).into();
+        let heard = timeout(Duration::from_millis(100), listener.changed(&ws));
+        heard.await.is_ok()
+    };
+    let sorted = json!({"parent_id": null, "position": 1});
+    assert!(!is_news(format!("{path}/move"), sorted).await);
+    let location = format!("{path}/location");
+    let place = json!({"teamspace_id": id(&teamspace)});
+    assert!(is_news(location.clone(), place.clone()).await);
+    assert!(!is_news(location, place).await);
 }
 
 /// Pyloros does not know of links.
