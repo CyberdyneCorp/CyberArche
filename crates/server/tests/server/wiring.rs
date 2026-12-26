@@ -63,9 +63,15 @@ async fn llm_provider_selected_by_config() {
 }
 
 #[tokio::test]
-async fn openai_provider_uses_openai_compatible_adapter() {
+async fn openai_provider_uses_the_responses_api_only_at_openai_itself() {
     let openai = [("llm_provider", "openai"), ("llm_api_key", "k")];
-    assert_eq!(chosen(&openai).await.llm, "openai-compatible");
+    assert_eq!(chosen(&openai).await.llm, "openai");
+    let elsewhere = [
+        ("llm_provider", "openai"),
+        ("llm_api_key", "k"),
+        ("llm_base_url", "https://llm.test/v1"),
+    ];
+    assert_eq!(chosen(&elsewhere).await.llm, "openai-compatible");
 }
 
 #[tokio::test]

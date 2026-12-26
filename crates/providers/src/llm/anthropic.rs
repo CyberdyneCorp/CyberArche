@@ -68,10 +68,12 @@ fn write_message(message: &LlmMessage) -> Option<Value> {
         LlmMessage::Assistant {
             content,
             tool_calls,
+            ..
         } if tool_calls.is_empty() => json!({"role": "assistant", "content": content}),
         LlmMessage::Assistant {
             content,
             tool_calls,
+            ..
         } => {
             let said = (!content.is_empty()).then(|| json!({"type": "text", "text": content}));
             let blocks = said.into_iter().chain(tool_calls.iter().map(write_call));
@@ -113,5 +115,6 @@ fn read_response(answer: &Value) -> anyhow::Result<LlmResponse> {
         text: texts.join("\n"),
         tool_calls: calls.collect::<anyhow::Result<_>>()?,
         model: text(answer, "model"),
+        original: Vec::new(),
     })
 }

@@ -90,6 +90,17 @@ PYLOROS_TEST_USERS="<account uuid>,<another account uuid>" \
   cargo test -p cyberarche-providers relationships_in_a_real_pyloros -- --nocapture
 ```
 
+## 5. Tool calls with the real OpenAI
+
+`the_default_model_calls_a_tool_and_uses_its_result` lets the model call a tool and
+answer with its result, with both reasoning efforts the agent uses. It is skipped without
+a key. `CYBERARCHE_IT_LLM_MODEL` replaces the default `gpt-6-luna`.
+
+```bash
+CYBERARCHE_IT_OPENAI_KEY="<key>" \
+  cargo test -p cyberarche-providers the_default_model_calls_a_tool
+```
+
 ## Browser test with two people
 
 `apps/cyberarche/web/e2e/09-access-levels.spec.ts` changes what one person may do

@@ -26,6 +26,8 @@ pub enum LlmMessage {
     Assistant {
         content: String,
         tool_calls: Vec<ToolCall>,
+        /// From the [`LlmResponse`]. Empty for an answer from an earlier request.
+        original: Vec<Value>,
     },
     ToolResult {
         call_id: String,
@@ -38,11 +40,14 @@ pub struct LlmResponse {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
     pub model: String,
+    /// The answer in the provider's own form, such as its reasoning. The provider
+    /// needs it back together with the results of the tool calls.
+    pub original: Vec<Value>,
 }
 
 #[async_trait]
 pub trait Llm: Send + Sync {
-    /// `reasoning_effort` ("minimal", "low", "medium" or "high") is a hint for
+    /// `reasoning_effort` ("low", "medium" or "high") is a hint for
     /// models that support it.
     async fn complete(
         &self,

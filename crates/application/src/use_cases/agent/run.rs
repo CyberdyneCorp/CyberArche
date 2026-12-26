@@ -179,6 +179,7 @@ impl AgentUseCases {
             messages.push(LlmMessage::Assistant {
                 content: response.text.clone(),
                 tool_calls: response.tool_calls.clone(),
+                original: response.original.clone(),
             });
             for call in &response.tool_calls {
                 if limits.actions_reached(log.len()) {

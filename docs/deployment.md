@@ -25,7 +25,7 @@ mcp and workers services wait for `api: service_healthy`.
 POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB          # PASSWORD is REQUIRED (no default)
 CYBERARCHE_AUTH_BASE_URL / _CLIENT_ID / _CLIENT_SECRET   # cyberarche-backend client (needs the directory:read grant, see below)
 CYBERARCHE_RAG_BASE_URL / _RAG_API_TOKEN / _RAG_WEBHOOK_SECRET
-CYBERARCHE_LLM_PROVIDER / _MODEL / _API_KEY / _BASE_URL  # _BASE_URL for OpenAI-compatible endpoints
+CYBERARCHE_LLM_PROVIDER / _MODEL / _API_KEY / _BASE_URL  # openai + gpt-6-luna; _BASE_URL only for OpenAI-compatible servers
 CYBERARCHE_MEETINGS_URL                                  # Cyberflies transcripts; defaults to prod URL
 CYBERARCHE_CONNECTOR_SECRET_KEY                          # REQUIRED on postgres: Fernet key for connector/OAuth creds
 CYBERARCHE_MCP_ALLOWED_HOSTS=cyberarche.mcp.coolify.cyberdynecorp.ai

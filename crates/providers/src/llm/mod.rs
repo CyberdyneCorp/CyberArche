@@ -2,12 +2,14 @@
 
 mod anthropic;
 mod openai;
+mod responses;
 
 use anyhow::Context;
 use serde_json::{Map, Value};
 
 pub use anthropic::Anthropic;
 pub use openai::OpenAiCompatible;
+pub use responses::{OpenAiResponses, RESPONSES_TIMEOUT};
 
 #[derive(Clone)]
 pub struct LlmConfig {
@@ -37,6 +39,22 @@ impl LlmConfig {
             &self.base_url
         }
     }
+}
+
+/// The o-series (o1, o3, o4 and so on), and GPT-5 and later. Other models refuse
+/// requests with a reasoning effort.
+fn is_reasoning_model(model: &str) -> bool {
+    let model = model.to_lowercase();
+    let family = model.split('-').next().unwrap_or_default();
+    let is_o_series = matches!(family.as_bytes(), [b'o', b'1' | b'3'..=b'9']);
+    is_o_series || gpt_generation(&model).is_some_and(|generation| generation >= 5)
+}
+
+/// 6 for "gpt-6-luna" and "gpt-6.1-terra".
+fn gpt_generation(model: &str) -> Option<u32> {
+    let version = model.strip_prefix("gpt-")?;
+    let digits = version.split(|c: char| !c.is_ascii_digit()).next()?;
+    digits.parse().ok()
 }
 
 /// Arguments of a tool call, given as an object or as its JSON text.
