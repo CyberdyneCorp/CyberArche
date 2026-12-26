@@ -13,7 +13,8 @@
 //!
 //! Access is checked when a client joins, with every edit it sends, and again with
 //! every ping, so a client that has lost it is disconnected. The role that a client
-//! was told is only for display.
+//! was told is only for display. While the relationship graph decides, a change of access
+//! in the workspace of the document has the client checked within a second as well.
 //!
 //! Frames go through the bus, so clients of different replicas see each other. A
 //! client that may have missed a frame is disconnected: it connects again and
@@ -29,6 +30,7 @@ use axum::http::header::SEC_WEBSOCKET_PROTOCOL;
 use axum::response::Response;
 use axum::routing::any;
 use cyberarche_application::authn::authenticate;
+use cyberarche_application::authz::AccessListener;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::ports::bus::{PeerBus, SUBSCRIPTION_CAPACITY, Subscription};
 use cyberarche_application::use_cases::realtime::{
@@ -36,7 +38,7 @@ use cyberarche_application::use_cases::realtime::{
 };
 use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
-use cyberarche_domain::ids::DocumentId;
+use cyberarche_domain::ids::{DocumentId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -44,7 +46,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
-use tokio::time::{Instant, MissedTickBehavior, interval, timeout};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval, sleep_until, timeout};
 use uuid::Uuid;
 
 pub const FRAME_UPDATE: u8 = 0x00;
@@ -57,6 +59,9 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// Without any sign of life for this long, a client is gone.
 const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+/// After a change of access the connections of its workspace are checked again within this
+/// time.
+const EXTRA_CHECK_SPREAD: Duration = Duration::from_secs(1);
 const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 
 const CLOSE_INTERNAL: u16 = 1011;
@@ -292,16 +297,60 @@ async fn connect(
     let caller = authenticate(&*state.tokens, &token).await?;
     // Joined before the document is read, so that no edit falls in between.
     let peer = state.peers.join(document).await?;
-    let (role, current) = state.cases.realtime.join(&caller, document).await?;
+    // Followed before the role is read, for the same reason.
+    let news = state.access_news.as_ref().map(|news| news.listen());
+    let joined = state.cases.realtime.join(&caller, document).await?;
     let connection = Connection {
         state: state.clone(),
         document: document.clone(),
         caller,
+        extra_check: ExtraCheck {
+            news,
+            workspace: joined.workspace,
+            delay: spread(peer.id),
+            at: None,
+        },
         peer,
-        role,
+        role: joined.role,
         refused: false,
     };
-    Ok((connection, current))
+    Ok((connection, joined.state))
+}
+
+/// Different for each connection, so that a change does not have all of them checked at the
+/// same moment.
+fn spread(connection: Uuid) -> Duration {
+    let part = connection.as_u128() % EXTRA_CHECK_SPREAD.as_millis();
+    Duration::from_millis(part as u64)
+}
+
+/// The check of a connection after a change of access, besides those with the pings.
+struct ExtraCheck {
+    news: Option<AccessListener>,
+    workspace: WorkspaceId,
+    delay: Duration,
+    /// Set from a change until its check.
+    at: Option<Instant>,
+}
+
+impl ExtraCheck {
+    /// Completes when access has to be checked. It can be dropped and called again without
+    /// missing a change.
+    async fn due(&mut self) {
+        let Some(news) = &mut self.news else {
+            return std::future::pending().await;
+        };
+        let at = match self.at {
+            Some(at) => at,
+            None => {
+                news.changed(&self.workspace).await;
+                *self.at.insert(Instant::now() + self.delay)
+            }
+        };
+        sleep_until(at).await;
+        self.at = None;
+        news.skip_past();
+    }
 }
 
 struct Connection {
@@ -309,6 +358,7 @@ struct Connection {
     document: DocumentId,
     caller: CallerContext,
     peer: Peer,
+    extra_check: ExtraCheck,
     /// What the client was last told.
     role: Role,
     /// Whether an edit was refused since then. The client is read-only from there on
@@ -325,30 +375,36 @@ impl Connection {
         pings.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_seen = Instant::now();
         loop {
-            let outgoing = tokio::select! {
-                incoming = socket.recv() => {
-                    last_seen = Instant::now();
-                    match self.handle(incoming?.ok()?).await {
-                        Ok(answer) => answer,
-                        Err(error) => return Some(close_code(&error)),
-                    }
+            match self.next(socket, &mut pings, &mut last_seen).await {
+                Ok(Some(message)) => send(socket, message).await.ok()?,
+                Ok(None) => {}
+                Err(code) => return code,
+            }
+        }
+    }
+
+    /// Returns what to send next, if anything. An error ends the connection as `run`
+    /// does.
+    async fn next(
+        &mut self,
+        socket: &mut WebSocket,
+        pings: &mut Interval,
+        last_seen: &mut Instant,
+    ) -> Result<Option<Message>, Option<u16>> {
+        tokio::select! {
+            incoming = socket.recv() => {
+                *last_seen = Instant::now();
+                let message = incoming.and_then(Result::ok).ok_or(None)?;
+                let handled = self.handle(message).await;
+                handled.map_err(|error| Some(close_code(&error)))
+            }
+            frame = self.peer.next() => frame.map(Some).ok_or(Some(CLOSE_TRY_AGAIN)),
+            () = self.extra_check.due() => self.check_access().await.map_err(Some),
+            _ = pings.tick() => {
+                if last_seen.elapsed() > SILENCE_LIMIT {
+                    return Err(None);
                 }
-                frame = self.peer.next() => match frame {
-                    Some(frame) => Some(frame),
-                    None => return Some(CLOSE_TRY_AGAIN),
-                },
-                _ = pings.tick() => {
-                    if last_seen.elapsed() > SILENCE_LIMIT {
-                        return None;
-                    }
-                    match self.keep_alive(socket).await {
-                        Ok(ping) => Some(ping),
-                        Err(code) => return code,
-                    }
-                }
-            };
-            if let Some(message) = outgoing {
-                send(socket, message).await.ok()?;
+                self.keep_alive(socket).await.map(Some)
             }
         }
     }

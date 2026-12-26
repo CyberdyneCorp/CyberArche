@@ -80,6 +80,7 @@ impl WorkspaceMemberUseCases {
         role: Role,
     ) -> AppResult<WorkspaceMembership> {
         self.access
+            .current()
             .require_workspace(caller, workspace, Role::Owner)
             .await?;
         let current = self.membership(workspace, user).await?;
@@ -106,6 +107,7 @@ impl WorkspaceMemberUseCases {
         user: &UserId,
     ) -> AppResult<()> {
         self.access
+            .current()
             .require_workspace(caller, workspace, Role::Owner)
             .await?;
         if self.membership(workspace, user).await?.role == Role::Owner {

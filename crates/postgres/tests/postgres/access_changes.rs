@@ -10,6 +10,7 @@ use cyberarche_application::ports::access_changes::{AccessChanges, Claim, Known}
 use cyberarche_application::ports::folders::FolderRepository;
 use cyberarche_application::ports::repositories::{DocumentRepository, MembershipRepository};
 use cyberarche_application::ports::teamspaces::TeamspaceRepository;
+use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
@@ -789,4 +790,88 @@ async fn relays_do_not_wait_for_each_other() {
     let objects = claims.map(|claim| claim.unwrap().unwrap().object.id);
     let objects: BTreeSet<_> = objects.into_iter().collect();
     assert_eq!(objects.len(), 4);
+}
+
+/// Adds the places of `nested_places`, and to them items of other workspaces, as they are
+/// from before places were checked: in the folder "sub" the folder "stray" of "ws-2" with a
+/// document of "ws-3", and in the teamspace a document of "ws-4". One in the trash does not
+/// count.
+async fn add_strays(
+    teamspaces: &dyn TeamspaceRepository,
+    folders: &dyn FolderRepository,
+    documents: &dyn DocumentRepository,
+) {
+    let (teamspace, places) = nested_places();
+    teamspaces.add(&teamspace).await.unwrap();
+    let stray = Folder {
+        id: "stray".into(),
+        workspace_id: "ws-2".into(),
+        ..places[1].clone()
+    };
+    let stray = Folder {
+        parent_folder_id: Some("sub".into()),
+        ..stray
+    };
+    for folder in places.iter().chain([&stray]) {
+        folders.add(folder).await.unwrap();
+    }
+    for (id, workspace, folder, teamspace, trashed) in [
+        ("in-stray", "ws-3", Some("stray"), None, false),
+        ("in-team", "ws-4", None, Some("ts-1"), false),
+        ("gone", "ws-5", Some("top"), None, true),
+    ] {
+        let document = Document {
+            workspace_id: workspace.into(),
+            folder_id: folder.map(Into::into),
+            teamspace_id: teamspace.map(Into::into),
+            trashed,
+            ..document(id)
+        };
+        documents.add(&document).await.unwrap();
+    }
+}
+
+/// Every workspace in which a change of access may matter has to be told.
+#[tokio::test]
+async fn the_workspaces_of_what_is_inside_are_found() {
+    let (teamspaces, documents) = (Arc::default(), Arc::<MemoryDocuments>::default());
+    let folders = Arc::new(MemoryFolders::of(documents.clone()));
+    let (teamspaces, workspaces): (Arc<MemoryTeamspaces>, _) = (teamspaces, Arc::default());
+    add_strays(&*teamspaces, &*folders, &*documents).await;
+    let memory = MemoryAccessChanges::of(workspaces, teamspaces, folders, documents);
+    let mut adapters: Vec<Box<dyn AccessChanges>> = vec![Box::new(memory)];
+    // It is dropped with this.
+    let db = TestDatabase::create().await;
+    if let Some(db) = &db {
+        db.sql(
+            "INSERT INTO workspaces (id, tenant_id, name, created_by, created_at)
+             SELECT 'ws-' || n, 'acme', 'WS', 'alice', now() FROM generate_series(1, 5) AS n",
+        )
+        .await;
+        let rows = || (**db).clone();
+        let (teamspaces, folders) = (PostgresTeamspaces(rows()), PostgresFolders(rows()));
+        add_strays(&teamspaces, &folders, &PostgresDocuments(rows())).await;
+        adapters.push(Box::new(PostgresAccessChanges(rows())));
+    }
+    for changes in &adapters {
+        for (object, expected) in [
+            // What a folder is given does not depend on its teamspace.
+            ("folder top", &["ws-1", "ws-2", "ws-3"][..]),
+            ("folder stray", &["ws-2", "ws-3"]),
+            ("folder gone", &[]),
+            // Its own folder "team", and not what is in that.
+            ("teamspace ts-1", &["ws-1", "ws-4"]),
+            ("workspace ws-1", &["ws-1", "ws-4"]),
+            ("workspace ws-2", &[]),
+            ("document in-stray", &[]),
+        ] {
+            let mut found = changes
+                .workspaces_inside(&objects(&[object])[0])
+                .await
+                .unwrap();
+            found.sort();
+            let found: Vec<_> = found.iter().map(|id| id.as_str()).collect();
+            assert_eq!(found, expected, "{object}");
+        }
+    }
 }

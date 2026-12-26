@@ -16,7 +16,7 @@ use cyberarche_application::use_cases::access_setup::access_model;
 use cyberarche_application::use_cases::access_sync::{
     AccessSync, Step, SyncState, queue_everything,
 };
-use cyberarche_domain::ids::UserId;
+use cyberarche_domain::ids::{UserId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
 use cyberarche_domain::relationship_model::RelationshipModel;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
@@ -131,6 +131,10 @@ impl AccessChanges for Changes {
 
     async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>> {
         self.inner.queued(objects).await
+    }
+
+    async fn workspaces_inside(&self, object: &ObjectRef) -> AppResult<Vec<WorkspaceId>> {
+        self.inner.workspaces_inside(object).await
     }
 
     async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>> {

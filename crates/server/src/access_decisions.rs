@@ -13,9 +13,10 @@ pub fn start_access_decisions(settings: &Settings, container: &Container) -> Joi
     match settings.access_decisions {
         AccessDecisions::Local => return running,
         AccessDecisions::Compare => compare(&mut running, settings, container),
-        // Also the place for a listener that is told of changes in other processes
-        // (design D-6 and D-10).
-        AccessDecisions::Pyloros => announce(settings),
+        AccessDecisions::Pyloros => {
+            announce(settings);
+            follow_changes(&mut running, container);
+        }
     }
     let settings = settings.clone();
     running.spawn(async move { check_setup(&settings).await });
@@ -26,6 +27,15 @@ fn announce(settings: &Settings) {
     tracing::info!("Pyloros decides about access");
     if !settings.access_sync {
         tracing::error!("Pyloros decides about access, but access_sync_enabled is off");
+    }
+}
+
+/// Lets this process remember decisions, and check its open connections at once when access
+/// changes in another process.
+fn follow_changes(running: &mut JoinSet<()>, container: &Container) {
+    if let Some(graph) = &container.services.access_graph {
+        let news = graph.news.clone();
+        running.spawn(async move { news.follow().await });
     }
 }
 

@@ -4,8 +4,9 @@
 
 use async_trait::async_trait;
 use chrono::Duration;
+use cyberarche_application::authz::AccessNews;
 use cyberarche_application::memory::{
-    FixedClock, MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryMemberships,
+    FixedClock, MemoryAccessChanges, MemoryBus, MemoryDocuments, MemoryFolders, MemoryMemberships,
     MemoryRelationships, MemoryTeamspaces, MemoryWorkspaces, SequentialIds,
 };
 use cyberarche_application::ports::access_changes::AccessChanges;
@@ -120,6 +121,7 @@ struct Relay {
     memberships: Arc<MemoryMemberships>,
     graph: Arc<Graph>,
     clock: Arc<FixedClock>,
+    news: Arc<AccessNews>,
 }
 
 fn workspace() -> ObjectRef {
@@ -187,6 +189,7 @@ impl Relay {
             memberships,
             graph,
             clock,
+            news: Arc::new(AccessNews::new("here".into(), Arc::<MemoryBus>::default())),
         }
     }
 
@@ -480,8 +483,11 @@ async fn everything_can_be_queued_again() {
 /// What a request does after a change, and how many milliseconds it waits for it.
 async fn deliver_in_request(relay: &Relay) -> u128 {
     let started = tokio::time::Instant::now();
-    let delivery = AccessDelivery(relay.sync.clone());
-    delivery.deliver(&"ws-1".into(), workspace()).await;
+    let delivery = AccessDelivery {
+        sync: relay.sync.clone(),
+        news: relay.news.clone(),
+    };
+    delivery.deliver(workspace(), vec!["ws-1".into()]).await;
     started.elapsed().as_millis()
 }
 
@@ -518,6 +524,36 @@ async fn a_request_does_not_wait_for_an_answer_that_does_not_come() {
         assert!(is_queued(&relay).await);
         assert_eq!(relay.changes.waiting().await.unwrap().attempts, 1);
     }
+}
+
+/// Access that is removed must end without the delivery, and access that is given is there
+/// only after it.
+#[tokio::test(start_paused = true)]
+async fn the_news_waits_a_moment_for_the_delivery_and_comes_again_after_it() {
+    let told = async |delay: u64, error: Option<RelationshipError>| {
+        let relay = Relay::new(None).await;
+        relay.give("ana", Role::Owner).await;
+        relay.graph.fail(error);
+        *relay.graph.delay.lock().unwrap() = std::time::Duration::from_millis(delay);
+        let (mut listener, started) = (relay.news.listen(), tokio::time::Instant::now());
+        let listening = tokio::spawn(async move {
+            let mut told = Vec::new();
+            let limit = started + std::time::Duration::from_secs(10);
+            let workspace = "ws-1".into();
+            while let Ok(()) = tokio::time::timeout_at(limit, listener.changed(&workspace)).await {
+                told.push(started.elapsed().as_millis());
+            }
+            told
+        });
+        deliver_in_request(&relay).await;
+        listening.await.unwrap()
+    };
+    let down = || Some(RelationshipError::Unavailable("down".into()));
+    assert_eq!(told(100, None).await, [100]);
+    assert_eq!(told(0, down()).await, [0]);
+    assert_eq!(told(1_000, None).await, [250, 1_000]);
+    // Also after the request has stopped waiting.
+    assert_eq!(told(3_000, None).await, [250, 3_000]);
 }
 
 /// The delivery goes on, so nothing waits for the end of its lease.

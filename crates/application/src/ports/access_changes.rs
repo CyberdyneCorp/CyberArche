@@ -4,6 +4,7 @@
 use crate::error::AppResult;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use std::collections::{BTreeSet, HashSet};
 
@@ -106,6 +107,10 @@ pub trait AccessChanges: Send + Sync {
     /// or on something that gives access to them. What a document is in is not looked up;
     /// ask about it as well.
     async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>>;
+
+    /// The workspaces of the folders and documents, without those in the trash, that the
+    /// access to `object` passes on to. Usually that is its own, if there are any.
+    async fn workspaces_inside(&self, object: &ObjectRef) -> AppResult<Vec<WorkspaceId>>;
 
     async fn waiting(&self) -> AppResult<Waiting>;
 

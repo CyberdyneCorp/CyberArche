@@ -205,9 +205,7 @@ impl DocumentUseCases {
         })?
         .placed(&container);
         self.documents.create(&document).await?;
-        self.access
-            .changed(&document.workspace_id, &document.id)
-            .await;
+        self.access.created(&document.id).await;
         Ok(document)
     }
 
@@ -332,6 +330,7 @@ impl DocumentUseCases {
         let document = self.live(caller, id).await?;
         let role = self
             .access
+            .current()
             .require_known_role(caller, &document, Role::Editor)
             .await?;
         let new_parent = parent_id.clone();
@@ -405,6 +404,7 @@ impl DocumentUseCases {
         let document = self.live(caller, id).await?;
         let role = self
             .access
+            .current()
             .require_known_role(caller, &document, Role::Editor)
             .await?;
         let to = self
@@ -614,6 +614,7 @@ impl DocumentUseCases {
         }
         let role = self
             .access
+            .current()
             .require_known_role(caller, &document, Role::Editor)
             .await?;
         Ok((document, role))

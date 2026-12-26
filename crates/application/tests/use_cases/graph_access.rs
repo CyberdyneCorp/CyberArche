@@ -5,11 +5,11 @@
 use crate::world::assert_fails;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use cyberarche_application::authz::AccessControl;
+use cyberarche_application::authz::{AccessControl, AccessNews};
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::{
-    FixedClock, MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryMemberships,
-    MemoryShareLinks, MemoryTeamspaces, MemoryWorkspaces,
+    FixedClock, MemoryAccessChanges, MemoryBus, MemoryDocuments, MemoryFolders, MemoryMemberships,
+    MemoryShareLinks, MemoryTeamspaces, MemoryWorkspaces, SequentialIds,
 };
 use cyberarche_application::ports::access_changes::AccessChanges;
 use cyberarche_application::ports::folders::FolderRepository;
@@ -20,6 +20,9 @@ use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::sharing::ShareLinkRepository;
 use cyberarche_application::ports::teamspaces::TeamspaceRepository;
 use cyberarche_application::ports::telemetry::Clock;
+use cyberarche_application::use_cases::access_delivery::AccessDelivery;
+use cyberarche_application::use_cases::access_rows::AccessRows;
+use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState};
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::UserId;
@@ -29,6 +32,7 @@ use cyberarche_domain::relationships::{ObjectRef, ObjectType, Permission, Relati
 use cyberarche_domain::sharing::{ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_domain::teamspaces::Teamspace;
 use std::collections::{BTreeSet, HashMap};
+use std::slice::from_ref;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -225,6 +229,31 @@ impl Setup {
             changes,
             teamspaces,
         }
+    }
+
+    /// The same with decisions remembered, once `AccessNews::follow` runs.
+    fn remembering(self) -> (Self, Arc<AccessNews>) {
+        let news = AccessNews::new("here".into(), Arc::<MemoryBus>::default());
+        let news = Arc::new(news);
+        let sync = AccessSync {
+            changes: self.changes.clone(),
+            rows: AccessRows {
+                memberships: self.memberships.clone(),
+                teamspaces: self.teamspaces.clone(),
+                folders: self.folders.clone(),
+                documents: Arc::<MemoryDocuments>::default(),
+            },
+            relationships: self.service.clone(),
+            clock: self.clock.clone(),
+            ids: Arc::<SequentialIds>::default(),
+            state: SyncState::default(),
+        };
+        let delivery = AccessDelivery {
+            sync: Arc::new(sync),
+            news: news.clone(),
+        };
+        let access = self.access.clone().delivered_by(delivery);
+        (Self { access, ..self }, news)
     }
 
     /// Queues a change as storage does.
@@ -688,4 +717,135 @@ async fn a_change_takes_nothing_from_a_link() {
     setup.change(ObjectType::Document, "d");
     let role = setup.access.document_role(&ana(), &document).await;
     assert_eq!(role.unwrap(), Some(Role::Commenter));
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+async fn followed(service: Service) -> (Setup, Arc<AccessNews>) {
+    let (setup, news) = Setup::new(service).remembering();
+    let following = news.clone();
+    tokio::spawn(async move { following.follow().await });
+    sleep(Duration::from_millis(1)).await;
+    (setup, news)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_decision_is_asked_for_once_in_5_seconds() {
+    let service = Service::default().with("d", "read", Decision::Allowed);
+    let (setup, news) = followed(service).await;
+    let (access, ana, document) = (&setup.access, ana(), document("d", "", "", "bo"));
+    let role = async || access.document_role(&ana, &document).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(role().await, Some(Role::Viewer));
+        // Denials are remembered as well, for whoever asks.
+        let edited = access.require_document(&ana, &document, Role::Editor);
+        assert_fails!(edited.await, NotAuthorized);
+        assert_eq!(
+            access
+                .visible(&ana, vec![document.clone()])
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    assert_eq!(setup.service.calls().len(), 1);
+
+    // Live connections, sharing and moving always ask.
+    let current = access.current().document_role(&ana, &document).await;
+    assert_eq!(current.unwrap(), Some(Role::Viewer));
+    assert_eq!(setup.service.calls().len(), 1);
+
+    news.publish(&["other".into()]).await;
+    role().await;
+    assert_eq!(setup.service.calls().len(), 0);
+    news.publish(from_ref(&document.workspace_id)).await;
+    role().await;
+    role().await;
+    assert_eq!(setup.service.calls().len(), 2);
+    sleep(SECOND * 3).await;
+    role().await;
+    sleep(SECOND * 4).await;
+    role().await;
+    assert_eq!(setup.service.calls().len(), 1);
+    sleep(SECOND).await;
+    role().await;
+    assert_eq!(setup.service.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_list_asks_only_for_what_is_not_remembered() {
+    let service = Service::default().with("f", "read_inside", Decision::Allowed);
+    let (setup, _news) = followed(service).await;
+    let list = |ids: [&str; 2]| ids.map(|id| document(id, "", "f", "bo")).to_vec();
+    for ids in [["a", "b"], ["c", "d"]] {
+        let visible = setup.access.visible(&ana(), list(ids)).await.unwrap();
+        assert_eq!(visible.len(), 2);
+    }
+    assert_eq!(setup.service.calls(), [["f read_inside"]]);
+}
+
+/// Neither used nor made: what the graph says now may be from before the change.
+#[tokio::test(start_paused = true)]
+async fn no_decision_is_remembered_while_a_change_is_queued() {
+    let service = Service::default().with("d", "read", Decision::Allowed);
+    let (setup, _news) = followed(service).await;
+    let (ana, one, other) = (
+        ana(),
+        document("d", "", "", "bo"),
+        document("e", "", "", "ana"),
+    );
+    let role = async || setup.access.document_role(&ana, &one).await.unwrap();
+    assert_eq!(role().await, Some(Role::Viewer));
+    setup.change(ObjectType::Document, "d");
+    assert_eq!(role().await, None);
+    assert_eq!(setup.service.calls().len(), 2);
+    let list = vec![one.clone(), other];
+    assert_eq!(setup.access.visible(&ana, list).await.unwrap(), []);
+    assert_eq!(setup.service.calls().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_missing_answer_is_not_remembered() {
+    let open = Service::default().with("d", "manage", Decision::NoAnswer);
+    for (service, calls) in [(open, 2), (Service::failing(), 2)] {
+        let (setup, _news) = followed(service).await;
+        let document = document("d", "", "", "bo");
+        for _ in 0..2 {
+            let role = setup.access.document_role(&ana(), &document).await;
+            assert_fails!(role, UpstreamUnavailable);
+        }
+        let asked = setup.service.calls();
+        assert_eq!(asked.len(), calls);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_from_before_a_change_is_not_remembered() {
+    let slow = Service {
+        delay: SECOND,
+        ..Service::default()
+    };
+    let (setup, news) = followed(slow).await;
+    let document = document("d", "", "", "bo");
+    let (access, asked) = (setup.access.clone(), document.clone());
+    let under_way = tokio::spawn(async move { access.document_role(&ana(), &asked).await });
+    sleep(SECOND / 2).await;
+    news.publish(from_ref(&document.workspace_id)).await;
+    under_way.await.unwrap().unwrap();
+    sleep(SECOND * 3).await;
+    let role = setup.access.document_role(&ana(), &document).await;
+    role.unwrap();
+    assert_eq!(setup.service.calls().len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_news_from_others_nothing_is_remembered() {
+    let (setup, _news) = Setup::new(Service::default()).remembering();
+    let document = document("d", "", "", "bo");
+    for _ in 0..2 {
+        let role = setup.access.document_role(&ana(), &document).await;
+        assert_eq!(role.unwrap(), None);
+    }
+    assert_eq!(setup.service.calls().len(), 2);
 }

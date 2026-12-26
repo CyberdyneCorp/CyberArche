@@ -276,6 +276,13 @@ access:
   the relay delivers it, removed access has ended and new access does not work yet.
 - Scheduled agents wait 5 minutes for the next attempt, and uploaded files are processed
   later.
+- Each API and MCP process remembers decisions for 5 seconds. A change of access is told to
+  the other processes over Redis (`cyberarche:access_changed`, with ids of workspaces only),
+  so removed access ends there at once, and within 5 seconds if the message is lost. Without
+  a connection to Redis nothing is remembered, and Pyloros is asked for each decision.
+- Open documents of a workspace are checked again within about a second after a change of
+  access in it, besides every 20 seconds. Access given while Pyloros was slow or down shows
+  in open documents at the regular check.
 
 To go back, set `local` and restart. Every change made meanwhile is in the rows.
 

@@ -198,7 +198,8 @@ impl AccessSync {
                 Step::Stopped | Step::Failed => return Ok(false),
             }
         }
-        Ok(false)
+        // The last attempt may have succeeded after that time.
+        Ok(self.changes.queued(from_ref(object)).await?.is_empty())
     }
 
     fn is_paused(&self, now: DateTime<Utc>) -> bool {

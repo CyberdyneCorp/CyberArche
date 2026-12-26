@@ -6,6 +6,7 @@ use crate::ports::folders::FolderRepository;
 use crate::ports::teamspaces::TeamspaceRepository;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use parking_lot::Mutex;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -289,6 +290,19 @@ impl AccessChanges for MemoryAccessChanges {
             }
         }
         Ok(changing)
+    }
+
+    async fn workspaces_inside(&self, object: &ObjectRef) -> AppResult<Vec<WorkspaceId>> {
+        let id = object.id.as_str();
+        let (folders, spaces) = match object.kind {
+            ObjectType::Workspace => (Vec::new(), self.teamspaces.ids_in(&id.into())),
+            ObjectType::Teamspace => (Vec::new(), vec![id.into()]),
+            ObjectType::Folder => (self.folders.tree(&id.into()), Vec::new()),
+            ObjectType::Document => return Ok(Vec::new()),
+        };
+        let mut inside = self.folders.workspaces_of(&folders, &spaces);
+        inside.extend(self.documents.workspaces_of(&folders, &spaces));
+        Ok(inside.into_iter().collect())
     }
 
     async fn waiting(&self) -> AppResult<Waiting> {

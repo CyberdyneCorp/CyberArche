@@ -3,6 +3,7 @@
 
 pub(crate) mod access_comparison;
 pub(crate) mod access_graph;
+pub(crate) mod access_news;
 pub(crate) mod access_setup;
 pub(crate) mod access_sync;
 pub(crate) mod agent;

@@ -3,7 +3,8 @@
 //! It learns of a change of access a little after the rows. Until then the lower of both
 //! answers counts, so that removed access ends at once.
 
-use super::graph::{GraphRules, Item};
+use super::cache::DecisionCache;
+use super::graph::{GraphRules, Item, Memory};
 use super::level::Level;
 use super::{distinct, rows::LocalRules};
 use crate::error::AppResult;
@@ -13,7 +14,7 @@ use cyberarche_domain::documents::Document;
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::{TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::Role;
-use cyberarche_domain::relationships::{ObjectRef, Permission};
+use cyberarche_domain::relationships::Permission;
 use std::slice::from_ref;
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ pub(super) struct EnforcedGraph {
     pub graph: GraphRules,
     pub local: LocalRules,
     pub changes: Arc<dyn AccessChanges>,
+    pub cache: Option<Arc<DecisionCache>>,
 }
 
 impl EnforcedGraph {
@@ -31,7 +33,8 @@ impl EnforcedGraph {
         workspace: &WorkspaceId,
     ) -> AppResult<Level> {
         let local = || self.local.workspace_role(caller, workspace);
-        self.space(caller, workspace.into(), local).await
+        let item = Item::space(workspace, workspace);
+        self.space(caller, item, local).await
     }
 
     pub async fn teamspace(
@@ -41,18 +44,24 @@ impl EnforcedGraph {
         teamspace: &TeamspaceId,
     ) -> AppResult<Level> {
         let local = || self.local.teamspace_role(caller, workspace, teamspace);
-        self.space(caller, teamspace.into(), local).await
+        let item = Item::space(workspace, teamspace);
+        self.space(caller, item, local).await
     }
 
     async fn space(
         &self,
         caller: &CallerContext,
-        space: ObjectRef,
+        space: Item,
         local: impl AsyncFnOnce() -> AppResult<Option<Role>>,
     ) -> AppResult<Level> {
-        let is_changing = !self.changes.changing(from_ref(&space)).await?.is_empty();
-        let items = [Item::space(space)];
-        let levels = self.graph.levels(&caller.user_id, &items, &Permission::ALL);
+        let memory = self.memory();
+        let changing = self.changes.changing(from_ref(&space.object)).await?;
+        let is_changing = !changing.is_empty();
+        let memory = memory.filter(|_| !is_changing);
+        let items = from_ref(&space);
+        let levels = self
+            .graph
+            .levels(&caller.user_id, items, &Permission::ALL, memory);
         let level = levels.await?.into_iter().next();
         let level = level.unwrap_or(Level::exactly(None));
         match is_changing {
@@ -100,8 +109,12 @@ impl EnforcedGraph {
         Item: From<&'a T>,
     {
         let items: Vec<Item> = things.iter().copied().map(Into::into).collect();
+        let memory = self.memory();
         let is_changing = self.changing(&items).await?;
-        let levels = self.graph.levels(&caller.user_id, &items, wanted).await?;
+        // An answer about a container counts for the whole list.
+        let memory = memory.filter(|_| !is_changing.contains(&true));
+        let levels = self.graph.levels(&caller.user_id, &items, wanted, memory);
+        let levels = levels.await?;
         let changing = things.iter().zip(&is_changing).filter(|(_, is)| **is);
         let changing: Vec<_> = changing.map(|(thing, _)| *thing).collect();
         if changing.is_empty() {
@@ -114,6 +127,13 @@ impl EnforcedGraph {
             false => level,
         };
         Ok(levels.map(lower).collect())
+    }
+
+    /// To be taken before the queue is read.
+    fn memory(&self) -> Option<Memory<'_>> {
+        let cache = self.cache.as_deref()?;
+        let began = cache.begin();
+        Some(Memory { cache, began })
     }
 
     /// Whether the graph may not know yet what gives access to each item. This is read

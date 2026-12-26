@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use cyberarche_application::ports::access_changes::{AccessChanges, Claim, Known, Turn, Waiting};
 use cyberarche_application::{AppError, AppResult};
+use cyberarche_domain::ids::WorkspaceId;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType, Relationship};
 use sqlx::types::Json;
 use sqlx::{Postgres, Transaction, query};
@@ -384,6 +385,37 @@ impl AccessChanges for PostgresAccessChanges {
         );
         let changing: Vec<Queued> = self.0.all(select.bind(kinds).bind(ids)).await?;
         Ok(changing.into_iter().map(|changing| changing.0).collect())
+    }
+
+    async fn workspaces_inside(&self, object: &ObjectRef) -> AppResult<Vec<WorkspaceId>> {
+        if object.kind == ObjectType::Document {
+            return Ok(Vec::new());
+        }
+        // UNION ends a cycle too.
+        let select = query(
+            "WITH RECURSIVE inside (id) AS (
+                 SELECT $2 WHERE $1 = 'folder'
+                 UNION
+                 SELECT f.id FROM folders f JOIN inside ON f.parent_folder_id = inside.id
+             ),
+             spaces (id) AS (
+                 SELECT $2 WHERE $1 = 'teamspace'
+                 UNION ALL
+                 SELECT id FROM teamspaces WHERE $1 = 'workspace' AND workspace_id = $2
+             )
+             SELECT workspace_id AS id FROM folders JOIN inside USING (id)
+             UNION
+             SELECT f.workspace_id FROM folders f JOIN spaces ON f.teamspace_id = spaces.id
+             UNION
+             SELECT d.workspace_id FROM documents d JOIN inside ON d.folder_id = inside.id
+             WHERE NOT d.trashed
+             UNION
+             SELECT d.workspace_id FROM documents d JOIN spaces ON d.teamspace_id = spaces.id
+             WHERE NOT d.trashed",
+        );
+        let select = select.bind(object.kind.as_str()).bind(&object.id);
+        let found: Vec<Id> = self.0.all(select).await?;
+        Ok(found.into_iter().map(|id| id.0.into()).collect())
     }
 
     async fn waiting(&self) -> AppResult<Waiting> {

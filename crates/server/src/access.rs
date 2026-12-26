@@ -4,9 +4,11 @@ use crate::container::{Container, failure, in_postgres};
 use crate::settings::{AccessDecisions, Backend, Settings};
 use anyhow::{Context, Result, bail};
 use cyberarche_application::assembly::Repositories;
-use cyberarche_application::authz::{AccessComparison, BothRules};
+use cyberarche_application::authz::{AccessComparison, AccessNews, BothRules};
+use cyberarche_application::ports::bus::PeerBus;
 use cyberarche_application::ports::relationships::Relationships;
 use cyberarche_application::ports::telemetry::{Clock, IdGenerator};
+use cyberarche_application::use_cases::access_delivery::AccessDelivery;
 use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::AccessSetup;
 use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState, queue_everything};
@@ -75,14 +77,19 @@ pub(crate) fn access_graph(
     rows: &Repositories,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
-) -> Result<Option<Arc<AccessSync>>> {
+    bus: Arc<dyn PeerBus>,
+) -> Result<Option<AccessDelivery>> {
     if settings.access_decisions != AccessDecisions::Pyloros {
         return Ok(None);
     }
     require_postgres(settings, "pyloros")?;
+    let news = AccessNews::new(ids.new_id(), bus);
     let sync = sync(settings, rows, clock, ids);
     let sync = sync.context("access_decisions=pyloros is not possible")?;
-    Ok(Some(Arc::new(sync)))
+    Ok(Some(AccessDelivery {
+        sync: Arc::new(sync),
+        news: Arc::new(news),
+    }))
 }
 
 /// In memory nothing notes the changes of access, so no relationships could follow.

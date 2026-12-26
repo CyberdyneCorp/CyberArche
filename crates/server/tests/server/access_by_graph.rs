@@ -2,22 +2,26 @@
 //! relay runs in these tests, so only requests deliver changes.
 
 use crate::access_comparison::{comparing, migrated};
-use crate::empty_database::EmptyDatabase;
+use crate::empty_database::{EmptyDatabase, run_sql};
 use crate::pyloros::fake_pyloros;
 use crate::support::{Client, Mcp, Service, edit, id, ids, with_tokens};
 use crate::upstream::{json as reply, serve};
+use crate::ws_relay::{attentive, connect};
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
+use cyberarche_application::memory::MemoryBus;
+use cyberarche_application::ports::bus::PeerBus;
 use cyberarche_domain::memberships::Role;
 use cyberarche_domain::relationships::{ObjectRef, ObjectType};
-use cyberarche_server::{access_setup, access_sync, start_access_decisions};
+use cyberarche_server::{Overrides, access_setup, access_sync, start_access_decisions};
 use reqwest::Method;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+use tokio::task::JoinSet;
 
 const WORKING: u8 = 0;
 /// Answers about access, but takes no changes.
@@ -28,12 +32,17 @@ const DOWN: u8 = 2;
 struct Front {
     upstream: String,
     state: Arc<AtomicU8>,
+    /// How many calls asked for decisions.
+    questions: Arc<AtomicUsize>,
 }
 
 async fn forward(State(front): State<Arc<Front>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path_and_query().unwrap().as_str().to_owned();
     let is_change = path.ends_with("/relationships/batch");
+    if path.ends_with("/check/bulk") {
+        front.questions.fetch_add(1, Ordering::SeqCst);
+    }
     let state = front.state.load(Ordering::SeqCst);
     if state == DOWN || (state == READ_ONLY && is_change) {
         return reply(503, json!({}));
@@ -51,6 +60,8 @@ struct Setup {
     service: Service,
     database: EmptyDatabase,
     state: Arc<AtomicU8>,
+    questions: Arc<AtomicUsize>,
+    pyloros: String,
 }
 
 impl Setup {
@@ -58,23 +69,42 @@ impl Setup {
         let database = migrated().await?;
         let people = ["alice", "bob", "carol"].map(Into::into);
         let state = Arc::new(AtomicU8::new(WORKING));
+        let questions = Arc::<AtomicUsize>::default();
         let front = Front {
             upstream: fake_pyloros::start(&people).await,
             state: state.clone(),
+            questions: questions.clone(),
         };
         let front = Router::new().fallback(forward).with_state(Arc::new(front));
-        let mut changes = comparing(&database.url, "", "0");
-        let url = serve(front).await;
-        changes[3].1 = &url;
-        changes[7].1 = "pyloros";
-        let service = Service::with(&changes, with_tokens()).await;
+        let pyloros = serve(front).await;
+        let service = process(&database, &pyloros, with_tokens()).await;
         let problems = access_setup(&service.settings).unwrap().install().await;
         assert!(problems.is_empty(), "{problems:?}");
         Some(Self {
             service,
             database,
             state,
+            questions,
+            pyloros,
         })
+    }
+
+    /// Another process of the same deployment, which hears of changes over this bus.
+    async fn another(&self, bus: Arc<dyn PeerBus>) -> (Service, JoinSet<()>) {
+        let overrides = Overrides {
+            bus: Some(bus),
+            ..with_tokens()
+        };
+        let service = process(&self.database, &self.pyloros, overrides).await;
+        let running = start_access_decisions(&service.settings, &service.container);
+        // Until it hears of changes.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        (service, running)
+    }
+
+    /// The number of calls for decisions since the last time.
+    fn questions(&self) -> usize {
+        self.questions.swap(0, Ordering::SeqCst)
     }
 
     fn turn(&self, state: u8) {
@@ -99,6 +129,12 @@ impl Setup {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+}
+
+async fn process(database: &EmptyDatabase, pyloros: &str, overrides: Overrides) -> Service {
+    let mut changes = comparing(&database.url, pyloros, "0");
+    changes[7].1 = "pyloros";
+    Service::with(&changes, overrides).await
 }
 
 fn person(user: &str, role: &str) -> Value {
@@ -466,4 +502,209 @@ async fn it_gives_the_same_access_as_the_local_rules() {
             assert_eq!(read.status, status, "{user} {}", document["title"]);
         }
     }
+}
+
+const MOST_FOR_A_CONNECTION: Duration = Duration::from_secs(2);
+
+fn access(role: &str) -> Value {
+    json!({"type": "access", "role": role})
+}
+
+/// Spec scenario "Removal reaches another process", with and without the message.
+#[tokio::test]
+async fn a_remembered_decision_ends_with_a_change_through_another_process() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let document = alice.document(&workspace, "D").await;
+    let grants = format!("/documents/{}/grants", id(&document));
+    let path = format!("/documents/{}", id(&document));
+    let [shared, own] = [(); 2].map(|()| Arc::new(MemoryBus::default()));
+    let (one, _running) = setup.another(shared.clone()).await;
+    let one = one.alice();
+    for (bus, is_told) in [(shared as Arc<dyn PeerBus>, true), (own as _, false)] {
+        one.create(&grants, person("bob", "viewer")).await;
+        let (two, _running) = setup.another(bus).await;
+        let bob = two.user("bob");
+        let read = async || bob.get(&path).await.status;
+        setup.questions();
+        let began = Instant::now();
+        assert_eq!([read().await, read().await], [200, 200]);
+        assert_eq!(setup.questions(), 1);
+
+        assert_eq!(one.delete(&format!("{grants}/bob")).await.status, 204);
+        if is_told {
+            // The message is handled in the background.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(read().await, 403);
+            continue;
+        }
+        while read().await == 200 {
+            assert!(began.elapsed() < Duration::from_secs(6));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(began.elapsed() > Duration::from_secs(4), "not remembered");
+    }
+}
+
+/// Spec requirement "Changed access reaches open connections at once". The regular check
+/// comes after 20 seconds only.
+#[tokio::test]
+async fn open_connections_on_every_process_follow_a_change_at_once() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let bus = Arc::new(MemoryBus::default());
+    let (one, _running) = setup.another(bus.clone()).await;
+    let (two, _also) = setup.another(bus).await;
+    let alice = one.alice();
+    let workspace = alice.workspace("WS").await;
+    let folders = format!("/workspaces/{}/folders", id(&workspace));
+    let folder = alice.create(&folders, json!({"name": "F"})).await;
+    let document = alice.document(&workspace, "D").await;
+    let place = json!({"folder_id": id(&folder)});
+    let location = format!("/documents/{}/location", id(&document));
+    alice.post(&location, place).await.expect(200);
+    let grants = format!("/folders/{}/grants", id(&folder));
+    let editor = person("bob", "editor");
+    alice.create(&grants, editor.clone()).await;
+    let connections = async || {
+        [
+            connect(&one.url, &document, "bob").await,
+            connect(&two.url, &document, "bob").await,
+        ]
+    };
+
+    // Changed.
+    let mut open = connections().await;
+    let mut owner = connect(&two.url, &document, "alice").await;
+    alice.create(&grants, person("bob", "viewer")).await;
+    let changed = Instant::now();
+    for connection in &mut open {
+        assert_eq!(connection.notice().await, access("viewer"));
+    }
+    assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
+
+    // Removed.
+    let removed = alice.delete(&format!("{grants}/bob")).await;
+    assert_eq!(removed.status, 204);
+    let changed = Instant::now();
+    for connection in &mut open {
+        assert_eq!(connection.close_code_after_all().await, 4403);
+    }
+    assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
+
+    // With a folder that is deleted, whose documents go to the trash.
+    alice.create(&grants, editor).await;
+    let mut open = connections().await;
+    let deleted = alice.delete(&format!("/folders/{}", id(&folder))).await;
+    assert_eq!(deleted.status, 204);
+    let changed = Instant::now();
+    for connection in &mut open {
+        assert_eq!(connection.close_code_after_all().await, 4404);
+    }
+    assert_eq!(owner.close_code_after_all().await, 4404);
+    assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
+}
+
+/// Items in a folder of another workspace are from before places were checked.
+#[tokio::test]
+async fn a_change_reaches_the_other_workspaces_that_it_matters_in() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let (service, _running) = setup.another(Arc::<MemoryBus>::default()).await;
+    let alice = service.alice();
+    let workspace = alice.workspace("WS").await;
+    let other = alice.workspace("Other").await;
+    let folders = format!("/workspaces/{}/folders", id(&workspace));
+    for is_deleted in [false, true] {
+        let folder = alice.create(&folders, json!({"name": "F"})).await;
+        let document = alice.document(&other, "D").await;
+        let (d, f) = (id(&document), id(&folder));
+        let misplace = format!("UPDATE documents SET folder_id = '{f}' WHERE id = '{d}'");
+        run_sql(&setup.database.url, misplace).await;
+        setup.relay().await;
+        let grants = format!("/folders/{f}/grants");
+        alice.create(&grants, person("bob", "viewer")).await;
+        let mut open = connect(&service.url, &document, "bob").await;
+        let (path, code) = match is_deleted {
+            false => (format!("{grants}/bob"), 4403),
+            true => (format!("/folders/{f}"), 4404),
+        };
+        assert_eq!(alice.delete(&path).await.status, 204);
+        let changed = Instant::now();
+        assert_eq!(open.close_code_after_all().await, code);
+        assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
+    }
+}
+
+/// Pyloros does not know of links.
+#[tokio::test]
+async fn a_revoked_link_ends_its_open_connections_at_once() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let (service, _running) = setup.another(Arc::<MemoryBus>::default()).await;
+    let alice = service.alice();
+    let workspace = alice.workspace("WS").await;
+    let document = alice.document(&workspace, "D").await;
+    let links = format!("/documents/{}/share-links", id(&document));
+    let link = alice.create(&links, json!({"permission": "view"})).await;
+    let bob = service.user("bob");
+    let opened = bob.act(&format!("/share-links/{}/open", id(&link))).await;
+    assert_eq!(opened.status, 200);
+    let mut open = connect(&service.url, &document, "bob").await;
+    let revoked = alice.delete(&format!("{links}/{}", id(&link))).await;
+    assert!((200..300).contains(&revoked.status));
+    let changed = Instant::now();
+    assert_eq!(open.close_code_after_all().await, 4403);
+    assert!(changed.elapsed() < MOST_FOR_A_CONNECTION);
+}
+
+/// Spec scenarios "The notification is lost" and "No answer".
+#[tokio::test]
+async fn a_connection_is_checked_without_the_news_and_ends_without_an_answer() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let alice = setup.service.alice();
+    let workspace = alice.workspace("WS").await;
+    let document = alice.document(&workspace, "D").await;
+    let grants = format!("/documents/{}/grants", id(&document));
+    alice.create(&grants, person("bob", "viewer")).await;
+    let (deaf, _running) = setup.another(Arc::<MemoryBus>::default()).await;
+    let url = attentive(&deaf, deaf.container.cases.clone()).await;
+    let mut open = connect(&url, &document, "bob").await;
+    let removed = alice.delete(&format!("{grants}/bob")).await;
+    assert_eq!(removed.status, 204);
+    assert_eq!(open.close_code_after_all().await, 4403);
+
+    // A change is news as well when Pyloros is down. Here it reaches only one of both.
+    alice.create(&grants, person("bob", "viewer")).await;
+    let mut open = connect(&setup.service.url, &document, "bob").await;
+    let mut owner = connect(&setup.service.url, &document, "alice").await;
+    setup.turn(DOWN);
+    let rows = &setup.service.container.repositories.memberships;
+    let (document, bob) = (id(&document).into(), "bob".into());
+    let removed = rows.remove_document_grant(&document, &bob).await;
+    assert!(removed.unwrap());
+    let news = setup.service.container.services.access_graph.as_ref();
+    let news = &news.unwrap().news;
+    news.publish(&[id(&workspace).into()]).await;
+    let changed = Instant::now();
+    assert_eq!(open.close_code_after_all().await, 4403);
+    assert_eq!(owner.close_code_after_all().await, 1013);
+    assert!(changed.elapsed() < Duration::from_secs(4));
+}
+
+/// With the other settings nothing is remembered and connections are checked as before.
+#[tokio::test]
+async fn only_deciding_by_the_graph_tells_of_changes() {
+    let local = Service::start().await;
+    assert!(local.container.services.access_graph.is_none());
+    let state = cyberarche_server::api_state(&local.settings, &local.container);
+    assert!(state.access_news.is_none());
 }

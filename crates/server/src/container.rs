@@ -125,7 +125,13 @@ impl Container {
         };
         let access_comparison = access_comparison(settings, &repositories)?;
         let ids: Arc<dyn IdGenerator> = Arc::new(UuidIds);
-        let access_graph = access_graph(settings, &repositories, clock.clone(), ids.clone())?;
+        let access_graph = access_graph(
+            settings,
+            &repositories,
+            clock.clone(),
+            ids.clone(),
+            bus.clone(),
+        )?;
         let services = Services {
             clock: clock.clone(),
             ids,

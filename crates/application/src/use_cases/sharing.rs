@@ -52,6 +52,7 @@ impl SharingUseCases {
         role: Role,
     ) -> AppResult<WorkspaceMembership> {
         self.access
+            .current()
             .require_workspace(caller, workspace, Role::Owner)
             .await?;
         let existing = self.memberships.workspace_role(workspace, &user_id).await?;
@@ -87,7 +88,8 @@ impl SharingUseCases {
         user_id: UserId,
         role: Role,
     ) -> AppResult<DocumentGrant> {
-        let document = self.with_role(caller, id, Role::Owner).await?;
+        let document = self.document(caller, id).await?;
+        self.require_owned(caller, &document).await?;
         if user_id == caller.user_id && role != Role::Owner {
             return Err(AppError::validation(
                 "you cannot lower your own role; another owner can",
@@ -150,10 +152,11 @@ impl SharingUseCases {
         permission: SharePermission,
         expires_at: Option<DateTime<Utc>>,
     ) -> AppResult<ShareLink> {
-        let document_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let document = self.document(caller, id).await?;
+        self.require_owned(caller, &document).await?;
         let link = ShareLink {
             id: self.ids.new_id().into(),
-            document_id,
+            document_id: document.id,
             permission,
             created_by: caller.user_id.clone(),
             created_at: self.clock.now(),
@@ -170,7 +173,7 @@ impl SharingUseCases {
         id: &DocumentId,
         link: &ShareLinkId,
     ) -> AppResult<ShareLink> {
-        self.require_owner(caller, id).await?;
+        let document = self.require_owner(caller, id).await?;
         let link = self
             .share_links
             .get(link)
@@ -179,6 +182,7 @@ impl SharingUseCases {
         let link = link.ok_or_else(|| AppError::not_found("share link not found"))?;
         let revoked = link.revoke(self.clock.now());
         self.share_links.update(&revoked).await?;
+        self.access.link_ended(&document.workspace_id).await;
         Ok(revoked)
     }
 
@@ -427,10 +431,15 @@ impl SharingUseCases {
     /// Access can be taken away in the trash too, where editors still have some.
     async fn require_owner(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
         let document = self.live_or_trashed(caller, id).await?;
-        self.access
-            .require_document(caller, &document, Role::Owner)
-            .await?;
+        self.require_owned(caller, &document).await?;
         Ok(document)
+    }
+
+    async fn require_owned(&self, caller: &CallerContext, document: &Document) -> AppResult<Role> {
+        self.access
+            .current()
+            .require_document(caller, document, Role::Owner)
+            .await
     }
 
     async fn live_or_trashed(

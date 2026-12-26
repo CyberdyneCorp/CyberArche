@@ -38,7 +38,12 @@ async fn two_editors_converge() {
     let world = World::default();
     let (workspace, document) = world.shared_document("Doc").await;
     world.join(&workspace, &bob(), Role::Editor).await;
-    let (_, base) = world.realtime.join(&alice(), &document.id).await.unwrap();
+    let base = world
+        .realtime
+        .join(&alice(), &document.id)
+        .await
+        .unwrap()
+        .state;
     let realtime = &world.realtime;
     realtime
         .apply(&alice(), &document.id, &typed(&base, "alice:"), None)
@@ -68,14 +73,24 @@ async fn late_joiner_receives_current_state() {
     let world = World::default();
     let (workspace, document) = world.shared_document("Doc").await;
     world.join(&workspace, &bob(), Role::Viewer).await;
-    let (_, base) = world.realtime.join(&alice(), &document.id).await.unwrap();
+    let base = world
+        .realtime
+        .join(&alice(), &document.id)
+        .await
+        .unwrap()
+        .state;
     let update = typed(&base, "early content");
     world
         .realtime
         .apply(&alice(), &document.id, &update, None)
         .await
         .unwrap();
-    let (_, late) = world.realtime.join(&bob(), &document.id).await.unwrap();
+    let late = world
+        .realtime
+        .join(&bob(), &document.id)
+        .await
+        .unwrap()
+        .state;
     assert_eq!(text_of(&late), "early content");
     assert!(!world.realtime.can_edit(&bob(), &document.id).await.unwrap());
     assert!(
@@ -93,7 +108,7 @@ async fn joining_and_checking_access_give_the_current_role() {
     let (workspace, document) = world.shared_document("Doc").await;
     world.join(&workspace, &bob(), Role::Viewer).await;
     let realtime = &world.realtime;
-    let (joined, _) = realtime.join(&bob(), &document.id).await.unwrap();
+    let joined = realtime.join(&bob(), &document.id).await.unwrap().role;
     assert_eq!(joined, Role::Viewer);
 
     world.grant(&document, &bob(), Role::Annotator).await;
@@ -107,7 +122,12 @@ async fn joining_and_checking_access_give_the_current_role() {
 async fn reconstruct_after_restart() {
     let world = World::default();
     let (_, document) = world.shared_document("Doc").await;
-    let (_, base) = world.realtime.join(&alice(), &document.id).await.unwrap();
+    let base = world
+        .realtime
+        .join(&alice(), &document.id)
+        .await
+        .unwrap()
+        .state;
     let update = typed(&base, "durable");
     world
         .realtime
@@ -126,7 +146,7 @@ async fn reconstruct_after_restart() {
         ids: old.ids.clone(),
         bus: old.bus.clone(),
     };
-    let (_, state) = restarted.join(&alice(), &document.id).await.unwrap();
+    let state = restarted.join(&alice(), &document.id).await.unwrap().state;
     assert_eq!(text_of(&state), "durable");
 }
 
@@ -135,7 +155,12 @@ async fn viewer_update_is_rejected() {
     let world = World::default();
     let (workspace, document) = world.shared_document("Doc").await;
     world.join(&workspace, &carol(), Role::Viewer).await;
-    let (_, state) = world.realtime.join(&carol(), &document.id).await.unwrap();
+    let state = world
+        .realtime
+        .join(&carol(), &document.id)
+        .await
+        .unwrap()
+        .state;
     let update = typed(&state, "sneaky");
     let result = world
         .realtime
@@ -154,7 +179,12 @@ async fn viewer_update_is_rejected() {
 async fn offline_edits_merge_on_reconnect() {
     let world = World::default();
     let (_, document) = world.shared_document("Doc").await;
-    let (_, base) = world.realtime.join(&alice(), &document.id).await.unwrap();
+    let base = world
+        .realtime
+        .join(&alice(), &document.id)
+        .await
+        .unwrap()
+        .state;
     for update in [typed(&base, "online "), typed(&base, "offline ")] {
         world
             .realtime
@@ -216,7 +246,12 @@ async fn accepted_updates_are_published() {
     let (_, document) = world.shared_document("Doc").await;
     let channel = updates_channel(&document.id);
     let mut subscription = world.realtime.bus.subscribe(&channel).await.unwrap();
-    let (_, base) = world.realtime.join(&alice(), &document.id).await.unwrap();
+    let base = world
+        .realtime
+        .join(&alice(), &document.id)
+        .await
+        .unwrap()
+        .state;
     let update = typed(&base, "live");
     world
         .realtime

@@ -247,6 +247,23 @@ Not cached: live connection checks, sharing and moving, and everything while a
 change is queued (D-4). In the worst case, a lost Redis message, a removed grant
 works for 5 s more on another process for reading and editing over HTTP.
 
+- The cache and the messages exist only while `pyloros` decides.
+- The 5 s count from before the question, not from the answer, and entries belong to the
+  workspace of the object that was asked about.
+- A process applies its own change directly and not through Redis, so it knows of it even
+  if Redis is down. Publishing takes 1 s at most, and a failure is only logged.
+- A change of a folder or teamspace names the workspace of everything inside it, since old
+  items can be in a folder of another workspace. For a deletion this is looked up before.
+- The message is sent when the delivery is done, but after 250 ms at the latest: access that
+  is removed ends without the delivery (D-4). After a longer delivery it is sent once more,
+  since given access works only then. What the relay delivers later is not announced.
+- Revoking a share link is announced as well. Opening one is not, nor is putting a document
+  in the trash, which concerns no role. A new object is not either: nothing was decided
+  about it yet, and an import would have all connections checked for each document.
+- Sharing, moving, managing members and deleting containers ask anew for the right to do so.
+- Not named: the documents of another workspace below a moved document, and items in the
+  trash. For them the 5 s and the 20 s of D-10 apply.
+
 ### D-7: No answer
 
 | Situation | Result |
@@ -339,7 +356,8 @@ second attempt needs no backfill. To stop it too, set
 `ACCESS_SYNC_ENABLED=false`; the next activation starts with `access sync`.
 
 During a rolling restart both modes answer side by side. That is safe, since both
-follow the same rows and D-4 covers the delay.
+follow the same rows and D-4 covers the delay. A process with `local` announces no changes,
+so until it is gone the others notice them within the 5 s of D-6 and the 20 s of D-10.
 
 ### D-10: Live connections
 
@@ -348,6 +366,12 @@ The 20 s check of the running change stays. In addition each process listens to
 1 s. The checks bypass the cache. A connection that lost access closes with
 "forbidden"; one whose level changed gets the `access` message. If the message is
 lost, the 20 s check does it.
+
+- Changes that arrive before that extra check are covered by it.
+- Each edit that a client sends is such a check too, so it asks Pyloros. Its delay is
+  measured in `docs/deployment.md`.
+- The web client needs no change for 1013: it goes offline, keeps the document with the
+  edits that were not confirmed, connects again with growing pauses and then sends them.
 
 ### D-11: Setup
 

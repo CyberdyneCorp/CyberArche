@@ -58,7 +58,7 @@ impl FolderUseCases {
         .create()?
         .placed(&container);
         self.folders.create(&folder).await?;
-        self.access.changed(workspace_id, &folder.id).await;
+        self.access.created(&folder.id).await;
         Ok(folder)
     }
 
@@ -129,9 +129,10 @@ impl FolderUseCases {
             role: Some(role),
         };
         self.placement.require_removal(caller, item).await?;
+        let reached = self.access.reached(&root.workspace_id, &root.id).await?;
         let now = self.clock.now();
         self.folders.delete_with_documents(&root, now).await?;
-        self.access.changed(&root.workspace_id, &root.id).await;
+        self.access.ended(&root.id, reached).await;
         Ok(())
     }
 

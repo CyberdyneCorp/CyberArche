@@ -168,7 +168,7 @@ impl AccessComparison {
         let items: Vec<_> = note.decided.iter().map(|(item, _)| item.clone()).collect();
         let started = Instant::now();
         let graph = self.both.graph();
-        let levels = graph.levels(&note.caller.user_id, &items, &note.wanted);
+        let levels = graph.levels(&note.caller.user_id, &items, &note.wanted, None);
         let levels = match levels.await {
             Ok(levels) => levels,
             Err(error) => return self.count(Err(error)),

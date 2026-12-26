@@ -45,7 +45,7 @@ impl WorkspaceUseCases {
                 granted_at: now,
             })
             .await?;
-        self.access.changed(&workspace.id, &workspace.id).await;
+        self.access.created(&workspace.id).await;
         Ok(workspace)
     }
 

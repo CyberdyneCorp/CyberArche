@@ -6,16 +6,19 @@
 //! organization are always decided here.
 
 mod both;
+mod cache;
 mod comparison;
 mod enforced;
 mod failures;
 mod graph;
 mod level;
+mod news;
 mod rows;
 
 pub use both::{BothRules, Difference, Verdict};
 pub use comparison::{AccessComparison, ComparisonReport};
 pub(crate) use level::Level;
+pub use news::{AccessListener, AccessNews};
 pub(crate) use rows::{FoldersAbove, Located, SpaceRoles};
 
 use crate::error::AppResult;
@@ -54,6 +57,9 @@ pub struct AccessControl {
     share_links: Arc<dyn ShareLinkRepository>,
     clock: Arc<dyn Clock>,
 }
+
+/// The workspaces in which a change of access matters to somebody.
+pub(crate) struct Reached(Vec<WorkspaceId>);
 
 /// Each id once, so that a query gets no more of them than it needs.
 pub(crate) fn distinct<T: Clone + Eq + Hash>(ids: impl Iterator<Item = T>) -> Vec<T> {
@@ -111,6 +117,7 @@ impl AccessControl {
             },
             local: self.local.clone(),
             changes,
+            cache: None,
         };
         Self {
             graph: Some(graph),
@@ -127,23 +134,73 @@ impl AccessControl {
         }
     }
 
-    /// The same, with changes of access delivered to the graph as soon as they are stored.
+    /// The same, with changes of access delivered to the graph and told to every process as
+    /// soon as they are stored, and with its decisions remembered for a moment.
     pub fn delivered_by(self, delivery: AccessDelivery) -> Self {
+        let cache = Some(delivery.news.cache().clone());
         Self {
+            graph: self.graph.map(|graph| EnforcedGraph { cache, ..graph }),
             delivery: Some(Arc::new(delivery)),
             ..self
         }
     }
 
+    /// The same without remembered decisions: for changing access or places, and for what
+    /// stays open afterwards.
+    pub fn current(&self) -> Self {
+        let mut current = self.clone();
+        if let Some(graph) = &mut current.graph {
+            graph.cache = None;
+        }
+        current
+    }
+
     /// Every use case calls this once it has stored a change of who has access to
-    /// `object`: a membership, a grant, its place, its owner, or that it is new or gone.
-    /// The change is done then, so this does not fail, whatever happens to its delivery.
-    ///
-    /// Processes that remember decisions and those with open connections are to be told
-    /// here as well (design D-6 and D-10).
+    /// `object`: a membership, a grant, its place or its owner. The change is done then,
+    /// so this does not fail, whatever happens to its delivery.
     pub(crate) async fn changed(&self, workspace: &WorkspaceId, object: impl Into<ObjectRef>) {
+        if self.delivery.is_none() {
+            return;
+        }
+        let object = object.into();
+        let reached = self.reached(workspace, object.clone()).await;
+        let reached = reached.unwrap_or_else(|error| {
+            tracing::warn!("a change of access is told to its own workspace only: {error:#}");
+            Reached(vec![workspace.clone()])
+        });
+        self.ended(object, reached).await;
+    }
+
+    /// As `changed` for a new object, about which nothing was decided so far.
+    pub(crate) async fn created(&self, object: impl Into<ObjectRef>) {
+        self.ended(object, Reached(Vec::new())).await;
+    }
+
+    /// As `changed` for an object that is gone. `reached` was looked up before.
+    pub(crate) async fn ended(&self, object: impl Into<ObjectRef>, reached: Reached) {
         if let Some(delivery) = &self.delivery {
-            delivery.deliver(workspace, object.into()).await;
+            delivery.deliver(object.into(), reached.0).await;
+        }
+    }
+
+    /// Where the access to an object matters: in its workspace, and in those of items that
+    /// ended up in it from elsewhere, before places were checked.
+    pub(crate) async fn reached(
+        &self,
+        workspace: &WorkspaceId,
+        object: impl Into<ObjectRef>,
+    ) -> AppResult<Reached> {
+        let mut reached = HashSet::from([workspace.clone()]);
+        if let Some(graph) = &self.graph {
+            reached.extend(graph.changes.workspaces_inside(&object.into()).await?);
+        }
+        Ok(Reached(reached.into_iter().collect()))
+    }
+
+    /// Tells every process that access changed in a way that the graph does not know of.
+    pub(crate) async fn link_ended(&self, workspace: &WorkspaceId) {
+        if let Some(delivery) = &self.delivery {
+            delivery.news.publish(std::slice::from_ref(workspace)).await;
         }
     }
 
@@ -187,7 +244,7 @@ impl AccessControl {
             return graph.workspace(caller, workspace).await;
         }
         let role = self.local.workspace_role(caller, workspace).await?;
-        let space = Item::space(workspace);
+        let space = Item::space(workspace, workspace);
         self.note(caller, &Permission::ALL, || vec![(space, role)]);
         Ok(Level::exactly(role))
     }
@@ -226,7 +283,7 @@ impl AccessControl {
         }
         let role = self.local.teamspace_role(caller, workspace, teamspace);
         let role = role.await?;
-        let space = Item::space(teamspace);
+        let space = Item::space(workspace, teamspace);
         self.note(caller, &Permission::ALL, || vec![(space, role)]);
         Ok(Level::exactly(role))
     }
