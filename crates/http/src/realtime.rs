@@ -271,6 +271,10 @@ fn close_code(error: &AppError) -> u16 {
         Some(DomainError::NotAuthenticated(_)) => CLOSE_UNAUTHENTICATED,
         Some(DomainError::NotAuthorized(_)) => CLOSE_FORBIDDEN,
         Some(DomainError::NotFound(_)) => CLOSE_NOT_FOUND,
+        Some(DomainError::UpstreamUnavailable(_)) => {
+            tracing::warn!(%error, "realtime connection closed without an answer");
+            CLOSE_TRY_AGAIN
+        }
         _ => {
             tracing::error!(error = format!("{error:#}"), "realtime connection failed");
             CLOSE_INTERNAL

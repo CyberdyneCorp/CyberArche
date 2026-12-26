@@ -23,6 +23,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 const LEASE_SECONDS: i64 = 300;
+const NO_ANSWER_RETRY_SECONDS: i64 = 300;
 const MAX_PER_TICK: usize = 100;
 const DETAIL_CHARS: usize = 500;
 const LISTED_RUNS: usize = 20;
@@ -204,9 +205,18 @@ impl ScheduledAgentUseCases {
         Ok(MAX_PER_TICK)
     }
 
-    /// Runs one task. A failure of the run itself is recorded, not returned.
+    /// Runs one task. A failure of the run itself is recorded, not returned. While nobody
+    /// can tell what the owner may do, the run waits instead of being used up.
     pub async fn execute_task(&self, task: &ScheduledAgentTask, trigger: &str) -> AppResult<()> {
         let started_at = self.clock.now();
+        if self.has_no_answer(task).await {
+            tracing::warn!(
+                task = task.id.as_str(),
+                "no answer about access; runs later"
+            );
+            let later = started_at + Duration::seconds(NO_ANSWER_RETRY_SECONDS);
+            return self.tasks.release(&task.id, Some(later)).await;
+        }
         let mut document_id = task.document_id.clone();
         let report = match self.run_as_owner(task, &mut document_id).await {
             Ok(report) => report,
@@ -239,6 +249,13 @@ impl ScheduledAgentUseCases {
         let next_run_at = next_cron_time(&task.schedule_cron, started_at)?;
         self.tasks.release(&task.id, Some(next_run_at)).await?;
         recorded
+    }
+
+    async fn has_no_answer(&self, task: &ScheduledAgentTask) -> bool {
+        let owner = CallerContext::new(task.owner_id.clone(), task.tenant_id.clone());
+        let level = self.access.workspace_level(&owner, &task.workspace_id);
+        let answer = level.await.and_then(|level| level.reaches(Role::Editor));
+        answer.is_err_and(|error| error.is_unavailable())
     }
 
     /// `document_id` is set to the created document if the task names none.
