@@ -359,12 +359,17 @@ impl AccessChanges for PostgresAccessChanges {
     }
 
     async fn changing(&self, objects: &[ObjectRef]) -> AppResult<HashSet<ObjectRef>> {
+        // The usual case is a query of its own: PostgreSQL takes 17 ms only to prepare the
+        // other one for 200 objects, because it compiles what it expects to be costly.
+        let any = query("SELECT object_id AS id FROM access_changes WHERE priority = 0 LIMIT 1");
+        let any: Vec<Id> = self.0.all(any).await?;
+        if any.is_empty() {
+            return Ok(HashSet::new());
+        }
         let (kinds, ids) = columns(objects);
-        // Without any change, which is the usual case, nothing is looked up.
         let select = query(
             "WITH RECURSIVE above (kind, id, above_kind, above_id) AS (
                  SELECT kind, id, kind, id FROM unnest($1::text[], $2::text[]) AS o (kind, id)
-                 WHERE EXISTS (SELECT 1 FROM access_changes WHERE priority = 0)
                  UNION
                  SELECT above.kind, above.id, up.kind, up.id
                  FROM above CROSS JOIN LATERAL (

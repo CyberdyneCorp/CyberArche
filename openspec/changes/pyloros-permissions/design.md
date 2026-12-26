@@ -208,7 +208,8 @@ A trigger that finds a backfill entry (`priority = 1`) sets it to 0.
 
 The look-up is a query of its own for each decision, before Pyloros is asked. Afterwards
 would be too late: a change delivered in between would be neither in the queue nor in the
-answer. It follows the folders above the items only if any change is queued at all. The
+answer. Only if any change is queued at all, a second query follows the folders above the
+items: PostgreSQL needs 17 ms to prepare it for a list of 200 documents. The
 local rules are read only for the items that a change concerns, and after Pyloros. Share
 links are added after lowering, since Pyloros does not know them.
 
