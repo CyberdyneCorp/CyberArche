@@ -1,12 +1,15 @@
 //! What the service and its operators do about relationships.
 
-use crate::container::{Container, failure};
-use crate::settings::{Backend, Settings};
-use anyhow::{Result, bail};
+use crate::container::{Container, failure, in_postgres};
+use crate::settings::{AccessDecisions, Backend, Settings};
+use anyhow::{Context, Result, bail};
+use cyberarche_application::assembly::Repositories;
+use cyberarche_application::authz::{AccessComparison, BothRules};
 use cyberarche_application::ports::relationships::Relationships;
 use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::AccessSetup;
 use cyberarche_application::use_cases::access_sync::{AccessSync, SyncState, queue_everything};
+use cyberarche_application::use_cases::access_verify::{AccessVerify, Verification};
 use cyberarche_postgres::{Database, PostgresAccessChanges};
 use cyberarche_providers::{
     ClientCredentials, PylorosRelationships, READ_TIMEOUT, RelationshipLimits,
@@ -33,16 +36,66 @@ pub fn access_setup(settings: &Settings) -> Result<AccessSetup> {
     })
 }
 
+fn access_rows(rows: &Repositories) -> AccessRows {
+    AccessRows {
+        memberships: rows.memberships.clone(),
+        teamspaces: rows.teamspaces.clone(),
+        folders: rows.folders.clone(),
+        documents: rows.documents.clone(),
+    }
+}
+
+fn both_rules(settings: &Settings, rows: &Repositories) -> Result<BothRules> {
+    let changes = rows.access_changes.clone();
+    Ok(BothRules::new(
+        access_rows(rows),
+        relationships(settings)?,
+        changes,
+    ))
+}
+
+pub(crate) fn access_comparison(
+    settings: &Settings,
+    rows: &Repositories,
+) -> Result<Option<Arc<AccessComparison>>> {
+    if settings.access_decisions != AccessDecisions::Compare {
+        return Ok(None);
+    }
+    // In memory nothing notes the changes of access, so no relationships could follow.
+    if settings.backend != Backend::Postgres {
+        bail!("access_decisions=compare requires the postgres backend");
+    }
+    let both = both_rules(settings, rows).context("access_decisions=compare is not possible")?;
+    let comparison = AccessComparison::new(both, settings.access_compare_percent);
+    Ok(Some(Arc::new(comparison)))
+}
+
+/// Compares both evaluators for all stored access. It changes nothing.
+pub async fn verify_access(settings: &Settings) -> Result<Verification> {
+    let database = connect(settings).await?;
+    let rows = in_postgres(&database);
+    let verify = AccessVerify {
+        both: both_rules(settings, &rows)?,
+        workspaces: rows.workspaces.clone(),
+    };
+    let verification = verify.run().await;
+    database.close().await;
+    verification.map_err(failure)
+}
+
+async fn connect(settings: &Settings) -> Result<Database> {
+    if settings.backend != Backend::Postgres {
+        bail!("the postgres backend is required");
+    }
+    let database = Database::connect(&settings.database_url).await;
+    database.map_err(failure)
+}
+
 pub fn access_sync(settings: &Settings, container: &Container) -> Result<AccessSync> {
     let rows = &container.repositories;
     Ok(AccessSync {
         changes: rows.access_changes.clone(),
-        rows: AccessRows {
-            memberships: rows.memberships.clone(),
-            teamspaces: rows.teamspaces.clone(),
-            folders: rows.folders.clone(),
-            documents: rows.documents.clone(),
-        },
+        rows: access_rows(rows),
         relationships: relationships(settings)?,
         clock: container.services.clock.clone(),
         ids: container.services.ids.clone(),
@@ -52,11 +105,7 @@ pub fn access_sync(settings: &Settings, container: &Container) -> Result<AccessS
 
 /// Returns how many objects were not queued already. It needs only the database.
 pub async fn queue_all_access(settings: &Settings) -> Result<usize> {
-    if settings.backend != Backend::Postgres {
-        bail!("the postgres backend is required");
-    }
-    let database = Database::connect(&settings.database_url).await;
-    let database = database.map_err(failure)?;
+    let database = connect(settings).await?;
     let queued = queue_everything(&PostgresAccessChanges(database.clone())).await;
     database.close().await;
     queued.map_err(failure)

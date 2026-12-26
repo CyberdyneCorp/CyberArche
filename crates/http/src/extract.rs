@@ -60,7 +60,10 @@ impl FromRequestParts<ApiState> for Session {
 
     async fn from_request_parts(parts: &mut Parts, state: &ApiState) -> Result<Self, ApiError> {
         let token = bearer(&parts.headers)?;
-        let caller = authenticate(&*state.tokens, token).await?;
+        let caller = CallerContext {
+            is_changing: !parts.method.is_safe(),
+            ..authenticate(&*state.tokens, token).await?
+        };
         let cases = state.cases.clone();
         Ok(Self { cases, caller })
     }

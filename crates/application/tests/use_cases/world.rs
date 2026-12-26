@@ -1,5 +1,6 @@
 //! Every use case wired to in-memory adapters.
 
+use crate::followed_graph::FollowedGraph;
 use cyberarche_application::AppResult;
 use cyberarche_application::authz::AccessControl;
 use cyberarche_application::kernel::CallerContext;
@@ -9,6 +10,7 @@ use cyberarche_application::ports::identity::{Directory, DirectoryUser};
 use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_application::use_cases::access_list::AccessListUseCases;
+use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::agent::AgentUseCases;
 use cyberarche_application::use_cases::agent_persona::AgentPersonaUseCases;
 use cyberarche_application::use_cases::annotations::AnnotationUseCases;
@@ -43,6 +45,7 @@ use cyberarche_crdt::YrsEngine;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::ids::{DocumentId, TeamspaceId, WorkspaceId};
 use cyberarche_domain::memberships::{Role, WorkspaceMembership};
+use cyberarche_domain::relationships::Permission;
 use cyberarche_domain::teamspaces::Teamspace;
 use cyberarche_domain::workspaces::Workspace;
 use cyberarche_extraction::LocalFileExtractor;
@@ -96,7 +99,38 @@ pub fn person(id: &str) -> DirectoryUser {
     }
 }
 
+/// Whether the relationship graph decides about access in this test program.
+pub const IS_OVER_THE_GRAPH: bool = matches!(
+    env!("CARGO_CRATE_NAME").as_bytes(),
+    b"use_cases_over_the_graph"
+);
+
+fn followed_graph(
+    workspaces: &Arc<MemoryWorkspaces>,
+    teamspaces: &Arc<MemoryTeamspaces>,
+    folders: &Arc<MemoryFolders>,
+    documents: &Arc<MemoryDocuments>,
+    memberships: &Arc<MemoryMemberships>,
+    clock: &Arc<FixedClock>,
+) -> FollowedGraph {
+    let rows = AccessRows {
+        memberships: memberships.clone(),
+        teamspaces: teamspaces.clone(),
+        folders: folders.clone(),
+        documents: documents.clone(),
+    };
+    let changes = MemoryAccessChanges::of(
+        workspaces.clone(),
+        teamspaces.clone(),
+        folders.clone(),
+        documents.clone(),
+    );
+    FollowedGraph::new(rows, changes, clock.clone())
+}
+
 pub struct World {
+    /// Decides about access if it is there.
+    pub graph: Option<Arc<FollowedGraph>>,
     pub clock: Arc<FixedClock>,
     pub memberships: Arc<MemoryMemberships>,
     pub document_rows: Arc<MemoryDocuments>,
@@ -160,6 +194,21 @@ impl World {
     }
 
     pub fn with_directory(directory: Arc<dyn Directory>) -> Self {
+        Self::new(directory, IS_OVER_THE_GRAPH)
+    }
+
+    /// Access is decided by the relationship graph in both test programs.
+    pub fn over_the_graph() -> Self {
+        Self::new(Arc::<MemoryDirectory>::default(), true)
+    }
+
+    /// See `FollowedGraph::stop_answering`.
+    pub fn stop_answering(&self, permissions: &[Permission]) {
+        let graph = self.graph.as_ref().unwrap();
+        graph.stop_answering(permissions);
+    }
+
+    fn new(directory: Arc<dyn Directory>, is_over_the_graph: bool) -> Self {
         let clock = Arc::new(FixedClock::default());
         let ids = Arc::new(SequentialIds::default());
         let workspaces = Arc::new(MemoryWorkspaces::default());
@@ -177,6 +226,20 @@ impl World {
             folders.clone(),
             clock.clone(),
         );
+        let graph = is_over_the_graph.then(|| {
+            Arc::new(followed_graph(
+                &workspaces,
+                &teamspaces,
+                &folders,
+                &documents,
+                &memberships,
+                &clock,
+            ))
+        });
+        let access = match &graph {
+            Some(graph) => access.decided_by(graph.clone()),
+            None => access,
+        };
         let snapshots = Arc::new(MemorySnapshots::default());
         let update_log = Arc::new(MemoryUpdateLog::new(clock.clone()));
         let llm = Arc::new(ScriptedLlm::default());
@@ -291,6 +354,7 @@ impl World {
             google: Some(google.clone()),
         });
         Self {
+            graph,
             skills: AgentSkillUseCases {
                 skills: Arc::new(MemoryAgentSkills::default()),
                 access: access.clone(),

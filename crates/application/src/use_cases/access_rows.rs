@@ -66,15 +66,17 @@ impl AccessRows {
 }
 
 /// The identity service reads every spelling of a UUID and answers with this one.
-/// Otherwise the same person would look like two.
+/// Otherwise the same person would look like two. `None` for an id that is no UUID, which
+/// the service knows nobody by.
+pub fn canonical_user(user: &UserId) -> Option<UserId> {
+    let id = Uuid::parse_str(user.as_str()).ok()?;
+    Some(UserId(id.hyphenated().to_string()))
+}
+
 fn with_canonical_user(relationship: Relationship) -> Relationship {
     let Relationship { object, subject } = relationship;
     let subject = match subject {
-        Subject::User(role, user) => {
-            let id = Uuid::parse_str(user.as_str()).ok();
-            let id = id.map(|id| UserId(id.hyphenated().to_string()));
-            Subject::User(role, id.unwrap_or(user))
-        }
+        Subject::User(role, user) => Subject::User(role, canonical_user(&user).unwrap_or(user)),
         parent @ Subject::Parent(_) => parent,
     };
     Relationship { object, subject }

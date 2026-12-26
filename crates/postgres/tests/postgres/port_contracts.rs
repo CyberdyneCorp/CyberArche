@@ -129,6 +129,12 @@ async fn workspace_repository_contract() {
         let found = repository.get(&acme(), &ws_1()).await.unwrap();
         assert_eq!(found, Some(workspace("ws-1")));
         assert_eq!(repository.get(&globex(), &ws_1()).await.unwrap(), None);
+        let found = repository.get_any_tenant(&ws_1()).await.unwrap();
+        assert_eq!(found, Some(workspace("ws-1")));
+        assert_eq!(
+            repository.get_any_tenant(&"none".into()).await.unwrap(),
+            None
+        );
         assert_eq!(repository.list_for_tenant(&acme()).await.unwrap().len(), 1);
 
         let mut renamed = workspace("ws-1");
@@ -1620,6 +1626,29 @@ async fn a_folder_is_relocated_with_its_contents() {
         assert_eq!(stored(&b.id).await, private_to(bob(), Some("a")));
         let document = adapters.document("in-b").await.unwrap();
         assert_eq!(document.container(), private_to(bob(), Some("b")));
+    }
+}
+
+/// Such documents are from before places were checked. A teamspace of the folder's
+/// workspace would open them to people who have no role in their own.
+#[tokio::test]
+async fn a_folder_takes_no_document_of_another_workspace_along() {
+    for adapters in Adapters::all().await {
+        adapters.teamspaces.add(&teamspace("ts-1")).await.unwrap();
+        adapters.workspaces.add(&workspace("ws-2")).await.unwrap();
+        let [a, ..] = add_folders(&adapters).await;
+        let misplaced = Document {
+            workspace_id: "ws-2".into(),
+            folder_id: Some("a".into()),
+            ..document("misplaced")
+        };
+        adapters.documents.add(&misplaced).await.unwrap();
+        let relocation = FolderMove {
+            folder: a,
+            to: in_teamspace(None),
+        };
+        adapters.folders.relocate(&relocation).await.unwrap();
+        assert_eq!(adapters.document("misplaced").await, Some(misplaced));
     }
 }
 

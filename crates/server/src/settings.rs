@@ -2,7 +2,7 @@
 //! every role.
 
 use crate::environment::Environment;
-use anyhow::Result;
+use anyhow::{Result, bail};
 use cyberarche_providers::{AuthConfig, GoogleConfig, LlmConfig};
 use std::time::Duration;
 
@@ -12,6 +12,30 @@ pub enum Backend {
     /// Forgets everything when the process ends. For tests and samples.
     #[default]
     Memory,
+}
+
+/// Who decides about access. The relationship graph cannot do it yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccessDecisions {
+    #[default]
+    Local,
+    /// The local rules, and what the graph would decide is compared with it.
+    Compare,
+}
+
+impl AccessDecisions {
+    fn read(text: &str) -> Result<Self> {
+        match text.trim() {
+            "" | "local" => Ok(Self::Local),
+            "compare" => Ok(Self::Compare),
+            "pyloros" => bail!(
+                "CYBERARCHE_ACCESS_DECISIONS=pyloros is not possible yet, use local or compare"
+            ),
+            other => {
+                bail!("CYBERARCHE_ACCESS_DECISIONS must be local or compare, not {other:?}")
+            }
+        }
+    }
 }
 
 /// A job that runs again and again in the API process.
@@ -66,6 +90,9 @@ pub struct Settings {
 
     /// Whether the workers keep the relationships in Pyloros in step with the rows.
     pub access_sync: bool,
+    pub access_decisions: AccessDecisions,
+    /// How many of 100 checks are compared, besides all of requests for changes.
+    pub access_compare_percent: u8,
 
     pub api_host: String,
     pub api_port: u16,
@@ -97,6 +124,10 @@ impl Settings {
             "auth_base_url",
             "https://auth.backend.coolify.cyberdynecorp.ai",
         );
+        let access_compare_percent = variables.number(&prefixed("access_compare_percent"), 10)?;
+        if access_compare_percent > 100 {
+            bail!("CYBERARCHE_ACCESS_COMPARE_PERCENT must be at most 100");
+        }
         // CyberdyneAuth issues tokens in the name of its own URL.
         let issuer = Some(auth_base_url.trim_end_matches('/').to_owned());
         let configured_issuer = variables.optional(&prefixed("auth_issuer"));
@@ -150,6 +181,8 @@ impl Settings {
             digest: schedule("enable_digest", "digest_interval_seconds", 86_400)?,
             reminders: schedule("enable_reminders", "reminder_interval_seconds", 300)?,
             access_sync: variables.flag(&prefixed("access_sync_enabled"), false)?,
+            access_decisions: AccessDecisions::read(&text("access_decisions", "local"))?,
+            access_compare_percent,
             api_host: text("api_host", "0.0.0.0"),
             api_port: port("api_port", 8000)?,
             mcp_host: text("mcp_host", "0.0.0.0"),

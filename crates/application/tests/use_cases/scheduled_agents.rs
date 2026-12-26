@@ -6,6 +6,7 @@ use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_application::use_cases::scheduled_agents::NewScheduledTask;
 use cyberarche_domain::documents::Document;
 use cyberarche_domain::memberships::Role;
+use cyberarche_domain::relationships::Permission;
 use cyberarche_domain::scheduled_agents::{
     AgentTaskRun, ScheduledAgentTask, next_cron_time, validate_cron,
 };
@@ -311,4 +312,20 @@ async fn run_stops_on_wall_clock_limit() {
     .await;
     scheduled.world.llm.script(vec![insert_text("x"); 10]);
     assert_eq!(scheduled.outcome().await, "stopped_timeout");
+}
+
+/// Regression: a missing answer about managing was taken for a denial.
+#[tokio::test]
+async fn a_workspace_owner_is_not_denied_without_an_answer() {
+    let world = World::over_the_graph();
+    let workspace = world.workspace("WS").await;
+    world.join(&workspace, &bob(), Role::Editor).await;
+    let (cases, id) = (&world.scheduled_agents, &workspace.id);
+    let task = cases.create(&bob(), id, daily()).await.unwrap().id;
+    world.stop_answering(&[Permission::Manage]);
+    let read = cases.list_runs(&alice(), id, &task).await;
+    assert_fails!(read, UpstreamUnavailable);
+    cases.list_runs(&bob(), id, &task).await.unwrap();
+    world.stop_answering(&[]);
+    cases.list_runs(&alice(), id, &task).await.unwrap();
 }

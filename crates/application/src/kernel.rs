@@ -11,6 +11,9 @@ pub struct CallerContext {
     pub email: Option<String>,
     pub scopes: BTreeSet<String>,
     pub is_service: bool,
+    /// Whether the request may change something. It decides nothing about access, only
+    /// whether every check is compared with the relationship graph.
+    pub is_changing: bool,
 }
 
 impl CallerContext {
@@ -21,6 +24,7 @@ impl CallerContext {
             email: None,
             scopes: BTreeSet::new(),
             is_service: false,
+            is_changing: false,
         }
     }
 

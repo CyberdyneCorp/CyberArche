@@ -1,7 +1,7 @@
 //! Connects the use cases to a set of adapters, the same for every role of the
 //! service (architecture-quality spec).
 
-use crate::authz::AccessControl;
+use crate::authz::{AccessComparison, AccessControl};
 use crate::memory;
 use crate::ports::access_changes::AccessChanges;
 use crate::ports::agent::AgentRunRepository;
@@ -177,6 +177,8 @@ pub struct Services {
     pub web_media: Option<Arc<dyn WebMedia>>,
     pub google: Option<Arc<dyn GoogleWorkspace>>,
     pub channels: Vec<Arc<dyn NotificationChannel>>,
+    /// Compares what the local rules decide with the relationship graph.
+    pub access_comparison: Option<Arc<AccessComparison>>,
     /// The least time between two digests to one user.
     pub digest_interval: Duration,
 }
@@ -240,6 +242,10 @@ impl Core {
             rows.folders.clone(),
             services.clock.clone(),
         );
+        let access = match &services.access_comparison {
+            Some(comparison) => access.compared_by(comparison.clone()),
+            None => access,
+        };
         let placement = Placement {
             documents: rows.documents.clone(),
             folders: rows.folders.clone(),

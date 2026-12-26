@@ -175,12 +175,10 @@ impl AgentPersonaUseCases {
         workspace: &WorkspaceId,
         id: &AgentMemoryId,
     ) -> AppResult<()> {
-        let role = self
-            .access
-            .require_workspace(caller, workspace, Role::Viewer)
-            .await?;
+        let level = self.access.workspace_level(caller, workspace).await?;
+        level.require(Role::Viewer, "workspace")?;
         let memory = self.memory(caller, workspace, id).await?;
-        if role < Role::Editor && memory.created_by != caller.user_id {
+        if memory.created_by != caller.user_id && !level.reaches(Role::Editor)? {
             return Err(AppError::not_authorized(
                 "only an editor or the author may delete a memory",
             ));

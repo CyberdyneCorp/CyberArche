@@ -23,5 +23,6 @@ pub async fn authenticate(tokens: &dyn TokenVerifier, token: &str) -> AppResult<
         email: claims.email,
         scopes: claims.scopes,
         is_service: claims.is_service,
+        is_changing: false,
     })
 }

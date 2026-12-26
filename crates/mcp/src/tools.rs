@@ -19,6 +19,14 @@ use std::sync::LazyLock;
 static TOOLS: LazyLock<Vec<Tool>> =
     LazyLock::new(|| serde_json::from_str(include_str!("tools.json")).expect("valid tools"));
 
+/// Those that change something.
+const CHANGES: [&str; 4] = [
+    "create_document",
+    "insert_blocks",
+    "replace_block",
+    "ingest_file",
+];
+
 const WEB_TOOLS: [&str; 2] = ["web_search", "youtube_transcript"];
 
 pub enum Output {
@@ -136,6 +144,10 @@ fn ten() -> usize {
 struct YoutubeTranscript {
     video: String,
     lang: Option<String>,
+}
+
+pub(crate) fn is_changing(tool: &str) -> bool {
+    CHANGES.contains(&tool)
 }
 
 impl McpServer {

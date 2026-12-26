@@ -176,17 +176,15 @@ impl ScheduledAgentUseCases {
         workspace: &WorkspaceId,
         id: &ScheduledAgentTaskId,
     ) -> AppResult<ScheduledAgentTask> {
-        let role = self
-            .access
-            .require_workspace(caller, workspace, Role::Viewer)
-            .await?;
+        let level = self.access.workspace_level(caller, workspace).await?;
+        level.require(Role::Viewer, "workspace")?;
         let task = self
             .tasks
             .get(&caller.tenant_id, id)
             .await?
             .filter(|task| task.workspace_id == *workspace)
             .ok_or_else(|| AppError::not_found("task not found"))?;
-        if task.owner_id != caller.user_id && role != Role::Owner {
+        if task.owner_id != caller.user_id && !level.reaches(Role::Owner)? {
             return Err(AppError::not_authorized(
                 "only the task owner or a workspace owner may do this",
             ));

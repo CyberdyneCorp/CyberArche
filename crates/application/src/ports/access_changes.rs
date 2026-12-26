@@ -90,6 +90,9 @@ pub trait AccessChanges: Send + Sync {
         limit: usize,
     ) -> AppResult<Vec<String>>;
 
+    /// Those of `objects` that are queued, in any order.
+    async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>>;
+
     async fn waiting(&self) -> AppResult<Waiting>;
 
     /// `None` while another process has the turn. It ends when the value is dropped.

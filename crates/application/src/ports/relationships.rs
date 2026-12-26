@@ -2,7 +2,7 @@
 //! (relationship-permissions spec).
 
 use async_trait::async_trait;
-use cyberarche_domain::ids::UserId;
+use cyberarche_domain::ids::{FolderId, UserId};
 use cyberarche_domain::relationship_model::RelationshipModel;
 use cyberarche_domain::relationships::{ObjectRef, Permission, Relationship};
 use std::collections::BTreeSet;
@@ -69,10 +69,37 @@ pub enum Decision {
     NoAnswer,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Check {
     pub object: ObjectRef,
     pub permission: Permission,
+    /// Whether it is about what a folder gives on everything inside it.
+    pub is_inside: bool,
+}
+
+impl Check {
+    pub fn on(object: impl Into<ObjectRef>, permission: Permission) -> Self {
+        Self {
+            object: object.into(),
+            permission,
+            is_inside: false,
+        }
+    }
+
+    pub fn inside(folder: &FolderId, permission: Permission) -> Self {
+        Self {
+            is_inside: true,
+            ..Self::on(folder, permission)
+        }
+    }
+
+    /// The name of the permission in the model.
+    pub fn permission_name(&self) -> &'static str {
+        match self.is_inside {
+            true => self.permission.inside(),
+            false => self.permission.as_str(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -26,7 +26,7 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
 use std::sync::Arc;
-use tools::Output;
+use tools::{Output, is_changing};
 
 const INSTRUCTIONS: &str = "Tools over the caller's CyberArche documents and workspace \
     knowledge. All results are scoped to what the authenticated caller may access.";
@@ -120,6 +120,10 @@ impl McpServer {
         let arguments = Value::Object(request.arguments.unwrap_or_default());
         let result = async {
             let (caller, token) = self.caller(parts).await?;
+            let caller = CallerContext {
+                is_changing: is_changing(&name),
+                ..caller
+            };
             self.call(&caller, &token, &name, arguments).await
         };
         match result.await {

@@ -223,6 +223,14 @@ impl AccessChanges for MemoryAccessChanges {
         Ok(ids.into_iter().filter(is_later).take(limit).collect())
     }
 
+    async fn queued(&self, objects: &[ObjectRef]) -> AppResult<Vec<ObjectRef>> {
+        let tables = self.tables.lock();
+        let queued = objects
+            .iter()
+            .filter(|object| tables.changes.contains_key(object));
+        Ok(queued.cloned().collect())
+    }
+
     async fn waiting(&self) -> AppResult<Waiting> {
         let tables = self.tables.lock();
         let all = tables.changes.values();

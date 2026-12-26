@@ -101,6 +101,18 @@ impl Permission {
         }
     }
 
+    /// The name of the permission with which a folder gives this one on everything inside
+    /// it. Unlike this one, it does not come from the teamspace of the folder.
+    pub fn inside(self) -> &'static str {
+        match self {
+            Self::Read => "read_inside",
+            Self::Comment => "comment_inside",
+            Self::Annotate => "annotate_inside",
+            Self::Write => "write_inside",
+            Self::Manage => "manage_inside",
+        }
+    }
+
     /// The weakest role that has it.
     pub fn role(self) -> Role {
         match self {
@@ -141,6 +153,14 @@ impl Relationship {
         Self {
             object: object.into(),
             subject: Subject::Parent(parent.into()),
+        }
+    }
+
+    /// What the object is in, if this tells it.
+    pub fn parent_object(&self) -> Option<&ObjectRef> {
+        match &self.subject {
+            Subject::Parent(parent) => Some(parent),
+            Subject::User(..) => None,
         }
     }
 

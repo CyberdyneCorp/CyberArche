@@ -3,7 +3,7 @@ use chrono::{DateTime, Duration, Utc};
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::MemoryDirectory;
 use cyberarche_application::ports::identity::{Directory, DirectoryPage, DirectoryUser};
-use cyberarche_application::ports::repositories::MembershipRepository;
+use cyberarche_application::ports::repositories::{DocumentRepository, MembershipRepository};
 use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_application::{AppError, AppResult};
 use cyberarche_domain::DomainError;
@@ -994,6 +994,7 @@ async fn roles_on_many_documents_keep_their_order() {
         owner_id: bob().user_id,
         ..own
     };
+    world.document_rows.add(&own).await.unwrap();
     let documents = [private, team.clone(), raised, linked, own, team];
     let access = &world.sharing.access;
     let roles = access.document_roles(&bob(), &documents).await.unwrap();

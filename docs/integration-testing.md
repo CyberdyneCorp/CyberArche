@@ -73,8 +73,9 @@ What it verifies:
 ## 4. Relationships in a real Pyloros
 
 `crates/providers/tests/providers/relationships_contract.rs` checks that the in-memory
-relationships and the adapter for Pyloros behave the same. Without further settings the
-adapter runs against a local server that speaks the interface of Pyloros.
+relationships and the adapter for Pyloros behave the same, and that the graph gives the
+same access as the local rules for random rows. Without further settings the adapter runs
+against a local server that speaks the interface of Pyloros.
 
 To run it against a real one, use a test installation and a client of its own with the
 scopes `rebac:manage`, `rebac:check` and `rebac:read`: the test replaces the model of

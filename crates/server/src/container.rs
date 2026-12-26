@@ -1,6 +1,7 @@
 //! The composition root: the only place that knows every adapter. All roles
 //! build the same container.
 
+use crate::access::access_comparison;
 use crate::settings::{Backend, Settings};
 use anyhow::{Result, anyhow, bail};
 use chrono::Duration;
@@ -122,6 +123,7 @@ impl Container {
             Some(client) => client,
             None => Arc::new(HttpMcpClient::new(allow_private_networks).map_err(failure)?),
         };
+        let access_comparison = access_comparison(settings, &repositories)?;
         let services = Services {
             clock: clock.clone(),
             ids: Arc::new(UuidIds),
@@ -144,6 +146,7 @@ impl Container {
             web_media: or_build(overrides.web_media, || web_media(settings, &http))?,
             google: or_build(overrides.google, || google(settings, &http))?,
             channels: channels(settings, &http, repositories.push_subscriptions.clone())?,
+            access_comparison,
             digest_interval: Duration::from_std(settings.digest.interval)?,
         };
         let tokens = Arc::new(CompositeTokenVerifier {
@@ -416,7 +419,7 @@ async fn repositories(
     Ok((in_postgres(&database), Some(database)))
 }
 
-fn in_postgres(database: &Database) -> Repositories {
+pub(crate) fn in_postgres(database: &Database) -> Repositories {
     let db = || database.clone();
     Repositories {
         workspaces: Arc::new(postgres::PostgresWorkspaces(db())),

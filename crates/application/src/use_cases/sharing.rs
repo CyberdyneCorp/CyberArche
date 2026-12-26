@@ -257,9 +257,12 @@ impl SharingUseCases {
         for user in mentioned.into_iter().filter(|user| *user != caller.user_id) {
             // Mentions are for people of the document's organization, also in the
             // comment of someone from elsewhere.
-            let mentioned = CallerContext::new(user.clone(), document.tenant_id.clone());
-            let role = self.access.document_role(&mentioned, document).await?;
-            if role.is_none() {
+            let mentioned = CallerContext {
+                is_changing: caller.is_changing,
+                ..CallerContext::new(user.clone(), document.tenant_id.clone())
+            };
+            let level = self.access.document_level(&mentioned, document).await?;
+            if !level.reaches(Role::Viewer)? {
                 continue;
             }
             let notification = Notification {
@@ -298,11 +301,10 @@ impl SharingUseCases {
         let document = self.document(caller, id).await?;
         let comment = self.comments.get(id, comment).await?;
         let comment = comment.ok_or_else(|| AppError::not_found("comment not found"))?;
+        let level = self.access.document_level(caller, &document).await?;
         if comment.author_id == caller.user_id {
-            self.access
-                .require_document(caller, &document, Role::Commenter)
-                .await?;
-        } else if self.access.document_role(caller, &document).await? < Some(Role::Editor) {
+            level.require(Role::Commenter, "document")?;
+        } else if !level.reaches(Role::Editor)? {
             return Err(AppError::not_authorized(
                 "only the author or an editor may resolve",
             ));

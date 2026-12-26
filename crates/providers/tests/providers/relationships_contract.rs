@@ -6,6 +6,7 @@
 //! `docs/integration-testing.md`.
 
 use crate::fake_pyloros;
+use crate::random_rows::RandomRows;
 use crate::support::http;
 use cyberarche_application::memory::MemoryRelationships;
 use cyberarche_application::ports::relationships::{
@@ -32,7 +33,7 @@ const ROLES: [Role; 5] = [
 ];
 
 struct Graph {
-    relationships: Box<dyn Relationships>,
+    relationships: Arc<dyn Relationships>,
     /// Two users with an account.
     users: [UserId; 2],
 }
@@ -47,16 +48,13 @@ fn new(kind: ObjectType) -> ObjectRef {
 }
 
 fn check(object: &ObjectRef, permission: Permission) -> Check {
-    Check {
-        object: object.clone(),
-        permission,
-    }
+    Check::on(object.clone(), permission)
 }
 
 impl Graph {
     fn memory() -> Self {
         let users = [new_user(), new_user()];
-        let relationships = Box::new(MemoryRelationships::with_accounts(users.clone()));
+        let relationships = Arc::new(MemoryRelationships::with_accounts(users.clone()));
         Self {
             relationships,
             users,
@@ -99,7 +97,7 @@ impl Graph {
         let credentials = Arc::new(ClientCredentials::new(&config, http()).unwrap());
         let relationships = PylorosRelationships::new(&config, http(), credentials, limits);
         Self {
-            relationships: Box::new(relationships.unwrap()),
+            relationships: Arc::new(relationships.unwrap()),
             users,
         }
     }
@@ -484,5 +482,36 @@ async fn relationships_over_http_keep_the_same_contract() {
 async fn relationships_in_a_real_pyloros_keep_the_same_contract() {
     if let Some(graph) = Graph::pyloros() {
         check_contract(&graph).await;
+    }
+}
+
+/// Random rows are brought into the graph by the relay, and then it has to give the same
+/// access as the local rules.
+async fn it_gives_what_the_local_rules_give(graph: &Graph) {
+    graph
+        .relationships
+        .write_model(access_model())
+        .await
+        .unwrap();
+    for seed in 0..5 {
+        let prefix = Uuid::new_v4().simple().to_string();
+        let (users, relationships) = (graph.users.to_vec(), graph.relationships.clone());
+        let mut rows = RandomRows::new(seed, &prefix, users, relationships).await;
+        rows.run(60).await;
+        rows.verify().await;
+        rows.clear().await;
+        assert!(rows.seen.len() > 1);
+    }
+}
+
+#[tokio::test]
+async fn relationships_over_http_give_what_the_local_rules_give() {
+    it_gives_what_the_local_rules_give(&Graph::local_server().await).await;
+}
+
+#[tokio::test]
+async fn relationships_in_a_real_pyloros_give_what_the_local_rules_give() {
+    if let Some(graph) = Graph::pyloros() {
+        it_gives_what_the_local_rules_give(&graph).await;
     }
 }

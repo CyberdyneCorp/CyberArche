@@ -25,12 +25,12 @@ section 5 nothing changes for users.
 
 ## 3. Pull request: second evaluator and comparison
 
-- [ ] 3.1 Graph evaluator behind `AccessControl`, with containers first and links and the limit to the organization decided locally
-- [ ] 3.2 `ACCESS_DECISIONS` with `local` and `compare`; `pyloros` is refused at start until section 4
-- [ ] 3.3 Comparison after the response, second look after 3 s, logs without personal data, metrics
-- [ ] 3.4 `access verify`
-- [ ] 3.5 Run the use-case suite over both evaluators; property test over random trees
-- [ ] 3.6 Test that a failing or slow Pyloros changes neither answers nor response times in `compare`
+- [x] 3.1 Graph evaluator behind `AccessControl`, with containers first and links and the limit to the organization decided locally
+- [x] 3.2 `ACCESS_DECISIONS` with `local` and `compare`; `pyloros` is refused at start until section 4
+- [x] 3.3 Comparison after the response, second look after 3 s, logs without personal data, metrics
+- [x] 3.4 `access verify`
+- [x] 3.5 Run the use-case suite over both evaluators; property test over random trees
+- [x] 3.6 Test that a failing or slow Pyloros changes neither answers nor response times in `compare`
 
 ## 4. Pull request: cache, queue rule and live connections
 

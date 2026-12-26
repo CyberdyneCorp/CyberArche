@@ -70,8 +70,12 @@ services:
       CYBERARCHE_GOOGLE_CLIENT_SECRET: ${CYBERARCHE_GOOGLE_CLIENT_SECRET:-}
       CYBERARCHE_GOOGLE_REDIRECT_URI: ${CYBERARCHE_GOOGLE_REDIRECT_URI:-}
       # Keeps relationships in Pyloros in step with who has access (docs/deployment.md).
-      # Only the workers use it. It decides nothing yet.
+      # Only the workers use it.
       CYBERARCHE_ACCESS_SYNC_ENABLED: ${CYBERARCHE_ACCESS_SYNC_ENABLED:-false}
+      # `compare` also asks Pyloros about some decisions and logs the differences. The
+      # stored rows decide either way.
+      CYBERARCHE_ACCESS_DECISIONS: ${CYBERARCHE_ACCESS_DECISIONS:-local}
+      CYBERARCHE_ACCESS_COMPARE_PERCENT: ${CYBERARCHE_ACCESS_COMPARE_PERCENT:-10}
       CYBERARCHE_CORS_ORIGINS: ${CYBERARCHE_CORS_ORIGINS:-["https://cyberarche.coolify.cyberdynecorp.ai"]}
     volumes:
       - blob_data:/data/blobs

@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use cyberarche_domain::relationship_model::RelationshipModel;
+use cyberarche_domain::relationships::{ObjectType, Permission};
 use serde_json::{Value, json};
 
 fn stored() -> Value {
@@ -16,6 +17,19 @@ fn model(value: Value) -> RelationshipModel {
 #[test]
 fn the_deployed_model_is_one_that_pyloros_accepts() {
     assert_eq!(model(stored()).defect(), None);
+}
+
+#[test]
+fn the_model_has_every_permission_that_is_asked_about() {
+    let model = model(stored());
+    for permission in Permission::ALL {
+        for kind in ObjectType::ALL {
+            let proofs = model.proofs(kind.as_str(), permission.as_str());
+            assert!(proofs.is_some(), "{kind:?}, {permission:?}");
+        }
+        let proofs = model.proofs("folder", permission.inside());
+        assert!(proofs.is_some(), "{permission:?} inside a folder");
+    }
 }
 
 #[test]

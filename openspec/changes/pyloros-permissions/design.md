@@ -102,6 +102,14 @@ hold, so Pyloros is not asked for them.
 
 The tenant of the item is read from CyberArche's row before any check.
 
+What is known of a role has a lower and an upper end. They differ when a check got no
+answer. A rule is met when the lower end meets it, denied when the upper end does not, and
+otherwise there is no answer. So a link that suffices works without Pyloros (D-7), and a
+role that is not known for certain is never taken for a lower one.
+
+Which list shows an item ("shared with me" or the tree) still follows from the rows, since
+the graph does not tell where access comes from. Whether it is shown at all does not.
+
 ### D-3: Changes are queued as "this object changed"
 
 ```sql
@@ -199,10 +207,13 @@ only when something is queued.
   its own. Of the rest, only private documents of the caller and documents with a
   grant to the caller are asked, which CyberArche knows from its rows. All others
   have no relationship that could give access.
+- A list of folders shows a role for each, so the five permissions are asked, in the same
+  way.
 - 25 items per call, at most 4 calls at once for a request, 32 for the process.
 - `lookup-resources` is not used in requests: it gives no answer for people with
   more than 10,000 objects.
-- Timeouts: 1 s for a call, 3 s for all checks of a request.
+- Timeouts: 1 s for a call, 3 s for all checks of one decision or list. After a failed
+  call the rest of them is not asked, since the answer is 503 anyway.
 
 A list of 200 documents in 10 folders of one teamspace costs one call.
 
@@ -232,6 +243,7 @@ works for 5 s more on another process for reading and editing over HTTP.
 | Open live connection at its check | close with "try again" (1013); the client keeps its edits and reconnects |
 | Client credentials refused | the same, and an alert |
 | Access already sufficient through a link | allowed, since CyberArche knows it |
+| The answer tells the caller's role: `GET /documents/{id}`, a live connection | 503 or "try again", also with a link: the person may have more than the link gives |
 
 There is no automatic fallback to the local rules. It would be a second
 authority that takes over at an unplanned moment, and it would hide the failure.
@@ -260,9 +272,27 @@ something is queued. What remains is logged with ids, both roles and the sources
 of the local role, never titles or emails. Metrics count equal, different and no
 answer, with the time taken.
 
+- A change request is an HTTP request with a method other than `GET`, `HEAD` or `OPTIONS`,
+  or an MCP tool that writes. Live connections are compared by chance.
+- Both sides are compared without share links, which would hide differences.
+- The second look reads the rows, the queue for the object and all that gives access to it,
+  the graph, and the rows again. A change is queued as it is stored and leaves the queue
+  once it is delivered, so in this order a difference is not a change under way.
+- Requests leave a note for 4 workers and never wait. At most 10,000 objects wait; a
+  decision that finds no room is counted and not compared.
+- A process logs at most 100 differences a minute, and its counts once a minute. Why there
+  is no answer is logged once a minute for a refusal and once for a failure.
+- The checks of people whom a changing request mentions belong to that request.
+
 **Full comparison.** `cyberarche access verify` compares both answers for
 every pair of a person with any access and an object in their workspaces, plus as
-many random pairs without access. It exits 1 on any difference.
+many random pairs elsewhere in the organization. The people are those of the rows and
+those that Pyloros has on the objects, so it also finds someone whose removal did not
+arrive. What is in a folder or teamspace that a person has a role on counts as theirs in
+any workspace. It asks about every object itself, so it also finds relationships that no
+row calls for. It exits 1 on any difference, and when something stays queued, gets no
+answer or cannot be read. User ids that are no UUID are listed and
+not compared.
 
 **Switching needs all of these**
 
@@ -314,9 +344,10 @@ belongs to that client, so staging and production need different clients.
 
 The port-contract suite runs against the in-memory evaluator and, when
 `PYLOROS_TEST_URL` is set, a real Pyloros. The whole use-case suite runs a second
-time over the graph evaluator fed by the relay, so every rule of the first change
-is tested on both. A property test creates random trees, grants and moves and
-compares both evaluators.
+time over the graph evaluator fed by the relay (`tests/use_cases_over_the_graph.rs`), so
+every rule of the first change is tested on both. A property test creates random trees,
+grants, links and moves in two organizations and compares both evaluators, also over a
+real Pyloros with `PYLOROS_TEST_URL`.
 
 ## Risks / Trade-offs
 

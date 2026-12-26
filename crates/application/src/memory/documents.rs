@@ -39,6 +39,10 @@ impl WorkspaceRepository for MemoryWorkspaces {
             .filter(|workspace| workspace.tenant_id == *tenant))
     }
 
+    async fn get_any_tenant(&self, id: &WorkspaceId) -> AppResult<Option<Workspace>> {
+        Ok(self.0.get(id))
+    }
+
     async fn list_for_tenant(&self, tenant: &TenantId) -> AppResult<Vec<Workspace>> {
         Ok(self.0.select(|workspace| workspace.tenant_id == *tenant))
     }

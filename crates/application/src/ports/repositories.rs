@@ -17,6 +17,8 @@ use cyberarche_domain::workspaces::Workspace;
 pub trait WorkspaceRepository: Send + Sync {
     async fn add(&self, workspace: &Workspace) -> AppResult<()>;
     async fn get(&self, tenant: &TenantId, id: &WorkspaceId) -> AppResult<Option<Workspace>>;
+    /// Ignores the tenant. Only for comparing relationships with the rows.
+    async fn get_any_tenant(&self, id: &WorkspaceId) -> AppResult<Option<Workspace>>;
     async fn list_for_tenant(&self, tenant: &TenantId) -> AppResult<Vec<Workspace>>;
     async fn update(&self, workspace: &Workspace) -> AppResult<()>;
 }
