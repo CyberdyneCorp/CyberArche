@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 const DEFAULT_LIFETIME: f64 = 300.0;
 /// Tokens are replaced this long before they expire.
 const MARGIN: Duration = Duration::from_secs(30);
+/// Where the new one is fetched meanwhile, the old one is used until so long before.
+const LAST_USE: Duration = Duration::from_secs(5);
 /// Scopes of relationships, which decide who has access.
 const RELATIONSHIP_SCOPES: &str = "rebac:";
 
@@ -96,9 +98,18 @@ impl ClientCredentials {
     }
 
     pub(super) fn current(&self) -> Option<String> {
+        self.valid_for(MARGIN)
+    }
+
+    /// The token as long as it is accepted, also when it is time for another one.
+    pub(super) fn still_accepted(&self) -> Option<String> {
+        self.valid_for(LAST_USE)
+    }
+
+    fn valid_for(&self, time: Duration) -> Option<String> {
         let current = self.current.lock();
         let token = current.as_ref()?;
-        (Instant::now() + MARGIN < token.expires_at).then(|| token.text.clone())
+        (Instant::now() + time < token.expires_at).then(|| token.text.clone())
     }
 
     pub(super) async fn token(&self) -> Result<String, GrantError> {
