@@ -14,13 +14,15 @@ pub enum Backend {
     Memory,
 }
 
-/// Who decides about access. The relationship graph cannot do it yet.
+/// Who decides about access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccessDecisions {
     #[default]
     Local,
     /// The local rules, and what the graph would decide is compared with it.
     Compare,
+    /// The relationship graph. Without an answer from it there is no access.
+    Pyloros,
 }
 
 impl AccessDecisions {
@@ -28,11 +30,11 @@ impl AccessDecisions {
         match text.trim() {
             "" | "local" => Ok(Self::Local),
             "compare" => Ok(Self::Compare),
-            "pyloros" => bail!(
-                "CYBERARCHE_ACCESS_DECISIONS=pyloros is not possible yet, use local or compare"
-            ),
+            "pyloros" => Ok(Self::Pyloros),
             other => {
-                bail!("CYBERARCHE_ACCESS_DECISIONS must be local or compare, not {other:?}")
+                bail!(
+                    "CYBERARCHE_ACCESS_DECISIONS must be local, compare or pyloros, not {other:?}"
+                )
             }
         }
     }

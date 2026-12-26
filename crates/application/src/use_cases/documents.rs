@@ -205,6 +205,9 @@ impl DocumentUseCases {
         })?
         .placed(&container);
         self.documents.create(&document).await?;
+        self.access
+            .changed(&document.workspace_id, &document.id)
+            .await;
         Ok(document)
     }
 
@@ -383,7 +386,11 @@ impl DocumentUseCases {
             role: Some(role),
         };
         self.placement.require_removal(caller, item).await?;
-        self.documents.purge(&document).await
+        let purged = self.documents.purge(&document).await?;
+        self.access
+            .changed(&document.workspace_id, &document.id)
+            .await;
+        Ok(purged)
     }
 
     /// Files a document in a folder, in a teamspace or in the caller's private
@@ -457,7 +464,9 @@ impl DocumentUseCases {
         self.placement
             .require_leave(caller, item, &relocation.to)
             .await?;
-        self.documents.relocate(&relocation).await
+        let moved = self.documents.relocate(&relocation).await?;
+        self.access.changed(&moved.workspace_id, &moved.id).await;
+        Ok(moved)
     }
 
     /// The caller's own documents outside any teamspace and folder, without those below

@@ -69,7 +69,9 @@ SHALL remain the record of who was given access.
 
 ### Requirement: Removed access ends before delivery
 While a change of an item or of something that contains it is waiting, the system
-SHALL use the lower of the graph's and the local rules' answer.
+SHALL use the lower of the graph's and the local rules' answer. A denial by the local
+rules SHALL then count also without an answer of the graph. A request that changes access
+SHALL try to deliver the change for at most 2 seconds and SHALL succeed either way.
 
 #### Scenario: Removal while deliveries are held up
 - **GIVEN** the relay is stopped
@@ -77,15 +79,26 @@ SHALL use the lower of the graph's and the local rules' answer.
 - **THEN** the person's next request SHALL be refused
 
 #### Scenario: Giving access during an outage
-- **GIVEN** Pyloros is unreachable
-- **WHEN** an owner gives access
-- **THEN** the grant SHALL be stored and delivered when Pyloros is back
+- **GIVEN** Pyloros stops answering after it confirmed that a person is an owner
+- **WHEN** the owner's request to give access continues
+- **THEN** it SHALL succeed, and the grant SHALL be delivered when Pyloros is back
+
+#### Scenario: Removal while Pyloros is unreachable
+- **GIVEN** a removed grant that is not delivered
+- **WHEN** Pyloros is unreachable and the person opens the document
+- **THEN** access SHALL be denied
+
+#### Scenario: A slow delivery
+- **WHEN** Pyloros takes longer than 2 seconds to accept a change
+- **THEN** the request SHALL answer with success after 2 seconds
+- **AND** the change SHALL still be delivered
 
 ### Requirement: Unknown answers never decide access
 When Pyloros gives no answer, the system SHALL refuse the request with 503, unless
 the caller's share links already suffice. An answer that tells the caller's role SHALL
 need all of it to be known. It SHALL NOT treat no answer as a denial,
-return a shortened list, remember it, or switch to the local rules by itself.
+return a shortened list, remember it, or switch to the local rules by itself. Work in
+the background SHALL wait for an answer instead of being dropped.
 
 #### Scenario: Pyloros is down
 - **WHEN** a user opens a document while Pyloros is unreachable
@@ -96,6 +109,15 @@ return a shortened list, remember it, or switch to the local rules by itself.
 - **WHEN** Pyloros gives no answer while they have the document open
 - **THEN** the connection SHALL close with a code that makes the client try again
 - **AND** they SHALL NOT be told that they are a viewer
+
+#### Scenario: A scheduled agent is due while Pyloros is down
+- **WHEN** a scheduled agent is due and Pyloros gives no answer about its owner
+- **THEN** it SHALL NOT run or be recorded as run, and SHALL be tried again after 5 minutes
+
+#### Scenario: An accepted file while Pyloros is down
+- **GIVEN** a file that was accepted for processing
+- **WHEN** a worker takes it and Pyloros gives no answer
+- **THEN** the file SHALL be processed once there are answers again
 
 #### Scenario: One item of a list has no answer
 - **WHEN** Pyloros marks one item of a list as unavailable

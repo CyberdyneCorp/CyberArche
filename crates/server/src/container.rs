@@ -1,7 +1,7 @@
 //! The composition root: the only place that knows every adapter. All roles
 //! build the same container.
 
-use crate::access::access_comparison;
+use crate::access::{access_comparison, access_graph};
 use crate::settings::{Backend, Settings};
 use anyhow::{Result, anyhow, bail};
 use chrono::Duration;
@@ -22,7 +22,7 @@ use cyberarche_application::ports::notifications::{
 use cyberarche_application::ports::queue::TaskQueue;
 use cyberarche_application::ports::rag::Rag;
 use cyberarche_application::ports::storage::BlobStorage;
-use cyberarche_application::ports::telemetry::Clock;
+use cyberarche_application::ports::telemetry::{Clock, IdGenerator};
 use cyberarche_application::ports::web_media::WebMedia;
 use cyberarche_application::use_cases::api_keys::CompositeTokenVerifier;
 use cyberarche_application::{AppError, UseCases, memory};
@@ -124,9 +124,11 @@ impl Container {
             None => Arc::new(HttpMcpClient::new(allow_private_networks).map_err(failure)?),
         };
         let access_comparison = access_comparison(settings, &repositories)?;
+        let ids: Arc<dyn IdGenerator> = Arc::new(UuidIds);
+        let access_graph = access_graph(settings, &repositories, clock.clone(), ids.clone())?;
         let services = Services {
             clock: clock.clone(),
-            ids: Arc::new(UuidIds),
+            ids,
             engine: Arc::new(YrsEngine),
             extractor: Arc::new(LocalFileExtractor),
             blobs,
@@ -146,6 +148,7 @@ impl Container {
             web_media: or_build(overrides.web_media, || web_media(settings, &http))?,
             google: or_build(overrides.google, || google(settings, &http))?,
             channels: channels(settings, &http, repositories.push_subscriptions.clone())?,
+            access_graph,
             access_comparison,
             digest_interval: Duration::from_std(settings.digest.interval)?,
         };

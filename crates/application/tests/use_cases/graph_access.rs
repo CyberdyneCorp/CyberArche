@@ -8,21 +8,24 @@ use chrono::{DateTime, Utc};
 use cyberarche_application::authz::AccessControl;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::{
-    FixedClock, MemoryFolders, MemoryMemberships, MemoryShareLinks, MemoryTeamspaces,
+    FixedClock, MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryMemberships,
+    MemoryShareLinks, MemoryTeamspaces, MemoryWorkspaces,
 };
+use cyberarche_application::ports::access_changes::AccessChanges;
 use cyberarche_application::ports::folders::FolderRepository;
 use cyberarche_application::ports::relationships::{
     Check, Decision, RelationshipBatch, RelationshipError, RelationshipResult, Relationships,
 };
 use cyberarche_application::ports::repositories::MembershipRepository;
 use cyberarche_application::ports::sharing::ShareLinkRepository;
+use cyberarche_application::ports::teamspaces::TeamspaceRepository;
 use cyberarche_application::ports::telemetry::Clock;
 use cyberarche_domain::documents::{Document, NewDocument};
 use cyberarche_domain::folders::Folder;
 use cyberarche_domain::ids::UserId;
-use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role};
+use cyberarche_domain::memberships::{DocumentGrant, FolderGrant, Role, WorkspaceMembership};
 use cyberarche_domain::relationship_model::RelationshipModel;
-use cyberarche_domain::relationships::{ObjectRef, Permission, Relationship};
+use cyberarche_domain::relationships::{ObjectRef, ObjectType, Permission, Relationship};
 use cyberarche_domain::sharing::{ShareLink, ShareLinkOpening, SharePermission};
 use cyberarche_domain::teamspaces::Teamspace;
 use std::collections::{BTreeSet, HashMap};
@@ -125,6 +128,8 @@ struct Setup {
     folders: Arc<MemoryFolders>,
     links: Arc<MemoryShareLinks>,
     clock: Arc<FixedClock>,
+    changes: Arc<MemoryAccessChanges>,
+    teamspaces: Arc<MemoryTeamspaces>,
 }
 
 fn ana() -> CallerContext {
@@ -167,6 +172,18 @@ fn folder(id: &str, parent: &str, owner: &str) -> Folder {
     }
 }
 
+fn teamspace() -> Teamspace {
+    Teamspace {
+        id: "t".into(),
+        workspace_id: "ws".into(),
+        tenant_id: "acme".into(),
+        name: "Team".into(),
+        icon: "T".into(),
+        created_by: "bo".into(),
+        created_at: AT,
+    }
+}
+
 /// So many private documents of the caller, each with a check of its own.
 fn own_documents(count: usize) -> Vec<Document> {
     let documents = (0..count).map(|number| document(&format!("d{number}"), "", "", "ana"));
@@ -184,21 +201,35 @@ impl Setup {
         let folders = Arc::new(MemoryFolders::default());
         let links = Arc::new(MemoryShareLinks::default());
         let clock = Arc::new(FixedClock::default());
+        let teamspaces = Arc::new(MemoryTeamspaces::default());
+        let changes = Arc::new(MemoryAccessChanges::of(
+            Arc::new(MemoryWorkspaces::default()),
+            teamspaces.clone(),
+            folders.clone(),
+            Arc::new(MemoryDocuments::default()),
+        ));
         let local = AccessControl::new(
             memberships.clone(),
-            Arc::new(MemoryTeamspaces::default()),
+            teamspaces.clone(),
             links.clone(),
             folders.clone(),
             clock.clone(),
         );
         Self {
-            access: local.decided_by(service.clone()),
+            access: local.decided_by(service.clone(), changes.clone()),
             service,
             memberships,
             folders,
             links,
             clock,
+            changes,
+            teamspaces,
         }
+    }
+
+    /// Queues a change as storage does.
+    fn change(&self, kind: ObjectType, id: &str) {
+        self.changes.queue(ObjectRef::new(kind, id), AT);
     }
 
     async fn grant(&self, document: &str) {
@@ -387,15 +418,7 @@ async fn without_an_answer_nothing_is_allowed_or_denied() {
         assert_fails!(role, UpstreamUnavailable);
         let entered = access.require_workspace(&ana, &workspace, required).await;
         assert_fails!(entered, UpstreamUnavailable);
-        let teamspace = Teamspace {
-            id: "t".into(),
-            workspace_id: workspace,
-            tenant_id: "acme".into(),
-            name: "Team".into(),
-            icon: "T".into(),
-            created_by: "bo".into(),
-            created_at: AT,
-        };
+        let teamspace = teamspace();
         let entered = access.require_teamspace(&ana, &teamspace, required).await;
         assert_fails!(entered, UpstreamUnavailable);
     }
@@ -512,4 +535,157 @@ async fn after_a_failed_call_no_other_is_made() {
     let listed = setup.access.visible(&ana(), documents).await;
     assert_fails!(listed, UpstreamUnavailable);
     assert_eq!(setup.service.calls().len(), 1);
+}
+
+/// Spec scenario "Removal while deliveries are held up", with the graph as before and with
+/// no answer from it.
+#[tokio::test]
+async fn removed_access_ends_while_the_change_is_queued() {
+    let stale = || Service::default().with("d", "manage", Decision::Allowed);
+    for service in [stale(), Service::failing()] {
+        let setup = Setup::new(service);
+        let (access, ana, document) = (&setup.access, ana(), document("d", "", "", "bo"));
+        setup.change(ObjectType::Document, "d");
+        assert_eq!(access.document_role(&ana, &document).await.unwrap(), None);
+        let opened = access.require_document(&ana, &document, Role::Viewer);
+        assert_fails!(opened.await, NotAuthorized);
+        let listed = access.visible(&ana, vec![document.clone()]).await;
+        assert_eq!(listed.unwrap(), []);
+        // Lowered and not ended.
+        setup.grant("d").await;
+        let edited = access.require_document(&ana, &document, Role::Editor);
+        assert_fails!(edited.await, NotAuthorized);
+    }
+}
+
+#[tokio::test]
+async fn given_access_waits_for_the_graph() {
+    let setup = Setup::new(Service::default());
+    let (access, ana, document) = (&setup.access, ana(), document("d", "", "", "bo"));
+    setup.grant("d").await;
+    setup.change(ObjectType::Document, "d");
+    assert_eq!(access.document_role(&ana, &document).await.unwrap(), None);
+
+    let setup = Setup::new(Service::failing());
+    setup.grant("d").await;
+    setup.change(ObjectType::Document, "d");
+    let role = setup.access.document_role(&ana, &document).await;
+    assert_fails!(role, UpstreamUnavailable);
+}
+
+/// The graph still allows everything here, and the rows nothing.
+#[tokio::test]
+async fn a_change_counts_for_all_that_is_below_it() {
+    let service = || {
+        let ids = ["d", "f", "t", "ws"];
+        let all = ids.into_iter().fold(Service::default(), |service, id| {
+            service.with(id, "manage", Decision::Allowed)
+        });
+        let all = all.with("f", "manage_inside", Decision::Allowed);
+        all.with("f", "read_inside", Decision::Allowed)
+    };
+    let inner = Folder {
+        teamspace_id: Some("t".into()),
+        ..folder("f", "top", "bo")
+    };
+    let roles = async |kind: ObjectType, id: &str| {
+        let setup = Setup::new(service());
+        setup.teamspaces.add(&teamspace()).await.unwrap();
+        for folder in [&folder("top", "", "bo"), &inner] {
+            setup.folders.add(folder).await.unwrap();
+        }
+        setup.change(kind, id);
+        let (access, ana) = (&setup.access, ana());
+        let document = document("d", "t", "f", "bo");
+        let required = Role::Viewer;
+        [
+            access
+                .require_document(&ana, &document, required)
+                .await
+                .is_ok(),
+            access.folder_role(&ana, &inner).await.unwrap().is_some(),
+            access
+                .require_teamspace(&ana, &teamspace(), required)
+                .await
+                .is_ok(),
+            access
+                .require_workspace(&ana, &"ws".into(), required)
+                .await
+                .is_ok(),
+        ]
+    };
+    let cases = [
+        (ObjectType::Workspace, "ws", [false; 4]),
+        (ObjectType::Teamspace, "t", [false, false, false, true]),
+        (ObjectType::Folder, "top", [false, false, true, true]),
+        (ObjectType::Folder, "f", [false, false, true, true]),
+        (ObjectType::Document, "d", [false, true, true, true]),
+        (ObjectType::Document, "e", [true; 4]),
+    ];
+    for (kind, id, expected) in cases {
+        assert_eq!(roles(kind, id).await, expected, "{kind:?} {id}");
+    }
+}
+
+/// Only the changed items of a list are decided by the rows too.
+#[tokio::test]
+async fn a_change_leaves_the_rest_of_a_list_to_the_graph() {
+    let service = Service::default()
+        .with("d0", "read", Decision::Allowed)
+        .with("d1", "read", Decision::Allowed)
+        .with("d2", "read", Decision::Allowed);
+    let setup = Setup::new(service);
+    let mut documents = own_documents(3);
+    // The rows say that it was given away, and the graph does not know yet.
+    documents[1].owner_id = "bo".into();
+    setup.grant("d1").await;
+    setup.change(ObjectType::Document, "d1");
+    setup.change(ObjectType::Document, "d2");
+    let visible = setup.access.visible(&ana(), documents.clone()).await;
+    assert_eq!(ids(&visible.unwrap()), ["d0", "d1", "d2"]);
+    setup
+        .memberships
+        .remove_document_grant(&"d1".into(), &"ana".into())
+        .await
+        .unwrap();
+    let visible = setup.access.visible(&ana(), documents).await;
+    assert_eq!(ids(&visible.unwrap()), ["d0", "d2"]);
+}
+
+/// A repeated delivery of what the graph has already is no change.
+#[tokio::test]
+async fn an_object_that_is_only_looked_at_again_does_not_count() {
+    let setup = Setup::new(Service::default().with("ws", "read", Decision::Allowed));
+    let workspace = ObjectRef::new(ObjectType::Workspace, "ws");
+    let again = [workspace.clone()];
+    setup.changes.queue_again(&again).await.unwrap();
+    let role = setup.access.workspace_role(&ana(), &"ws".into()).await;
+    assert_eq!(role.unwrap(), Some(Role::Viewer));
+    setup.change(ObjectType::Workspace, "ws");
+    let role = setup.access.workspace_role(&ana(), &"ws".into()).await;
+    assert_eq!(role.unwrap(), None);
+    let member = WorkspaceMembership {
+        workspace_id: "ws".into(),
+        user_id: "ana".into(),
+        role: Role::Owner,
+        granted_at: AT,
+    };
+    setup
+        .memberships
+        .add_workspace_member(&member)
+        .await
+        .unwrap();
+    let role = setup.access.workspace_role(&ana(), &"ws".into()).await;
+    assert_eq!(role.unwrap(), Some(Role::Viewer));
+}
+
+/// A link is known without the graph and is not lowered.
+#[tokio::test]
+async fn a_change_takes_nothing_from_a_link() {
+    let setup = Setup::new(Service::failing());
+    let document = document("d", "", "", "bo");
+    setup.link(&document, SharePermission::Comment).await;
+    setup.change(ObjectType::Document, "d");
+    let role = setup.access.document_role(&ana(), &document).await;
+    assert_eq!(role.unwrap(), Some(Role::Commenter));
 }

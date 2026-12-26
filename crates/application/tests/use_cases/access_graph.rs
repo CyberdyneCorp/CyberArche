@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use cyberarche_application::authz::AccessControl;
 use cyberarche_application::kernel::CallerContext;
 use cyberarche_application::memory::{
-    FixedClock, MemoryDocuments, MemoryFolders, MemoryMemberships, MemoryRelationships,
-    MemoryShareLinks, MemoryTeamspaces,
+    FixedClock, MemoryAccessChanges, MemoryDocuments, MemoryFolders, MemoryMemberships,
+    MemoryRelationships, MemoryShareLinks, MemoryTeamspaces,
 };
 use cyberarche_application::ports::relationships::{RelationshipBatch, Relationships};
 use cyberarche_application::use_cases::access_rows::AccessRows;
@@ -75,7 +75,9 @@ impl Access {
                 folders,
                 documents,
             },
-            by_graph: rules.clone().decided_by(graph.clone()),
+            by_graph: rules
+                .clone()
+                .decided_by(graph.clone(), Arc::new(MemoryAccessChanges::default())),
             rules,
             graph,
         };

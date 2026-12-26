@@ -89,6 +89,15 @@ impl Item {
         teamspace.into_iter().chain(folder)
     }
 
+    /// It and what it is in.
+    pub fn with_containers(&self) -> impl Iterator<Item = ObjectRef> {
+        let folder = self.folder.as_ref().map(Into::into);
+        let teamspace = self.teamspace.as_ref().map(Into::into);
+        [Some(self.object.clone()), folder, teamspace]
+            .into_iter()
+            .flatten()
+    }
+
     fn check(&self, permission: Permission) -> Check {
         Check::on(self.object.clone(), permission)
     }
@@ -203,7 +212,8 @@ impl<'a> Inquiry<'a> {
     }
 
     /// Asks everything not asked before, in several calls if needed. What gets no answer
-    /// is remembered as such.
+    /// is remembered as such. Answers that a process keeps from one decision to the next
+    /// (design D-6) belong between here and the service.
     async fn ask(&mut self, checks: Vec<Check>) {
         let mut new = Vec::new();
         for check in checks {

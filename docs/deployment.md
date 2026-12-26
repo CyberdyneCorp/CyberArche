@@ -113,7 +113,7 @@ makes the workers write relationships.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `CYBERARCHE_ACCESS_DECISIONS` | `local` | `local`, or `compare`. `pyloros` is refused at start until a later version. |
+| `CYBERARCHE_ACCESS_DECISIONS` | `local` | `local`, `compare` or `pyloros`. Keep `local` or `compare`: see "Letting Pyloros decide". |
 | `CYBERARCHE_ACCESS_COMPARE_PERCENT` | `10` | How many of 100 checks are compared, from 0 to 100, besides those of requests for changes. |
 
 **Installing the model.** The model is `deploy/pyloros/rebac-model.json` and is built
@@ -254,6 +254,30 @@ at a time. Before that it reads the relationships of one object after another.
 - `access sync` repairs relationships that were changed by hand.
 
 To stop comparing, set `local` and restart.
+
+### Letting Pyloros decide
+
+`CYBERARCHE_ACCESS_DECISIONS=pyloros` exists but is not to be used yet. It may only be set
+once every condition under "Switching needs all of these" in design D-8 of the OpenSpec
+change `pyloros-permissions` is met and recorded. The deployment configuration keeps
+`local`.
+
+With it Pyloros decides instead of the stored rows, which stay the record of who was given
+access:
+
+- It needs `CYBERARCHE_ACCESS_SYNC_ENABLED=true` for the workers, and the same start
+  conditions as `compare`. A missing model or scope is logged as the error `relationships
+  are not ready`, and every request about a document then fails.
+- While Pyloros gives no answer, documents are unavailable: 503 over HTTP, an error of the
+  tool over MCP, close code 1013 for live connections. There is no automatic return to the
+  local rules. Access can be neither given nor removed during that time.
+- A request that changes access waits up to 2 seconds for its delivery and succeeds either
+  way. `a change of access is left to the relay` is logged when that did not work. Until
+  the relay delivers it, removed access has ended and new access does not work yet.
+- Scheduled agents wait 5 minutes for the next attempt, and uploaded files are processed
+  later.
+
+To go back, set `local` and restart. Every change made meanwhile is in the rows.
 
 ## Enabling the Google Workspace connector (optional)
 

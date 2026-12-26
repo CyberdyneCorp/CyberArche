@@ -25,10 +25,10 @@ pub struct FollowedGraph {
 }
 
 impl FollowedGraph {
-    pub fn new(rows: AccessRows, changes: MemoryAccessChanges, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(rows: AccessRows, changes: Arc<MemoryAccessChanges>, clock: Arc<dyn Clock>) -> Self {
         let graph = Arc::new(MemoryRelationships::default());
         let relay = AccessSync {
-            changes: Arc::new(changes),
+            changes,
             rows,
             relationships: graph.clone(),
             clock,

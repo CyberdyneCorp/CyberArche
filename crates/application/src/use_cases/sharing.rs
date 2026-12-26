@@ -73,6 +73,7 @@ impl SharingUseCases {
             granted_at: self.clock.now(),
         };
         self.memberships.add_workspace_member(&membership).await?;
+        self.access.changed(workspace, workspace).await;
         Ok(membership)
     }
 
@@ -104,12 +105,15 @@ impl SharingUseCases {
                 .await?;
         }
         let grant = DocumentGrant {
-            document_id: document.id,
+            document_id: document.id.clone(),
             user_id,
             role,
             granted_at: self.clock.now(),
         };
         self.memberships.add_document_grant(&grant).await?;
+        self.access
+            .changed(&document.workspace_id, &document.id)
+            .await;
         Ok(grant)
     }
 
@@ -129,12 +133,14 @@ impl SharingUseCases {
         id: &DocumentId,
         user: &UserId,
     ) -> AppResult<()> {
-        self.require_owner(caller, id).await?;
-        if self.memberships.remove_document_grant(id, user).await? {
-            Ok(())
-        } else {
-            Err(AppError::not_found("grant not found"))
+        let document = self.require_owner(caller, id).await?;
+        if !self.memberships.remove_document_grant(id, user).await? {
+            return Err(AppError::not_found("grant not found"));
         }
+        self.access
+            .changed(&document.workspace_id, &document.id)
+            .await;
+        Ok(())
     }
 
     pub async fn create_share_link(
@@ -227,6 +233,9 @@ impl SharingUseCases {
         body: &str,
     ) -> AppResult<Comment> {
         let document = self.with_role(caller, id, Role::Commenter).await?;
+        // Asked first: after a failure the client repeats the request, which must not
+        // leave the comment twice.
+        let mentioned = self.mentioned(caller, &document, body).await?;
         let comment = Comment {
             id: self.ids.new_id(),
             document_id: id.clone(),
@@ -238,39 +247,51 @@ impl SharingUseCases {
             resolved_by: None,
         };
         self.comments.add(&comment).await?;
-        self.notify_mentions(caller, &document, &comment).await?;
+        self.notify_mentions(&document, &comment, mentioned).await?;
         Ok(comment)
     }
 
-    /// Notifies each mentioned person who may view the document once, and never the
-    /// author.
-    async fn notify_mentions(
+    /// The people that a comment mentions and who may view the document, each once and
+    /// without the author.
+    async fn mentioned(
         &self,
         caller: &CallerContext,
         document: &Document,
-        comment: &Comment,
-    ) -> AppResult<()> {
-        let mentioned: IndexSet<UserId> = MENTION
-            .captures_iter(&comment.body)
+        body: &str,
+    ) -> AppResult<Vec<UserId>> {
+        let named: IndexSet<UserId> = MENTION
+            .captures_iter(body)
             .map(|found| found[1].into())
             .collect();
-        for user in mentioned.into_iter().filter(|user| *user != caller.user_id) {
+        let mut mentioned = Vec::new();
+        for user in named.into_iter().filter(|user| *user != caller.user_id) {
             // Mentions are for people of the document's organization, also in the
             // comment of someone from elsewhere.
-            let mentioned = CallerContext {
+            let person = CallerContext {
                 is_changing: caller.is_changing,
                 ..CallerContext::new(user.clone(), document.tenant_id.clone())
             };
-            let level = self.access.document_level(&mentioned, document).await?;
-            if !level.reaches(Role::Viewer)? {
-                continue;
+            let level = self.access.document_level(&person, document).await?;
+            if level.reaches(Role::Viewer)? {
+                mentioned.push(user);
             }
+        }
+        Ok(mentioned)
+    }
+
+    async fn notify_mentions(
+        &self,
+        document: &Document,
+        comment: &Comment,
+        mentioned: Vec<UserId>,
+    ) -> AppResult<()> {
+        for user in mentioned {
             let notification = Notification {
                 id: self.ids.new_id().into(),
                 tenant_id: document.tenant_id.clone(),
                 recipient_id: user,
                 kind: "mention".to_owned(),
-                actor_id: caller.user_id.clone(),
+                actor_id: comment.author_id.clone(),
                 document_id: Some(document.id.clone()),
                 comment_id: Some(comment.id.clone()),
                 snippet: comment.body.chars().take(SNIPPET_CHARS).collect(),
@@ -404,12 +425,12 @@ impl SharingUseCases {
     }
 
     /// Access can be taken away in the trash too, where editors still have some.
-    async fn require_owner(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<()> {
+    async fn require_owner(&self, caller: &CallerContext, id: &DocumentId) -> AppResult<Document> {
         let document = self.live_or_trashed(caller, id).await?;
         self.access
             .require_document(caller, &document, Role::Owner)
             .await?;
-        Ok(())
+        Ok(document)
     }
 
     async fn live_or_trashed(

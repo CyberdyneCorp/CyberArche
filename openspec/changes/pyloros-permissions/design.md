@@ -181,9 +181,21 @@ queue each minute as fields of one line, as an error when a change waits for mor
 
 ### D-4: What a request does
 
-After the change is committed, the request tries to deliver its own objects for up
+After the change is committed, the request tries to deliver its own object for up
 to 2 s and then answers with success either way. It does not undo: the row is the
 truth and the relay continues every second.
+
+- Each use case calls `AccessControl::changed` with the object right after it stored a
+  change, before anything else that needs access. The limit is per change, so an import of
+  many documents waits for each.
+- A failed attempt is not repeated in the request. If a relay has the object leased, the
+  request waits for it.
+- An attempt that takes longer goes on after the answer. Stopped halfway it would keep the
+  relay from the object until its lease ends.
+- What else a change queues, such as the documents of a teamspace that is deleted, is left
+  to the relay.
+- Checks and deliveries of a process share the count of failures (D-7), so a request does
+  not wait for a Pyloros that is known to be down.
 
 While any row of `access_changes` with `priority = 0` exists for an object or
 something above it, the answer is **the lower of Pyloros's and the local role**.
@@ -194,9 +206,11 @@ something above it, the answer is **the lower of Pyloros's and the local role**.
 
 A trigger that finds a backfill entry (`priority = 1`) sets it to 0.
 
-The local evaluation already reads the folders above the item, so the look-up in
-the queue joins one of its queries. In `pyloros` mode the other local queries run
-only when something is queued.
+The look-up is a query of its own for each decision, before Pyloros is asked. Afterwards
+would be too late: a change delivered in between would be neither in the queue nor in the
+answer. It follows the folders above the items only if any change is queued at all. The
+local rules are read only for the items that a change concerns, and after Pyloros. Share
+links are added after lowering, since Pyloros does not know them.
 
 ### D-5: Asking efficiently
 
@@ -243,6 +257,13 @@ works for 5 s more on another process for reading and editing over HTTP.
 | Open live connection at its check | close with "try again" (1013); the client keeps its edits and reconnects |
 | Client credentials refused | the same, and an alert |
 | Access already sufficient through a link | allowed, since CyberArche knows it |
+| A change is queued and the local rules deny | denied: the lower of both is known |
+| MCP tool | an error result that says to try again |
+| Comment that mentions people | 503 before it is stored, so that repeating it leaves one comment |
+| Scheduled agent, before it starts | the run waits 5 minutes and is not used up |
+| Agent that is already running | its tool reports the error; a run that cannot go on is recorded as failed |
+| Job of a worker | queued again and tried every 5 s, for a day at least |
+| Reminders, digests, own notifications, list and names of workspaces | need no decision and go on |
 | The answer tells the caller's role: `GET /documents/{id}`, a live connection | 503 or "try again", also with a link: the person may have more than the link gives |
 
 There is no automatic fallback to the local rules. It would be a second
@@ -250,7 +271,9 @@ authority that takes over at an unplanned moment, and it would hide the failure.
 Falling back is a decision of an operator (D-9). After 5 failures in a row a
 process stops asking for 2 s, so that requests fail fast.
 
-Consequence: while Pyloros is down, documents cannot be opened. Signed-in sessions
+Consequence: while Pyloros is down, documents cannot be opened. Nobody can give or remove
+access either, since the right to do so is a decision itself. Only what is stored before
+the outage, or by the database itself, takes effect during it. Signed-in sessions
 already depend on it for new tokens. The product owner accepted this on 2026-12-25.
 
 ### D-8: Backfill and comparison
@@ -306,7 +329,9 @@ not compared.
 ### D-9: The setting and the way back
 
 `ACCESS_DECISIONS=local|compare|pyloros`, `local` by default. Without Pyloros
-configured, `compare` and `pyloros` stop the start with a clear message.
+configured, or with the backend in memory, `compare` and `pyloros` stop the start with a
+clear message. Pyloros being down does not. `pyloros` with `ACCESS_SYNC_ENABLED=false` is
+logged as an error, since changes that a request cannot deliver would then wait forever.
 
 To go back, set `local` and restart. The rows were never moved, so nothing has to
 be copied, and changes made meanwhile are there. The queue keeps running, so a

@@ -15,6 +15,7 @@ use cyberarche_application::ports::relationships::{
 };
 use cyberarche_application::ports::repositories::{MembershipRepository, WorkspaceRepository};
 use cyberarche_application::ports::telemetry::Clock;
+use cyberarche_application::use_cases::access_delivery::AccessDelivery;
 use cyberarche_application::use_cases::access_rows::AccessRows;
 use cyberarche_application::use_cases::access_setup::access_model;
 use cyberarche_application::use_cases::access_sync::{
@@ -37,6 +38,8 @@ struct Graph {
     failure: Mutex<Option<RelationshipError>>,
     /// Not an id that an account can have, so it is refused in deletes too.
     impossible: Option<UserId>,
+    /// How long a batch takes.
+    delay: Mutex<std::time::Duration>,
     /// The numbers of writes and deletes of each batch.
     batches: Mutex<Writes>,
 }
@@ -82,6 +85,8 @@ impl Relationships for Graph {
     async fn write(&self, batch: &RelationshipBatch) -> RelationshipResult<()> {
         let size = (batch.writes.len(), batch.deletes.len());
         self.batches.lock().unwrap().push(size);
+        let delay = *self.delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         self.check_failure()?;
         self.check_ids(batch)?;
         self.inner.write(batch).await
@@ -110,7 +115,7 @@ impl Relationships for Graph {
 }
 
 struct Relay {
-    sync: AccessSync,
+    sync: Arc<AccessSync>,
     changes: Arc<MemoryAccessChanges>,
     memberships: Arc<MemoryMemberships>,
     graph: Arc<Graph>,
@@ -163,7 +168,7 @@ impl Relay {
             ..Graph::default()
         });
         graph.write_model(access_model()).await.unwrap();
-        let sync = AccessSync {
+        let sync = Arc::new(AccessSync {
             changes: changes.clone(),
             rows: AccessRows {
                 memberships: memberships.clone(),
@@ -175,7 +180,7 @@ impl Relay {
             clock: clock.clone(),
             ids: Arc::new(SequentialIds::default()),
             state: SyncState::default(),
-        };
+        });
         Self {
             sync,
             changes,
@@ -470,4 +475,81 @@ async fn everything_can_be_queued_again() {
     assert_eq!(first.unwrap().object, deleted);
     assert_eq!(relay.sync.deliver_waiting().await.unwrap(), 1);
     assert_eq!(relay.stored().await, [role("ana", Role::Owner)].into());
+}
+
+/// What a request does after a change, and how many milliseconds it waits for it.
+async fn deliver_in_request(relay: &Relay) -> u128 {
+    let started = tokio::time::Instant::now();
+    let delivery = AccessDelivery(relay.sync.clone());
+    delivery.deliver(&"ws-1".into(), workspace()).await;
+    started.elapsed().as_millis()
+}
+
+async fn is_queued(relay: &Relay) -> bool {
+    let queued = relay.changes.queued(&[workspace()]).await.unwrap();
+    !queued.is_empty()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_delivers_its_own_change_and_no_other() {
+    let relay = Relay::new(None).await;
+    let other = ObjectRef::new(ObjectType::Folder, "other");
+    relay.changes.queue(other.clone(), relay.clock.now());
+    relay.give("ana", Role::Owner).await;
+    assert_eq!(deliver_in_request(&relay).await, 0);
+    assert_eq!(relay.stored().await, [role("ana", Role::Owner)].into());
+    let queued = relay.changes.queued(&[workspace(), other.clone()]).await;
+    assert_eq!(queued.unwrap(), [other]);
+    // Nothing is queued any more.
+    assert_eq!(deliver_in_request(&relay).await, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_does_not_wait_for_an_answer_that_does_not_come() {
+    for error in [
+        RelationshipError::Unavailable("down".into()),
+        RelationshipError::NotPermitted("no".into()),
+        RelationshipError::Rejected("no".into()),
+    ] {
+        let relay = Relay::new(None).await;
+        relay.give("ana", Role::Owner).await;
+        relay.graph.fail(error);
+        assert_eq!(deliver_in_request(&relay).await, 0);
+        assert!(is_queued(&relay).await);
+        assert_eq!(relay.changes.waiting().await.unwrap().attempts, 1);
+    }
+}
+
+/// The delivery goes on, so nothing waits for the end of its lease.
+#[tokio::test(start_paused = true)]
+async fn a_request_waits_2_seconds_at_most() {
+    let relay = Relay::new(None).await;
+    relay.give("ana", Role::Owner).await;
+    *relay.graph.delay.lock().unwrap() = std::time::Duration::from_secs(3);
+    assert_eq!(deliver_in_request(&relay).await, 2_000);
+    assert!(is_queued(&relay).await);
+    tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
+    assert!(!is_queued(&relay).await);
+    assert_eq!(relay.stored().await, [role("ana", Role::Owner)].into());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_request_waits_for_a_relay_that_delivers_its_change() {
+    let relay = Relay::new(None).await;
+    relay.give("ana", Role::Owner).await;
+    *relay.graph.delay.lock().unwrap() = std::time::Duration::from_millis(500);
+    let other = relay.sync.clone();
+    let other = tokio::spawn(async move { other.deliver_next().await.unwrap() });
+    tokio::task::yield_now().await;
+    let waited = deliver_in_request(&relay).await;
+    assert!((500..600).contains(&waited), "{waited}");
+    assert_eq!(other.await.unwrap(), Step::Delivered);
+    assert_eq!(relay.graph.batches().len(), 1);
+
+    // One that does not come back.
+    relay.give("bo", Role::Viewer).await;
+    let (now, minute) = (relay.clock.now(), Duration::minutes(1));
+    let lost = relay.changes.claim("lost", now, now + minute).await;
+    assert!(lost.unwrap().is_some());
+    assert_eq!(deliver_in_request(&relay).await, 2_000);
 }

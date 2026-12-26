@@ -38,7 +38,9 @@ use crate::ports::teamspaces::{FavoriteRepository, TeamspaceRepository};
 use crate::ports::telemetry::{Clock, IdGenerator};
 use crate::ports::templates::TemplateRepository;
 use crate::ports::web_media::WebMedia;
+use crate::use_cases::access_delivery::AccessDelivery;
 use crate::use_cases::access_list::AccessListUseCases;
+use crate::use_cases::access_sync::AccessSync;
 use crate::use_cases::agent::AgentUseCases;
 use crate::use_cases::agent_persona::AgentPersonaUseCases;
 use crate::use_cases::annotations::AnnotationUseCases;
@@ -177,6 +179,9 @@ pub struct Services {
     pub web_media: Option<Arc<dyn WebMedia>>,
     pub google: Option<Arc<dyn GoogleWorkspace>>,
     pub channels: Vec<Arc<dyn NotificationChannel>>,
+    /// The relationship graph that decides about access in place of the local rules, and
+    /// what brings changes to it.
+    pub access_graph: Option<Arc<AccessSync>>,
     /// Compares what the local rules decide with the relationship graph.
     pub access_comparison: Option<Arc<AccessComparison>>,
     /// The least time between two digests to one user.
@@ -244,6 +249,12 @@ impl Core {
         );
         let access = match &services.access_comparison {
             Some(comparison) => access.compared_by(comparison.clone()),
+            None => access,
+        };
+        let access = match &services.access_graph {
+            Some(graph) => access
+                .decided_by(graph.relationships.clone(), graph.changes.clone())
+                .delivered_by(AccessDelivery(graph.clone())),
             None => access,
         };
         let placement = Placement {
@@ -380,6 +391,7 @@ impl UseCases {
             workspaces: WorkspaceUseCases {
                 workspaces: rows.workspaces.clone(),
                 memberships: rows.memberships.clone(),
+                access: access.clone(),
                 clock: clock.clone(),
                 ids: ids.clone(),
                 rag: Some(services.rag.clone()),

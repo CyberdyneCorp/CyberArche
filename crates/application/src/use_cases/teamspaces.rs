@@ -57,6 +57,7 @@ impl TeamspaceUseCases {
                 granted_at: now,
             })
             .await?;
+        self.access.changed(workspace, &teamspace.id).await;
         Ok(teamspace)
     }
 
@@ -93,7 +94,7 @@ impl TeamspaceUseCases {
         user_id: UserId,
         role: Role,
     ) -> AppResult<TeamspaceMembership> {
-        let teamspace_id = self.with_role(caller, id, Role::Owner).await?.id;
+        let teamspace = self.with_role(caller, id, Role::Owner).await?;
         let members = self.teamspaces.members(id).await?;
         let current = members.iter().find(|member| member.user_id == user_id);
         let current = current.map(|member| member.role);
@@ -102,12 +103,15 @@ impl TeamspaceUseCases {
             .await?;
         let granted_at = self.clock.now();
         let membership = TeamspaceMembership {
-            teamspace_id,
+            teamspace_id: teamspace.id.clone(),
             user_id,
             role,
             granted_at,
         };
         self.teamspaces.add_member(&membership).await?;
+        self.access
+            .changed(&teamspace.workspace_id, &teamspace.id)
+            .await;
         Ok(membership)
     }
 
@@ -117,8 +121,10 @@ impl TeamspaceUseCases {
         id: &TeamspaceId,
         user: &UserId,
     ) -> AppResult<()> {
-        self.with_role(caller, id, Role::Owner).await?;
-        self.teamspaces.remove_member(id, user).await
+        let teamspace = self.with_role(caller, id, Role::Owner).await?;
+        self.teamspaces.remove_member(id, user).await?;
+        self.access.changed(&teamspace.workspace_id, id).await;
+        Ok(())
     }
 
     pub async fn members(
@@ -140,7 +146,9 @@ impl TeamspaceUseCases {
         for folder in self.folders.list_for_teamspace(tenant, id).await? {
             self.folders.delete(tenant, &folder.id).await?;
         }
-        self.teamspaces.delete(tenant, id).await
+        self.teamspaces.delete(tenant, id).await?;
+        self.access.changed(&teamspace.workspace_id, id).await;
+        Ok(())
     }
 
     pub async fn documents(

@@ -95,6 +95,7 @@ impl WorkspaceMemberUseCases {
             ..current
         };
         self.memberships.add_workspace_member(&updated).await?;
+        self.access.changed(workspace, workspace).await;
         Ok(updated)
     }
 
@@ -112,7 +113,9 @@ impl WorkspaceMemberUseCases {
         }
         self.memberships
             .remove_workspace_member(workspace, user)
-            .await
+            .await?;
+        self.access.changed(workspace, workspace).await;
+        Ok(())
     }
 
     async fn membership(
