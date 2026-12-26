@@ -248,7 +248,8 @@ comparison took 3 seconds for 1,000 pairs of a person and an object; it asks for
 at a time. Before that it reads the relationships of one object after another.
 
 - `not compared, because the id is no UUID` names people whom Pyloros cannot know. This
-  alone is no failure, but they will lose access when Pyloros decides.
+  alone is no failure, but they will lose access when Pyloros decides. In `compare` they
+  are logged as a difference wherever the rows give them a role.
 - A person whose account was deleted in Pyloros shows up as different wherever the rows
   still give them a role. Remove those roles.
 - `access sync` repairs relationships that were changed by hand.
@@ -274,6 +275,12 @@ access:
 - A request that changes access waits up to 2 seconds for its delivery and succeeds either
   way. `a change of access is left to the relay` is logged when that did not work. Until
   the relay delivers it, removed access has ended and new access does not work yet.
+- Creating a document is the exception: when Pyloros does not take it within 2 seconds, the
+  request answers 503 and the document is removed again. `a new document is left over` is
+  logged if that fails.
+- Service tokens are fetched in the background and replaced 30 seconds before they end. If
+  that takes longer than a second, only checks of a process without a token are affected,
+  until it arrives.
 - Scheduled agents wait 5 minutes for the next attempt, and uploaded files are processed
   later.
 - Each API and MCP process remembers decisions for 5 seconds. A change of access is told to

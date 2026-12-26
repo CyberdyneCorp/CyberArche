@@ -71,7 +71,8 @@ SHALL remain the record of who was given access.
 While a change of an item or of something that contains it is waiting, the system
 SHALL use the lower of the graph's and the local rules' answer. A denial by the local
 rules SHALL then count also without an answer of the graph. A request that changes access
-SHALL try to deliver the change for at most 2 seconds and SHALL succeed either way.
+SHALL try to deliver the change for at most 2 seconds and SHALL succeed either way. Only a
+request that creates a document SHALL answer 503 instead, and SHALL leave no document.
 
 #### Scenario: Removal while deliveries are held up
 - **GIVEN** the relay is stopped
@@ -82,6 +83,15 @@ SHALL try to deliver the change for at most 2 seconds and SHALL succeed either w
 - **GIVEN** Pyloros stops answering after it confirmed that a person is an owner
 - **WHEN** the owner's request to give access continues
 - **THEN** it SHALL succeed, and the grant SHALL be delivered when Pyloros is back
+
+#### Scenario: An import while Pyloros takes no changes
+- **WHEN** a user imports a file and the new document cannot be delivered within 2 seconds
+- **THEN** the request SHALL answer 503 and no document SHALL be left
+- **AND** repeating it later SHALL leave exactly one
+
+#### Scenario: One failed delivery of a new document
+- **WHEN** the first attempt to deliver a new document fails and the next one succeeds
+- **THEN** the request that created it SHALL succeed
 
 #### Scenario: Removal while Pyloros is unreachable
 - **GIVEN** a removed grant that is not delivered
@@ -114,6 +124,19 @@ the background SHALL wait for an answer instead of being dropped.
 - **WHEN** a scheduled agent is due and Pyloros gives no answer about its owner
 - **THEN** it SHALL NOT run or be recorded as run, and SHALL be tried again after 5 minutes
 
+#### Scenario: A scheduled agent whose new document cannot be delivered
+- **WHEN** a scheduled agent is due and the document for its output cannot be delivered
+- **THEN** it SHALL NOT be recorded as run, and SHALL be tried again after 5 minutes
+
+#### Scenario: A mention of nobody
+- **WHEN** a comment mentions an id that no account can have
+- **THEN** the comment SHALL be stored, and nobody SHALL be notified for that id
+
+#### Scenario: Service tokens take longer than a check
+- **GIVEN** a process without a valid service token
+- **WHEN** getting one takes longer than a check may
+- **THEN** checks SHALL be answered again once the token is there, without asking for another
+
 #### Scenario: An accepted file while Pyloros is down
 - **GIVEN** a file that was accepted for processing
 - **WHEN** a worker takes it and Pyloros gives no answer
@@ -133,6 +156,15 @@ connection checks, sharing and moving SHALL NOT use remembered decisions.
 - **WHEN** the grant is removed through the other
 - **THEN** the first SHALL refuse the user within 5 seconds, also if the
   notification was lost
+
+#### Scenario: A teamspace is deleted
+- **GIVEN** a document of another workspace in a folder of a teamspace
+- **WHEN** the teamspace is deleted
+- **THEN** the decisions about that document SHALL be dropped as well
+
+#### Scenario: Documents are sorted
+- **WHEN** a document moves among its siblings within the same place
+- **THEN** no decision SHALL be dropped and no connection SHALL be checked for it
 
 ### Requirement: Both answers are compared before switching
 With `ACCESS_DECISIONS=compare` the local rules SHALL answer, and the system SHALL

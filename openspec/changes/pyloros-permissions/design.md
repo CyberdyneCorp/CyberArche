@@ -183,13 +183,20 @@ queue each minute as fields of one line, as an error when a change waits for mor
 
 After the change is committed, the request tries to deliver its own object for up
 to 2 s and then answers with success either way. It does not undo: the row is the
-truth and the relay continues every second.
+truth and the relay continues every second. A new document is the exception, see below.
 
 - Each use case calls `AccessControl::changed` with the object right after it stored a
   change, before anything else that needs access. The limit is per change, so an import of
-  many documents waits for each.
-- A failed attempt is not repeated in the request. If a relay has the object leased, the
+  many documents waits for each. What belongs to the change and needs no access is stored
+  before the wait, since a client that gives up ends the request.
+- A move among the siblings changes no access, so nothing is delivered or announced.
+- A failed attempt is not repeated in the request, except for a new object: nobody has
+  access to it yet, so its creator could not go on. If a relay has the object leased, the
   request waits for it.
+- A new document that is not delivered in time is removed again, and the request ends with
+  503. Otherwise its creator would be refused (403) until the relay has delivered it:
+  imports, templates, meeting notes and agents would stop halfway, leave an empty document,
+  and leave another one when they are repeated. New workspaces, teamspaces and folders stay.
 - An attempt that takes longer goes on after the answer. Stopped halfway it would keep the
   relay from the object until its lease ends.
 - What else a change queues, such as the documents of a teamspace that is deleted, is left
@@ -254,7 +261,8 @@ works for 5 s more on another process for reading and editing over HTTP.
 - A process applies its own change directly and not through Redis, so it knows of it even
   if Redis is down. Publishing takes 1 s at most, and a failure is only logged.
 - A change of a folder or teamspace names the workspace of everything inside it, since old
-  items can be in a folder of another workspace. For a deletion this is looked up before.
+  items can be in a folder of another workspace. For a deletion this is looked up before,
+  for a teamspace also in the folders that are deleted with it.
 - The message is sent when the delivery is done, but after 250 ms at the latest: access that
   is removed ends without the delivery (D-4). After a longer delivery it is sent once more,
   since given access works only then. What the relay delivers later is not announced.
@@ -278,7 +286,9 @@ works for 5 s more on another process for reading and editing over HTTP.
 | A change is queued and the local rules deny | denied: the lower of both is known |
 | MCP tool | an error result that says to try again |
 | Comment that mentions people | 503 before it is stored, so that repeating it leaves one comment |
-| Scheduled agent, before it starts | the run waits 5 minutes and is not used up |
+| Creating a document that Pyloros does not take within 2 s | 503, and the document is removed (D-4) |
+| A user id that is no UUID, as in a comment that mentions nobody | no access: Pyloros refuses the question, since no account can have the id |
+| Scheduled agent, before it starts or while its new document cannot be delivered | the run waits 5 minutes and is not used up |
 | Agent that is already running | its tool reports the error; a run that cannot go on is recorded as failed |
 | Job of a worker | queued again and tried every 5 s, for a day at least |
 | Reminders, digests, own notifications, list and names of workspaces | need no decision and go on |
@@ -288,6 +298,10 @@ There is no automatic fallback to the local rules. It would be a second
 authority that takes over at an unplanned moment, and it would hide the failure.
 Falling back is a decision of an operator (D-9). After 5 failures in a row a
 process stops asking for 2 s, so that requests fail fast.
+
+A check that has no service token waits for one within its own limit of 1 s. The token is
+fetched on its own for up to 10 s and kept, however many checks give up meanwhile. It is
+replaced from 30 s before it ends, during which the old one is still used.
 
 Consequence: while Pyloros is down, documents cannot be opened. Nobody can give or remove
 access either, since the right to do so is a decision itself. Only what is stored before
