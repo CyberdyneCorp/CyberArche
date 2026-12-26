@@ -34,6 +34,7 @@ pub(in crate::use_cases) fn history_messages(
             "assistant" | "agent" => LlmMessage::Assistant {
                 content,
                 tool_calls: Vec::new(),
+                original: Vec::new(),
             },
             _ => LlmMessage::User(content),
         })

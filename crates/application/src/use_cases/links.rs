@@ -359,7 +359,7 @@ impl LinksUseCases {
                 LlmMessage::System(INFER_SYSTEM.to_owned()),
                 LlmMessage::User(prompt),
             ];
-            match self.llm.complete(&messages, &[], Some("minimal")).await {
+            match self.llm.complete(&messages, &[], Some("low")).await {
                 Ok(answer) => {
                     let titles = others.iter().map(|title| title_key(title)).collect();
                     parse_relations(&answer.text, &titles)
